@@ -1,3 +1,4 @@
+import { hasPermission } from "../core/foundation";
 import { householdPermissionDenied } from "../core/foundation/householdPermissions";
 // src/routes/visitors.ts
 
@@ -32,7 +33,7 @@ router.post("/exit/:id", requirePermission("visitors.manage"), auditOnSuccess("v
 
 // Get visitor info. The controller performs resource ownership and home-scope checks
 // so residents can read their own visitor records without broad manage permission.
-router.get("/info/:id", (req,res,next)=>{if(householdPermissionDenied(req.user,"visitors.create") && householdPermissionDenied(req.user,"visitors.manage"))return res.status(403).json({error:"Household permission denied"});return next();}, VisitorCtrl.getVisitorInfo);
+router.get("/info/:id", (req,res,next)=>{if(householdPermissionDenied(req.user,"visitors.create") && !hasPermission(req.user,"visitors.manage"))return res.status(403).json({error:"Household permission denied"});return next();}, VisitorCtrl.getVisitorInfo);
 
 // Estate analytics
 router.get("/analytics/estate/:estateId", requirePermission("visitors.manage"), VisitorCtrl.getAnalyticsForEstate);
