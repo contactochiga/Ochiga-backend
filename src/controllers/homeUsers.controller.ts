@@ -6,6 +6,8 @@ import { supabaseAdmin } from "../supabase/supabaseClient";
 import { NotificationService } from "../services/NotificationService";
 import { sendResidentInviteEmail } from "../services/residentInviteEmailService";
 import { rankOfMembershipRole } from "../services/estateMembershipRoles";
+import { HOUSEHOLD_PERMISSION_KEYS, householdDeniedPermissions } from "../core/foundation/householdPermissions";
+import { permissionsForRole } from "../core/foundation/permissions";
 import { buildConsumerHomeInviteUrl } from "../config/publicUrls";
 
 /**
@@ -218,7 +220,7 @@ async function assertHomeAccess(userId: string, homeId: string): Promise<AccessR
   const homeIsOwner = homeActive && homeRole === "owner";
 
   // 4) Read access:
-  const canView = estateActive || homeActive;
+  const canView = estateCanManage || homeActive;
 
   // 5) Manage access:
   const canManage = estateCanManage || homeIsOwner;
@@ -307,6 +309,19 @@ export async function listHomeUsers(req: ReqAny, res: Response) {
 
     if (error) return res.status(500).json({ error: error.message });
 
+    // Only expose policy decisions for the scope actually enforced by auth.
+    const ids = (data || []).map((row:any)=>Array.isArray(row.users)?row.users[0]?.id:row.users?.id).filter(Boolean);
+    const identities = ids.length ? await supabaseAdmin.from("users").select("id,role,home_id,permission_scopes").in("id",ids) : {data:[],error:null};
+    if(identities.error) return res.status(500).json({error:"Membership policy unavailable"});
+    const policyRows=(data||[]).map((row:any)=>{
+      const uid=Array.isArray(row.users)?row.users[0]?.id:row.users?.id;
+      const identity=identities.data?.find((item:any)=>item.id===uid);
+      const supported=identity && ["resident","member","guest","viewer"].includes(String(identity.role)) && identity.home_id===homeId;
+      const denied=householdDeniedPermissions(row.permissions,row.status);
+      const base=supported?permissionsForRole(identity.role,Array.isArray(identity.permission_scopes)?identity.permission_scopes:[]):[];
+      const effective=Object.fromEntries(HOUSEHOLD_PERMISSION_KEYS.map(key=>[key,supported?(base.includes(key as any)&&!denied.includes(key)?"allowed":"restricted"):"unavailable"]));
+      return {...row,effective_permissions:effective,editable_permissions:supported&&access.canManage&&uid!==userId&&row.role!=="owner"&&row.status==="active"?HOUSEHOLD_PERMISSION_KEYS.filter(key=>base.includes(key as any)):[]};
+    });
     let invites: any[] = [];
     if (access.canManage) {
       const { data: inviteRows, error: invitesError } = await supabaseAdmin
@@ -320,7 +335,7 @@ export async function listHomeUsers(req: ReqAny, res: Response) {
 
     return res.json({
       home_id: homeId,
-      users: data || [],
+      users: policyRows,
       invites,
       can_manage: access.canManage,
     });
@@ -729,7 +744,12 @@ export async function updateHomeUser(req: ReqAny, res: Response) {
     const access = await assertHomeAccess(userId, mem.home_id);
     if (!access.ok) return res.status(access.code).json({ error: access.error });
     if (!access.canManage) return res.status(403).json({ error: "Insufficient permissions" });
+    if (req.baseUrl?.endsWith("/home/members") && req.user?.home_id !== mem.home_id) return res.status(403).json({ error: "Active home mismatch" });
+    if (mem.user_id === userId || mem.role === "owner") return res.status(403).json({ error: "Protected household membership" });
 
+    if(permissions !== undefined && req.baseUrl?.endsWith("/home/members")) {
+      if(!permissions || typeof permissions!=="object" || Array.isArray(permissions) || Object.entries(permissions).some(([key,value])=>!HOUSEHOLD_PERMISSION_KEYS.includes(key as any)||typeof value!=="boolean")) return res.status(400).json({error:"Unsupported household permission override"});
+    }
     const safeRole = role ? normalizeMembershipRole(role) : undefined;
 
     if (full_name !== undefined || username !== undefined || email !== undefined) {
@@ -863,6 +883,8 @@ export async function removeHomeUser(req: ReqAny, res: Response) {
     const access = await assertHomeAccess(userId, mem.home_id);
     if (!access.ok) return res.status(access.code).json({ error: access.error });
     if (!access.canManage) return res.status(403).json({ error: "Insufficient permissions" });
+    if (req.baseUrl?.endsWith("/home/members") && req.user?.home_id !== mem.home_id) return res.status(403).json({ error: "Active home mismatch" });
+    if (mem.user_id === userId || mem.role === "owner") return res.status(403).json({ error: "Protected household membership" });
 
     const { error } = await supabaseAdmin.from("home_memberships").delete().eq("id", membershipId);
     if (error) return res.status(500).json({ error: error.message });

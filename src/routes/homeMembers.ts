@@ -19,11 +19,11 @@ function requireActiveHome(req: any, res: any, next: any) {
 
 router.get("/", requireActiveHome, listHomeUsers);
 router.post("/invite", requireActiveHome, auditOnSuccess("home.member.invited", "home", "homeId"), inviteHomeUser);
-router.patch("/:id", auditOnSuccess("home.member.updated", "home_membership", "id"), (req, res) => {
+router.patch("/:id", requireActiveHome, auditOnSuccess("home.member.updated", "home_membership", "id"), (req, res) => {
   req.params.membershipId = req.params.id;
   return updateHomeUser(req, res);
 });
-router.delete("/:id", auditOnSuccess("home.member.removed", "home_membership", "id"), (req, res) => {
+router.delete("/:id", requireActiveHome, auditOnSuccess("home.member.removed", "home_membership", "id"), (req, res) => {
   req.params.membershipId = req.params.id;
   return removeHomeUser(req, res);
 });
