@@ -13,19 +13,29 @@ function text(value: unknown) {
 }
 
 function targetFromInput(input: CanonicalConversationRequest): CanonicalTarget | null {
-  const raw = (input.target || input.operational_object || null) as any;
-  const objectType = text(raw?.object_type || raw?.type);
-  const id = text(raw?.canonical_id || raw?.object_id || raw?.id);
+  // Navigation targets and operational objects use different wire names.
+  // Merge descriptive metadata only when both refer to the identical object.
+  const target = input.target as any;
+  const object = input.operational_object as any;
+  const typeOf = (value: any) => text(value?.object_type || value?.type || value?.target_type);
+  const idOf = (value: any) => text(value?.canonical_id || value?.object_id || value?.id || value?.target_id);
+  const raw = target || object;
+  const objectType = typeOf(raw);
+  const id = idOf(raw);
   if (!objectType || !id) return null;
+  if (target && object && (typeOf(object) !== objectType || idOf(object) !== id)) return null;
+  const metadata = object?.metadata || {};
+  const details = { ...object, ...raw };
+
   return {
     object_type: objectType,
     canonical_id: id,
-    label: text(raw?.label || raw?.object_name || raw?.name) || null,
-    parent_id: text(raw?.parent_device_id || raw?.parent_id) || null,
-    channel_code: text(raw?.channel_code) || null,
-    room_id: text(raw?.room_id || input.room_id) || null,
-    home_id: text(raw?.home_id || input.home_id) || null,
-    estate_id: text(raw?.estate_id || input.estate_id) || null,
+    label: text(details.label || details.object_name || details.name) || null,
+    parent_id: text(details.parent_device_id || details.parent_id) || null,
+    channel_code: text(details.channel_code || metadata.channel_code) || null,
+    room_id: text(details.room_id || input.room_id) || null,
+    home_id: text(details.home_id || input.home_id) || null,
+    estate_id: text(details.estate_id || input.estate_id) || null,
   };
 }
 

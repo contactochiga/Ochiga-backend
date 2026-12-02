@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import { resolveTurnAuthority } from "../dist/oyi-core/orchestration/TurnAuthorityResolver.js";
+const frame = { domain:"devices", operation:"inspect", mutationIntent:false, constraints:[], references:[], temporalScope:null };
+const base = { surface:"consumer", message:"What is the status?", estate_id:"estate-a", home_id:"home-a" };
+const resolve = request => resolveTurnAuthority({ actor:null, oisContext:null, frame, request:{...base,...request} }).target;
+const object = {object_type:"device_channel",canonical_id:"device-a:switch_2",parent_id:"device-a",label:"Channel 2",metadata:{channel_code:"switch_2"}};
+const target = {target_type:"device_channel",target_id:"device-a:switch_2"};
+const result = resolve({target,operational_object:object});
+assert.equal(result.canonical_id,object.canonical_id);
+assert.equal(result.parent_id,"device-a");
+assert.equal(result.channel_code,"switch_2");
+assert.equal(result.home_id,"home-a");
+assert.equal(resolve({target:{...target,target_id:"device-b:switch_2"},operational_object:object}),null);
+assert.equal(resolve({operational_object:object}).canonical_id,object.canonical_id);
+assert.equal(resolve({target:{target_type:"device",target_id:"device-a"}}).canonical_id,"device-a");
+console.log("Consumer target wire-contract regression passed");
