@@ -93,6 +93,15 @@ jobs:
       - name: Run Oyi runtime smoke
         run: npm run smoke:oyi-runtime
 
+      - name: Build isolated regression runtime
+        run: npm run build
+
+      - name: Consumer device regression checks
+        run: |
+          node scripts/consumer-target-wire-contract-smoke.mjs
+          node scripts/consumer-context-resolution-smoke.mjs
+          node scripts/device-command-truth-smoke.mjs
+
       - name: Prove runtime smoke isolation
         run: node scripts/wave9-runtime-smoke-isolation-smoke.mjs
 
