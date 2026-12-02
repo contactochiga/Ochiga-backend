@@ -3,7 +3,9 @@ import { Request, Response } from "express";
 import { randomBytes } from "crypto";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { UserRole } from "../types/user";
-import { uploadToS3 } from "../services/s3Service";
+import { uploadPrivateCommunityMedia, signedCommunityMediaUrl, communityMediaKey } from "../services/s3Service";
+import { hasPermission } from "../core/foundation/permissions";
+import { rankOfMembershipRole } from "../services/estateMembershipRoles";
 import { NotificationService } from "../services/NotificationService";
 import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { CommunityLiveService } from "../services/communityLiveService";
@@ -1556,17 +1558,21 @@ export async function uploadMedia(req: Request, res: Response) {
     return res.status(400).json({ error: "Video too large (max 15MB)" });
   }
 
-  const estate = sanitizePart(String(user?.estate_id || "global"));
+  const requestedEstate=String(req.body?.estateId||user?.estate_id||"");
+  if(!requestedEstate||!(await hasEstateAccess(user,requestedEstate)))return res.status(403).json({error:"Community upload scope denied"});
+  const estate = sanitizePart(requestedEstate);
   const uid = sanitizePart(String(user?.id || "anon"));
   const kind = mediaType === "video" || isVideo ? "videos" : "images";
   const ext = extFromMime(String(mime), String(filename || "").split(".").pop() || "bin");
   const key = `community/${estate}/${uid}/${kind}/${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
   try {
-    const url = await uploadToS3(key, buffer, String(mime));
+    const url = await uploadPrivateCommunityMedia(key, buffer, String(mime));
+    const preview_url=await signedCommunityMediaUrl(url,requestedEstate);
     return res.json({
       ok: true,
       url,
+      preview_url,
       mime,
       mediaType: kind === "videos" ? "video" : "image",
       key,
@@ -1574,4 +1580,17 @@ export async function uploadMedia(req: Request, res: Response) {
   } catch (e: any) {
     return res.status(500).json({ error: e?.message || "Upload failed" });
   }
+}
+
+export async function getCommunityMediaAccess(req:Request,res:Response){
+ const user=req.user;
+ if(!user?.id||!hasPermission(user,"community.read"))return res.status(403).json({error:"Community read restricted"});
+ const {data:post,error}=await supabaseAdmin.from("community_posts").select("*").eq("id",req.params.postId).maybeSingle();
+ if(error||!post||!visibleCommunityPost(post)||!(await hasEstateAccess(user,String(post.estate_id||""))))return res.status(404).json({error:"Attachment unavailable"});
+ const normalized=normalizePostOutput(post);
+ const index=Number(req.params.index);
+ if(!Number.isInteger(index)||index<0||index>=normalized.media.length)return res.status(404).json({error:"Attachment unavailable"});
+ const item=normalized.media[index];
+ if(!communityMediaKey(item.url,String(post.estate_id)))return res.status(404).json({error:"Attachment storage reference unavailable"});
+ try{const url=await signedCommunityMediaUrl(item.url,String(post.estate_id));if(!url)return res.status(404).json({error:"Attachment unavailable"});res.setHeader("Cache-Control","no-store");return res.json({url,expires_in:300,post_id:post.id,index});}catch{return res.status(404).json({error:"Attachment missing or unavailable"});}
 }
