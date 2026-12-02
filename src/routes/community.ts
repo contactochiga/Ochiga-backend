@@ -6,6 +6,7 @@ import * as CommunityCtrl from "../controllers/communityController";
 
 import * as Participation from "../controllers/communityParticipationController";
 const router = Router();
+router.get("/post/:postId/media/:index",requireAuth,requirePermission("community.read"),CommunityCtrl.getCommunityMediaAccess);
 router.get("/events/:estateId",requireAuth,requirePermission("community.read"),Participation.listEvents);
 router.post("/events/:estateId",requireAuth,requirePermission("community.manage_announcements"),Participation.createEvent);
 router.post("/events/:estateId/:eventId/cancel",requireAuth,requirePermission("community.manage_announcements"),Participation.cancelEvent);
