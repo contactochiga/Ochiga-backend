@@ -85,7 +85,7 @@ function isOfficialCommunityPost(category: string, isPinned: boolean, authorRole
 }
 
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
-  return { estate_id: input.estate_id || oisContext?.estate_id || null };
+  return { estate_id: oisContext?.estate_id || null };
 }
 
 function unavailableCommunityFact(input: { scope: ReturnType<typeof currentScope>; reason: string; contract: IntelligenceRequestContract }): IntelligenceFact {
@@ -122,7 +122,9 @@ export async function loadCommunityPostFacts(
   contract: IntelligenceRequestContract,
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
-  if (!scope.estate_id) return [];
+  if (!scope.estate_id || !oisContext?.actor_id || !oisContext.permissions?.includes("community.read")) return [];
+  const membership=await supabaseAdmin.from("estate_memberships").select("id").eq("estate_id",scope.estate_id).eq("user_id",oisContext.actor_id).eq("status","active").maybeSingle();
+  if(membership.error||!membership.data)return [unavailableCommunityFact({scope,reason:"community_membership_unverified",contract})];
   const diagnosticBase = { capability_key: "community.latest.read", surface: input.surface, estate_id: scope.estate_id };
   try {
     const { data, error } = await supabaseAdmin
