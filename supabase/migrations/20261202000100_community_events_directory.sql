@@ -31,3 +31,5 @@ alter table public.community_events enable row level security;
 alter table public.community_event_rsvps enable row level security;
 alter table public.community_directory_profiles enable row level security;
 revoke all on public.community_events,public.community_event_rsvps,public.community_directory_profiles from anon,authenticated;
+
+grant select,insert,update,delete on public.community_events,public.community_event_rsvps,public.community_directory_profiles to service_role;
