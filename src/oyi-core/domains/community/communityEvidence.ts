@@ -81,7 +81,7 @@ export function communityThreadBoundarySummary() {
 // home_id column), so both surfaces read the same estate-wide rows.
 const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event"]);
 function isOfficialCommunityPost(category: string, isPinned: boolean, authorRole: string) {
-  return isPinned || OFFICIAL_CATEGORIES.has(category) || /admin|manager|operator|moderator|security|maintenance|staff|owner/.test(authorRole);
+  return OFFICIAL_CATEGORIES.has(category) && ["manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
 }
 
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
@@ -127,13 +127,13 @@ export async function loadCommunityPostFacts(
   try {
     const { data, error } = await supabaseAdmin
       .from("community_posts")
-      .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,created_at,updated_at")
+      .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,audience_ref,scheduled_at,created_at,updated_at")
       .eq("estate_id", scope.estate_id)
       .neq("status", "deleted")
       .order("created_at", { ascending: false })
       .limit(50);
     if (error) throw error;
-    const rows = Array.isArray(data) ? data : [];
+    const rows = (Array.isArray(data) ? data : []).filter((row:any)=>String(row.audience_type||"all_estate")==="all_estate"&&!row.audience_ref&&["active","pinned","announcement_pinned"].includes(String(row.status||""))&&(!row.scheduled_at||(Number.isFinite(Date.parse(row.scheduled_at))&&Date.parse(row.scheduled_at)<=Date.now())));
     const authorIds = Array.from(new Set(rows.map((row: any) => text(row.author_id)).filter(Boolean)));
     const roleByAuthor = new Map<string, string>();
     if (authorIds.length) {
