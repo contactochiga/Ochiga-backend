@@ -4,7 +4,14 @@ import { requireAuth, requirePermission } from "../middleware/auth";
 import { auditOnSuccess } from "../middleware/audit";
 import * as CommunityCtrl from "../controllers/communityController";
 
+import * as Participation from "../controllers/communityParticipationController";
 const router = Router();
+router.get("/events/:estateId",requireAuth,requirePermission("community.read"),Participation.listEvents);
+router.post("/events/:estateId",requireAuth,requirePermission("community.manage_announcements"),Participation.createEvent);
+router.post("/events/:estateId/:eventId/cancel",requireAuth,requirePermission("community.manage_announcements"),Participation.cancelEvent);
+router.post("/events/:estateId/:eventId/rsvp",requireAuth,requirePermission("community.write"),Participation.rsvp);
+router.get("/neighbours/:estateId",requireAuth,requirePermission("community.read"),Participation.listNeighbours);
+router.put("/neighbours/:estateId/profile",requireAuth,requirePermission("community.read"),Participation.updateDirectoryProfile);
 
 /**
  * ============================
