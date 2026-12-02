@@ -32,11 +32,12 @@ function createFakeSupabase() {
     facility_incidents: [
       { id: "fi-1", estate_id: "estate-1", home_id: "home-1", room_id: null, title: "Gate sensor fault", incident_type: "access", severity: "medium", status: "open", location: "Main gate", opened_at: daysAgo(3), acknowledged_at: null, resolved_at: null, closed_at: null, updated_at: daysAgo(3) },
     ],
+    estate_memberships: [{id:"membership-1",estate_id:"estate-1",user_id:"resident-1",role:"resident",status:"active"}],
     community_posts: [
-      { id: "cp-1", estate_id: "estate-1", author_id: "manager-1", title: "Water shutdown notice", body: "Water will be off 9am-11am.", status: "published", category: "notice", is_pinned: true, priority: "high", audience_type: "estate", created_at: daysAgo(1), updated_at: daysAgo(1) },
-      { id: "cp-2", estate_id: "estate-1", author_id: "resident-2", title: "Lost cat", body: "Has anyone seen a grey cat?", status: "published", category: "general", is_pinned: false, priority: "low", audience_type: "estate", created_at: daysAgo(2), updated_at: daysAgo(2) },
+      { id: "cp-1", estate_id: "estate-1", author_id: "manager-1", title: "Water shutdown notice", body: "Water will be off 9am-11am.", status: "active", category: "notice", is_pinned: true, priority: "high", audience_type: "all_estate", created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "cp-2", estate_id: "estate-1", author_id: "resident-2", title: "Lost cat", body: "Has anyone seen a grey cat?", status: "active", category: "general", is_pinned: false, priority: "low", audience_type: "all_estate", created_at: daysAgo(2), updated_at: daysAgo(2) },
     ],
-    users: [{ id: "manager-1", role: "estate_manager" }, { id: "resident-2", role: "resident" }],
+    users: [{ id: "manager-1", role: "facility_manager" }, { id: "resident-2", role: "resident" }],
     consumer_scenes: [
       { id: "sc-1", estate_id: "estate-1", home_id: "home-1", name: "Evening lights", actions: [{ device: "dev-1" }], enabled: true, updated_at: daysAgo(3) },
       { id: "sc-2", estate_id: "estate-1", home_id: "home-1", name: "Morning routine", actions: [{ device: "dev-2" }], enabled: true, updated_at: daysAgo(6) },
@@ -201,7 +202,7 @@ const { readFile } = await import("node:fs/promises");
 
 for (const capability of readModules.buildPhaseBReadCapabilities()) registryModule.capabilityRegistry.register(capability);
 
-const resident = { id: "resident-1", role: "resident", estate_id: "estate-1", home_id: "home-1", permissions: ["maintenance.read", "wallets.read"] };
+const resident = { id: "resident-1", role: "resident", estate_id: "estate-1", home_id: "home-1", permissions: ["maintenance.read", "wallets.read", "community.read"] };
 const context = { actor_id: "resident-1", surface: "consumer", role: "resident", permissions: resident.permissions, estate_id: "estate-1", home_id: "home-1", module: "home", resolved_at: now.toISOString() };
 
 async function run(prompt, threadId = null) {
@@ -466,6 +467,7 @@ await check("community thread: announcements -> latest official one", async () =
   const listResponse = await run("Any important community announcements?");
   const threadId = listResponse.thread_id;
   assert.ok(threadId);
+  assert.match(listResponse.answer, /Water shutdown notice/i);
 
   const latestResponse = await run("Tell me more about the latest one.", threadId);
   assert.match(latestResponse.answer, /Water shutdown notice/i);
