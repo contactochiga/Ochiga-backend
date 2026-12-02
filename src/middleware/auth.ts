@@ -187,6 +187,14 @@ async function verifyToken(req: Request, res: Response, allowRuntimeReadCache = 
     }
 
     const hydrated = await hydrateUserContext(decoded, allowRuntimeReadCache);
+    // Do not permit a request to reuse another home’s permission snapshot.
+    const source = req.method === "GET" ? req.query : req.body || {};
+    const context = (source as any).context || {};
+    const requestedHome = String(context.home_id || (source as any).home_id || req.headers["x-oyi-home-id"] || "").trim();
+    if (["resident","member","guest","viewer"].includes(String(hydrated.role)) && requestedHome && requestedHome !== hydrated.home_id) {
+      res.status(403).json({error:"Switch active home before accessing household operations"});
+      return null;
+    }
     req.user = hydrated;
     patchRuntimeContext({
       actorId: hydrated.id,
