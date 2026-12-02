@@ -218,7 +218,7 @@ async function assertHomeAccess(userId: string, homeId: string): Promise<AccessR
   const homeIsOwner = homeActive && homeRole === "owner";
 
   // 4) Read access:
-  const canView = estateActive || homeActive;
+  const canView = estateCanManage || homeActive;
 
   // 5) Manage access:
   const canManage = estateCanManage || homeIsOwner;
@@ -729,6 +729,8 @@ export async function updateHomeUser(req: ReqAny, res: Response) {
     const access = await assertHomeAccess(userId, mem.home_id);
     if (!access.ok) return res.status(access.code).json({ error: access.error });
     if (!access.canManage) return res.status(403).json({ error: "Insufficient permissions" });
+    if (req.baseUrl?.endsWith("/home/members") && req.user?.home_id !== mem.home_id) return res.status(403).json({ error: "Active home mismatch" });
+    if (mem.user_id === userId || mem.role === "owner") return res.status(403).json({ error: "Protected household membership" });
 
     const safeRole = role ? normalizeMembershipRole(role) : undefined;
 
@@ -863,6 +865,8 @@ export async function removeHomeUser(req: ReqAny, res: Response) {
     const access = await assertHomeAccess(userId, mem.home_id);
     if (!access.ok) return res.status(access.code).json({ error: access.error });
     if (!access.canManage) return res.status(403).json({ error: "Insufficient permissions" });
+    if (req.baseUrl?.endsWith("/home/members") && req.user?.home_id !== mem.home_id) return res.status(403).json({ error: "Active home mismatch" });
+    if (mem.user_id === userId || mem.role === "owner") return res.status(403).json({ error: "Protected household membership" });
 
     const { error } = await supabaseAdmin.from("home_memberships").delete().eq("id", membershipId);
     if (error) return res.status(500).json({ error: error.message });
