@@ -4,6 +4,7 @@ import { Request, Response, NextFunction } from "express";
 import { UserRole } from "../types/user";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { emitAuditEvent, hasPermission, permissionsForRole, type PermissionKey } from "../core/foundation";
+import { householdDeniedPermissions } from "../core/foundation/householdPermissions";
 import type { OisContext } from "../types/oisContext";
 import { timeRequestStage } from "../observability/requestStageTiming";
 import { patchRuntimeContext } from "../observability/runtimeContext";
@@ -25,6 +26,7 @@ export interface AuthUser {
   home_id?: string;
   permissions?: string[];
   permission_scopes?: string[];
+  household_denied_permissions?: string[];
 }
 
 /* ---------------------------------------------------------
@@ -85,33 +87,41 @@ function runtimeAuthCacheKey(decoded: AuthUser) {
 async function loadUserContext(decoded: AuthUser): Promise<AuthUser> {
   if (!decoded?.id) return decoded;
 
-  const { data } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from("users")
     .select("id,email,username,role,estate_id,home_id,permission_scopes")
     .eq("id", decoded.id)
     .maybeSingle();
 
-  if (!data) return decoded;
+  if (error || !data) throw new Error("Authenticated identity unavailable");
 
   const role = ((data as any)?.role || decoded.role) as UserRole;
   const permissionScopes = Array.isArray((data as any)?.permission_scopes)
     ? (data as any).permission_scopes
     : decoded.permission_scopes || [];
 
+  const homeId = (data as any)?.home_id ?? null;
+  let denied: string[] = [];
+  if (["resident","member","guest","viewer"].includes(String(role)) && homeId) {
+    const {data: membership,error: membershipError}=await supabaseAdmin.from("home_memberships").select("status,permissions").eq("home_id",homeId).eq("user_id",decoded.id).maybeSingle();
+    if(membershipError) throw new Error("Household authority unavailable");
+    denied=householdDeniedPermissions(membership?.permissions,membership?.status);
+  }
   return {
     ...decoded,
+    household_denied_permissions: denied,
     email: (data as any)?.email ?? decoded.email,
     username: (data as any)?.username ?? decoded.username,
     role,
     estate_id: (data as any)?.estate_id === null ? undefined : (data as any)?.estate_id ?? decoded.estate_id,
     home_id: (data as any)?.home_id === null ? undefined : (data as any)?.home_id ?? decoded.home_id,
     permission_scopes: permissionScopes,
-    permissions: permissionsForRole(role, permissionScopes),
+    permissions: permissionsForRole(role, permissionScopes).filter(permission=>!denied.includes(permission)),
   };
 }
 
 async function hydrateUserContext(decoded: AuthUser, allowRuntimeReadCache = false): Promise<AuthUser> {
-  if (!allowRuntimeReadCache || !decoded?.id) return loadUserContext(decoded);
+  if (!allowRuntimeReadCache || !decoded?.id || ["resident","member","guest","viewer"].includes(String(decoded.role))) return loadUserContext(decoded);
   const key = runtimeAuthCacheKey(decoded);
   const cached = runtimeReadAuthCache.get(key);
   if (cached && cached.expires_at > Date.now()) return cached.user;
