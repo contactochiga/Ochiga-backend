@@ -38,3 +38,28 @@ export async function uploadToS3(filename: string, buffer: Buffer, mime: string)
 
   return `https://${bucket}.s3.amazonaws.com/${filename}`;
 }
+
+/** Only sign objects in the configured bucket, and only after callers authorize the post. */
+export function communityMediaKey(url:string,estateId:string):string|null {
+ if(!bucket||!estateId)return null;
+ try {
+  const parsed=new URL(url);
+  const hosts=[`${bucket}.s3.amazonaws.com`,`${bucket}.s3.${region}.amazonaws.com`,`${bucket}.s3-${region}.amazonaws.com`];
+  if(parsed.protocol!=="https:"||!hosts.includes(parsed.hostname)||parsed.username||parsed.password||parsed.port)return null;
+  const key=decodeURIComponent(parsed.pathname.slice(1));
+  const prefix="community/"+estateId.toLowerCase().replace(/[^a-z0-9-_]/g,"-")+"/";
+  if(!key.startsWith(prefix)||!/^community\/[a-z0-9_-]+\/[a-z0-9_-]+\/(images|videos)\/[a-z0-9_.-]+$/.test(key))return null;
+  return key;
+ } catch{return null;}
+}
+export async function signedCommunityMediaUrl(url:string,estateId:string):Promise<string|null>{
+ const key=communityMediaKey(url,estateId);
+ if(!key||!bucket)return null;
+ await s3.headObject({Bucket:bucket,Key:key}).promise();
+ return s3.getSignedUrlPromise("getObject",{Bucket:bucket,Key:key,Expires:300});
+}
+export async function uploadPrivateCommunityMedia(key:string,buffer:Buffer,mime:string):Promise<string>{
+ if(!bucket)throw new Error("Community media storage unavailable");
+ await s3.putObject({Bucket:bucket,Key:key,Body:buffer,ContentType:mime}).promise();
+ return `https://${bucket}.s3.amazonaws.com/${key}`;
+}
