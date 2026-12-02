@@ -1,3 +1,4 @@
+import { householdPermissionDenied } from "./householdPermissions";
 export const PERMISSION_KEYS = [
   "estates.read",
   "estates.write",
@@ -230,8 +231,8 @@ export function permissionsForRole(role?: string | null, extraScopes: string[] =
   return Array.from(new Set([...(ROLE_PERMISSIONS[canonical] || []), ...extraScopes])) as PermissionKey[];
 }
 
-export function hasPermission(user: { role?: string | null; permission_scopes?: string[]; permissions?: string[] } | null | undefined, permission: PermissionKey | string) {
-  if (!user) return false;
+export function hasPermission(user: { role?: string | null; permission_scopes?: string[]; permissions?: string[]; household_denied_permissions?: string[] } | null | undefined, permission: PermissionKey | string) {
+  if (!user || householdPermissionDenied(user, permission)) return false;
   const scopes = [...(user.permission_scopes || []), ...(user.permissions || [])];
   return permissionsForRole(user.role, scopes).includes(permission as PermissionKey) || scopes.includes(permission);
 }
