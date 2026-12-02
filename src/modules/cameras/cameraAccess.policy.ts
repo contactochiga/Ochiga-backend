@@ -1,3 +1,4 @@
+import { householdPermissionDenied } from "../../core/foundation/householdPermissions";
 export type CameraPrivacyScope = "facility" | "home" | "office";
 
 // All reduced database reads used for authorization must include these columns.
@@ -10,6 +11,7 @@ type CameraAccessUser = {
   role?: string | null;
   estate_id?: string | null;
   home_id?: string | null;
+  household_denied_permissions?: string[];
 };
 
 /**
@@ -87,6 +89,7 @@ function facilityRole(role: string) {
 export function canAccessCamera(camera: any, user: CameraAccessUser | null | undefined) {
   if (!camera || !user?.id) return { ok: false, reason: "not_authenticated" };
 
+  if (householdPermissionDenied(user, "cameras.view")) return { ok: false, reason: "household_permission_denied" };
   const role = clean(user.role).toLowerCase();
   if (role === "admin" || role === "system_admin") return { ok: true, reason: "platform_admin" };
 
