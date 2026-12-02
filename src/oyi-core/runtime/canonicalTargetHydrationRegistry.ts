@@ -1,3 +1,4 @@
+import { hasPermission } from "../../core/foundation/permissions";
 import type { AuthUser } from "../../middleware/auth";
 import type { OisContext } from "../../types/oisContext";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
@@ -506,7 +507,7 @@ async function genericExactLoader(request: CanonicalHydrationRequest, startedAt:
     // failed hydration silently (fell through to "unsupported").
     visitor_access: { table: "visitor_access", select: "id,visitor_name,estate_id,home_id,status,updated_at,purpose,expires_at", label: "Visitor access", module: "visitors" },
     service_account: { table: "home_service_accounts", select: "id,estate_id,home_id,service_key,provider,status,account_ref,meter_id,updated_at", label: "Service account", module: "services" },
-    community_post: { table: "community_posts", select: "id,title,estate_id,updated_at", label: "Community post", module: "community" },
+    community_post: { table: "community_posts", select: "id,title,body,estate_id,status,category,audience_type,audience_ref,scheduled_at,created_at,updated_at", label: "Community post", module: "community" },
     message_thread: { table: "dm_threads", select: "id,estate_id,updated_at", label: "Message thread", module: "messages" },
     notification: { table: "notifications", select: "id,title,body,user_id,estate_id,home_id,read,created_at,metadata", label: "Notification", module: "notifications" },
     operational_incident: { table: "operational_incidents", select: "id,title,estate_id,home_id,status,severity,updated_at,current_summary", label: "Incident", module: "incidents" },
@@ -539,6 +540,16 @@ async function genericExactLoader(request: CanonicalHydrationRequest, startedAt:
   const rowEstate = text(row.estate_id);
   if (scope.home_id && rowHome && rowHome !== scope.home_id) return baseResult({ status: "scope_mismatch", reason: "target_outside_active_home" }, startedAt);
   if (scope.estate_id && rowEstate && rowEstate !== scope.estate_id) return baseResult({ status: "scope_mismatch", reason: "target_outside_active_estate" }, startedAt);
+  let communityRelationships: Record<string,unknown> = {};
+  if(type==="community_post") {
+    const verifiedEstate=text(request.oisContext?.estate_id);
+    if(!request.actor?.id||!verifiedEstate||rowEstate!==verifiedEstate||!hasPermission(request.actor,"community.read"))return baseResult({status:"permission_denied",reason:"community_scope_not_authorized"},startedAt);
+    const {data:membership,error:membershipError}=await supabaseAdmin.from("estate_memberships").select("id").eq("estate_id",verifiedEstate).eq("user_id",request.actor.id).eq("status","active").maybeSingle();
+    if(membershipError||!membership)return baseResult({status:"permission_denied",reason:"community_membership_unverified"},startedAt);
+    if(String(row.audience_type||"all_estate")!=="all_estate"||row.audience_ref||!["active","pinned","announcement_pinned"].includes(text(row.status))||(row.scheduled_at&&(!Number.isFinite(Date.parse(text(row.scheduled_at)))||Date.parse(text(row.scheduled_at))>Date.now())))return baseResult({status:"hidden",reason:"community_post_not_published_for_audience"},startedAt);
+    const {data:replies,error:replyError}=await supabaseAdmin.from("community_comments").select("id,content,created_at").eq("post_id",id).order("created_at",{ascending:false}).limit(20);
+    communityRelationships={community_posts:[{id,title:row.title,body:row.body,created_at:row.created_at,updated_at:row.updated_at,visibility:"community"}],recent_replies:replyError?[]:replies||[],replies_available:!replyError};
+  }
   const label = text(row.name || row.title || row.visitor_name || row.service_key || row.reference) || item.label;
   const object: OperationalObject = {
     object_type: type,
@@ -554,7 +565,7 @@ async function genericExactLoader(request: CanonicalHydrationRequest, startedAt:
     current_state: text(row.status || row.last_run_status || (row.enabled === false ? "paused" : row.enabled === true ? "enabled" : null)) || null,
     health: text(row.health_status || row.severity) || null,
     permissions: [],
-    relationships: {},
+    relationships: communityRelationships,
     evidence_references: [`canonical_backend:${item.table}:${id}`],
     metadata: row,
     freshness: type === "camera" ? text(recordOf(row.current_state).observedAt) || null : text(row.updated_at || row.created_at) || null,

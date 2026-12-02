@@ -3,7 +3,9 @@ import { Request, Response } from "express";
 import { randomBytes } from "crypto";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { UserRole } from "../types/user";
-import { uploadToS3 } from "../services/s3Service";
+import { uploadPrivateCommunityMedia, signedCommunityMediaUrl, communityMediaKey } from "../services/s3Service";
+import { hasPermission } from "../core/foundation/permissions";
+import { rankOfMembershipRole } from "../services/estateMembershipRoles";
 import { NotificationService } from "../services/NotificationService";
 import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { CommunityLiveService } from "../services/communityLiveService";
@@ -58,9 +60,20 @@ function stripMissingOptionalColumn(error: any, row: Record<string, any>) {
   return null;
 }
 
+function residentCategory(value: unknown) {
+  const category=String(value||"resident").toLowerCase();
+  return ["resident","question","media"].includes(category)?category:"resident";
+}
+
+function visibleCommunityPost(row:any) {
+  const audience=String(row?.audience_type||"all_estate");
+  const scheduled=row?.scheduled_at?Date.parse(row.scheduled_at):0;
+  return audience==="all_estate"&&!row?.audience_ref&&["active","pinned","announcement_pinned"].includes(String(row?.status||""))&&(!row?.scheduled_at||(Number.isFinite(scheduled)&&scheduled<=Date.now()));
+}
+
 function normalizeCategory(value: any, title?: string | null, role?: string | null) {
   const raw = String(value || "").trim().toLowerCase();
-  const allowed = new Set(["announcement", "notice", "amenity", "resident", "maintenance", "security", "event", "service", "live"]);
+  const allowed = new Set(["announcement", "notice", "amenity", "resident", "maintenance", "security", "event", "service", "live", "question", "media"]);
   if (allowed.has(raw)) return raw;
   const text = `${title || ""} ${role || ""}`.toLowerCase();
   if (/security|gate|access|incident|alert/.test(text)) return "security";
@@ -99,11 +112,8 @@ function communitySourceFor(row: any, extra: Record<string, any> = {}) {
   const priority = String(row?.priority || "").toLowerCase();
   const role = String(row?.author_role || extra.author_role || "").toLowerCase();
   const status = String(row?.status || "").toLowerCase();
-  const isUrgent = priority === "urgent" || priority === "critical" || category === "security" || /urgent|critical|emergency/.test(`${row?.title || ""} ${status}`.toLowerCase());
-  const isOfficial =
-    Boolean(row?.is_pinned) ||
-    ["announcement", "notice", "maintenance", "security", "service", "event"].includes(category) ||
-    /admin|manager|operator|moderator|security|maintenance|staff|owner/.test(role);
+  const isOfficial = ["manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(role) && ["announcement","notice","maintenance","security","service","event","live"].includes(category);
+  const isUrgent = isOfficial && (priority === "urgent" || priority === "critical");
 
   let sourceLabel = "Resident";
   if (/security/.test(role) || category === "security") sourceLabel = "Security Desk";
@@ -358,8 +368,6 @@ async function updateCommunityPostWithFallback(postId: string, patch: Record<str
 }
 
 async function hasEstateAccess(user: any, estateId: string) {
-  const userEstate = String(user?.estate_id || "");
-  if (userEstate && userEstate === String(estateId)) return true;
   if (!user?.id) return false;
 
   const { data, error } = await supabaseAdmin
@@ -487,7 +495,7 @@ export async function createPost(req: Request, res: Response) {
 
   const normalizedMedia = normalizeMediaItems(media);
   if (normalizedMedia.length) payload.media = normalizedMedia;
-  payload.category = normalizeCategory(category, derivedTitle, String(user?.role || ""));
+  payload.category = canModerate(user.role) ? normalizeCategory(category, derivedTitle, String(user?.role || "")) : residentCategory(category);
   payload.is_pinned = Boolean(is_pinned) && canModerate(user.role);
   if (pinned_until && canModerate(user.role)) payload.pinned_until = new Date(pinned_until).toISOString();
   const audienceValue = canModerate(user.role)
@@ -510,7 +518,7 @@ export async function createPost(req: Request, res: Response) {
     return res.status(500).json({ error: error?.message || "Failed to create post" });
   }
 
-  if (looksLikeAnnouncement(String(title), String(user?.role || ""))) {
+  if (canModerate(user.role) && ["announcement","notice","maintenance","security","service","event"].includes(payload.category) && visibleCommunityPost(payload)) {
     try {
       await NotificationService.sendToEstate(String(resolvedEstateId), {
         title: String(title).trim(),
@@ -660,13 +668,13 @@ export async function getLiveSession(req: Request, res: Response) {
   const { postId } = req.params;
   const { data: post, error } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id,live_link")
+    .select("id,estate_id,live_link,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
 
   if (error) return res.status(500).json({ error: error.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -693,13 +701,13 @@ export async function getLiveRequests(req: Request, res: Response) {
   const { postId } = req.params;
   const { data: post, error } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
 
   if (error) return res.status(500).json({ error: error.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -717,13 +725,13 @@ export async function getLiveChat(req: Request, res: Response) {
   const { postId } = req.params;
   const { data: post, error } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
 
   if (error) return res.status(500).json({ error: error.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -767,13 +775,13 @@ export async function getPostsForEstate(req: Request, res: Response) {
         .order("created_at", { ascending: false });
 
       if (e2) return res.status(500).json({ error: e2.message });
-      return res.json(fallback || []);
+      return res.status(503).json({error:"Community visibility could not be verified"});
     }
 
     return res.status(500).json({ error: error.message });
   }
 
-  const posts = (data || []) as any[];
+  const posts = ((data || []) as any[]).filter(visibleCommunityPost);
   if (!posts.length) return res.json([]);
 
   const postIds = posts.map((p) => String(p.id)).filter(Boolean);
@@ -888,7 +896,7 @@ export async function getPostById(req: Request, res: Response) {
     .single();
 
   if (error || !data) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String((data as any).estate_id || "")))) {
+  if (!visibleCommunityPost(data) || !(await hasEstateAccess(user, String((data as any).estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -918,12 +926,12 @@ export async function trackPostView(req: Request, res: Response) {
   const { postId } = req.params;
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -987,6 +995,7 @@ export async function updatePost(req: Request, res: Response) {
 
   if (pErr || !post) return res.status(404).json({ error: "Post not found" });
 
+  if (!(await hasEstateAccess(user,String(post.estate_id||"")))) return res.status(403).json({error:"Unauthorized estate access"});
   // ✅ Your schema uses author_id
   if (post.author_id !== user.id && !canModerate(user.role)) {
     return res.status(403).json({ error: "Unauthorized" });
@@ -1000,7 +1009,7 @@ export async function updatePost(req: Request, res: Response) {
   const resolvedBody = body ?? content;
   if (resolvedBody !== undefined) patch.body = resolvedBody ? String(resolvedBody).trim() : null;
   if (status !== undefined && canModerate(user.role)) patch.status = String(status);
-  if (category !== undefined) patch.category = normalizeCategory(category, title || post?.title, String(user?.role || ""));
+  if (category !== undefined) patch.category = canModerate(user.role)?normalizeCategory(category,title||post?.title,String(user?.role||"")):residentCategory(category);
   if (is_pinned !== undefined && canModerate(user.role)) patch.is_pinned = Boolean(is_pinned);
   if (pinned_until !== undefined && canModerate(user.role)) patch.pinned_until = pinned_until ? new Date(pinned_until).toISOString() : null;
   if ((audience !== undefined || audience_type !== undefined || audience_ref !== undefined) && canModerate(user.role)) {
@@ -1049,6 +1058,7 @@ export async function deletePost(req: Request, res: Response) {
     return res.status(403).json({ error: "Unauthorized" });
   }
 
+  if (!(await hasEstateAccess(user,String(post.estate_id||"")))) return res.status(403).json({error:"Unauthorized estate access"});
   // ✅ soft delete using status column (exists)
   const { data, error } = await supabaseAdmin
     .from("community_posts")
@@ -1089,12 +1099,12 @@ export async function createComment(req: Request, res: Response) {
 
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -1171,12 +1181,12 @@ export async function getCommentsForPost(req: Request, res: Response) {
 
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -1199,7 +1209,7 @@ export async function getCommentsForPost(req: Request, res: Response) {
     authorMap = new Map(
       (users || []).map((u: any) => [
         String(u?.id || ""),
-        String(u?.username || u?.full_name || u?.email || "Resident"),
+        String(u?.username || u?.full_name || "Resident"),
       ])
     );
   }
@@ -1225,6 +1235,8 @@ export async function updateComment(req: Request, res: Response) {
     .single();
 
   if (!comment) return res.status(404).json({ error: "Comment not found" });
+  const {data: parentPost,error:parentError}=await supabaseAdmin.from("community_posts").select("*").eq("id",comment.post_id).maybeSingle();
+  if(parentError||!parentPost||!visibleCommunityPost(parentPost)||!(await hasEstateAccess(user,String(parentPost.estate_id||""))))return res.status(403).json({error:"Unauthorized community access"});
 
   if (comment.user_id !== user.id && !canModerate(user.role)) {
     return res.status(403).json({ error: "Unauthorized" });
@@ -1257,6 +1269,8 @@ export async function deleteComment(req: Request, res: Response) {
     .single();
 
   if (!comment) return res.status(404).json({ error: "Comment not found" });
+  const {data: parentPost,error:parentError}=await supabaseAdmin.from("community_posts").select("*").eq("id",comment.post_id).maybeSingle();
+  if(parentError||!parentPost||!visibleCommunityPost(parentPost)||!(await hasEstateAccess(user,String(parentPost.estate_id||""))))return res.status(403).json({error:"Unauthorized community access"});
 
   if (!canModerate(user.role)) {
     return res.status(403).json({ error: "Unauthorized" });
@@ -1282,12 +1296,12 @@ export async function reactToPost(req: Request, res: Response) {
 
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id,author_id,title")
+    .select("id,estate_id,author_id,title,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -1378,12 +1392,12 @@ export async function reactToComment(req: Request, res: Response) {
 
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", String(comment.post_id))
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -1422,12 +1436,12 @@ export async function markPostRead(req: Request, res: Response) {
 
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -1458,12 +1472,12 @@ export async function reportPost(req: Request, res: Response) {
 
   const { data: post, error: postErr } = await supabaseAdmin
     .from("community_posts")
-    .select("id,estate_id")
+    .select("id,estate_id,status,audience_type,audience_ref,scheduled_at")
     .eq("id", postId)
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
@@ -1544,17 +1558,21 @@ export async function uploadMedia(req: Request, res: Response) {
     return res.status(400).json({ error: "Video too large (max 15MB)" });
   }
 
-  const estate = sanitizePart(String(user?.estate_id || "global"));
+  const requestedEstate=String(req.body?.estateId||user?.estate_id||"");
+  if(!requestedEstate||!(await hasEstateAccess(user,requestedEstate)))return res.status(403).json({error:"Community upload scope denied"});
+  const estate = sanitizePart(requestedEstate);
   const uid = sanitizePart(String(user?.id || "anon"));
   const kind = mediaType === "video" || isVideo ? "videos" : "images";
   const ext = extFromMime(String(mime), String(filename || "").split(".").pop() || "bin");
   const key = `community/${estate}/${uid}/${kind}/${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
   try {
-    const url = await uploadToS3(key, buffer, String(mime));
+    const url = await uploadPrivateCommunityMedia(key, buffer, String(mime));
+    const preview_url=await signedCommunityMediaUrl(url,requestedEstate);
     return res.json({
       ok: true,
       url,
+      preview_url,
       mime,
       mediaType: kind === "videos" ? "video" : "image",
       key,
@@ -1562,4 +1580,17 @@ export async function uploadMedia(req: Request, res: Response) {
   } catch (e: any) {
     return res.status(500).json({ error: e?.message || "Upload failed" });
   }
+}
+
+export async function getCommunityMediaAccess(req:Request,res:Response){
+ const user=req.user;
+ if(!user?.id||!hasPermission(user,"community.read"))return res.status(403).json({error:"Community read restricted"});
+ const {data:post,error}=await supabaseAdmin.from("community_posts").select("*").eq("id",req.params.postId).maybeSingle();
+ if(error||!post||!visibleCommunityPost(post)||!(await hasEstateAccess(user,String(post.estate_id||""))))return res.status(404).json({error:"Attachment unavailable"});
+ const normalized=normalizePostOutput(post);
+ const index=Number(req.params.index);
+ if(!Number.isInteger(index)||index<0||index>=normalized.media.length)return res.status(404).json({error:"Attachment unavailable"});
+ const item=normalized.media[index];
+ if(!communityMediaKey(item.url,String(post.estate_id)))return res.status(404).json({error:"Attachment storage reference unavailable"});
+ try{const url=await signedCommunityMediaUrl(item.url,String(post.estate_id));if(!url)return res.status(404).json({error:"Attachment unavailable"});res.setHeader("Cache-Control","no-store");return res.json({url,expires_in:300,post_id:post.id,index});}catch{return res.status(404).json({error:"Attachment missing or unavailable"});}
 }

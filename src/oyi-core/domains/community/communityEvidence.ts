@@ -81,11 +81,11 @@ export function communityThreadBoundarySummary() {
 // home_id column), so both surfaces read the same estate-wide rows.
 const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event"]);
 function isOfficialCommunityPost(category: string, isPinned: boolean, authorRole: string) {
-  return isPinned || OFFICIAL_CATEGORIES.has(category) || /admin|manager|operator|moderator|security|maintenance|staff|owner/.test(authorRole);
+  return OFFICIAL_CATEGORIES.has(category) && ["manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
 }
 
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
-  return { estate_id: input.estate_id || oisContext?.estate_id || null };
+  return { estate_id: oisContext?.estate_id || null };
 }
 
 function unavailableCommunityFact(input: { scope: ReturnType<typeof currentScope>; reason: string; contract: IntelligenceRequestContract }): IntelligenceFact {
@@ -122,18 +122,20 @@ export async function loadCommunityPostFacts(
   contract: IntelligenceRequestContract,
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
-  if (!scope.estate_id) return [];
+  if (!scope.estate_id || !oisContext?.actor_id || !oisContext.permissions?.includes("community.read")) return [];
+  const membership=await supabaseAdmin.from("estate_memberships").select("id").eq("estate_id",scope.estate_id).eq("user_id",oisContext.actor_id).eq("status","active").maybeSingle();
+  if(membership.error||!membership.data)return [unavailableCommunityFact({scope,reason:"community_membership_unverified",contract})];
   const diagnosticBase = { capability_key: "community.latest.read", surface: input.surface, estate_id: scope.estate_id };
   try {
     const { data, error } = await supabaseAdmin
       .from("community_posts")
-      .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,created_at,updated_at")
+      .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,audience_ref,scheduled_at,created_at,updated_at")
       .eq("estate_id", scope.estate_id)
       .neq("status", "deleted")
       .order("created_at", { ascending: false })
       .limit(50);
     if (error) throw error;
-    const rows = Array.isArray(data) ? data : [];
+    const rows = (Array.isArray(data) ? data : []).filter((row:any)=>String(row.audience_type||"all_estate")==="all_estate"&&!row.audience_ref&&["active","pinned","announcement_pinned"].includes(String(row.status||""))&&(!row.scheduled_at||(Number.isFinite(Date.parse(row.scheduled_at))&&Date.parse(row.scheduled_at)<=Date.now())));
     const authorIds = Array.from(new Set(rows.map((row: any) => text(row.author_id)).filter(Boolean)));
     const roleByAuthor = new Map<string, string>();
     if (authorIds.length) {
