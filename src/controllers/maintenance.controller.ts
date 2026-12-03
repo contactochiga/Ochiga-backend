@@ -49,7 +49,7 @@ async function insertWithSchemaFallback<T>(
     lastErrorMsg = msg;
 
     const missingCol = extractMissingColumnName(msg);
-    if (missingCol && ["estate_id","home_id","resident_id","membership_id","status","title"].includes(missingCol)) throw new Error("Required maintenance schema unavailable");
+    if (missingCol && ["estate_id","home_id","room_id","resident_id","membership_id","status","title"].includes(missingCol)) throw new Error("Required maintenance schema unavailable");
     if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol)) {
       delete payload[missingCol];
       continue;
@@ -213,7 +213,7 @@ export async function listMyMaintenance(req: AuthReq, res: Response) {
     if(!membership)return res.status(404).json({error:"Home not found"});
     let q = supabaseAdmin
       .from("maintenance_requests")
-      .select("id,title,description,category,priority,status,created_at,updated_at,home_id,estate_id")
+      .select("id,title,description,category,priority,status,created_at,updated_at,home_id,estate_id,room_id")
       .eq("resident_id", userId)
       .order("created_at", { ascending: false });
 
@@ -334,15 +334,22 @@ export async function createMaintenance(req: AuthReq, res: Response) {
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
     // ✅ include category since UI sends it (schema fallback will drop if missing)
-    const { home_id, title, description, priority, category } = req.body || {};
+    const { home_id, room_id, title, description, priority, category } = req.body || {};
     const { estateId, homeId, membershipId } = await resolveEstateAndHome(req, home_id);
 
     if (!estateId || !homeId || !membershipId) return res.status(400).json({ error: "Select an authorized home" });
     if (typeof title !== "string" || title.trim().length < 3 || title.length > 200 || (description != null && (typeof description !== "string" || description.length > 10000))) return res.status(400).json({error:"Invalid request details"});
 
+    if (room_id != null) {
+      if (typeof room_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(room_id)) return res.status(400).json({error:"Invalid room"});
+      const {data:room,error:roomError}=await supabaseAdmin.from("rooms").select("id").eq("id",room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();
+      if(roomError)return res.status(503).json({error:"Unable to verify room"});
+      if(!room)return res.status(404).json({error:"Room not found in selected home"});
+    }
     const request = await insertWithSchemaFallback<any>("maintenance_requests", {
       estate_id: estateId,
       home_id: homeId,
+      room_id: room_id || undefined,
       membership_id: membershipId || undefined,
       resident_id: userId, // ✅ FIX
       title: title || "Maintenance request",
@@ -637,7 +644,10 @@ export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) 
     if (timelineError) return res.status(503).json({error:"Unable to load request history"});
     const safeStatus = (value: unknown) => typeof value === "string" && /^[a-z_ ]{1,40}$/i.test(value) ? value : null;
     const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : "status_changed", created_at:event.created_at }));
+    let room: {id:string;name:string}|null=null;
+    if(row.room_id){const result=await supabaseAdmin.from("rooms").select("id,name").eq("id",row.room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();if(result.error)return res.status(503).json({error:"Unable to load request room"});room=result.data||null;}
     return res.json({ request: {
+      room,
       id:row.id, title:row.title, description:row.description, category:row.category, priority:row.priority, status:row.status, created_at:row.created_at, updated_at:row.updated_at,
       assigned: Boolean(row.assigned_to), accepted_at:row.accepted_at || null, completed_at:row.completed_at || null, verified_at:row.verified_at || null, closed_at:row.closed_at || null, cancelled_at:row.cancelled_at || null,
       completion_summary:row.completion_summary || null, evidence_count:Array.isArray(row.completion_proof)?row.completion_proof.length:0, verified_by_resident:row.verified_by_resident === true, resident_rating:row.resident_rating ?? null, resident_feedback:row.resident_feedback ?? null
