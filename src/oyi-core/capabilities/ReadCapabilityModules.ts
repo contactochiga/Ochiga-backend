@@ -20,7 +20,7 @@ import { buildSecurityIncidentsAnswer } from "../domains/security/securityConver
 import { loadServicesActiveFacts } from "../domains/services/serviceEvidence";
 import { buildServicesActiveAnswer } from "../domains/services/serviceConversationAnswers";
 import { loadCommunityPostFacts } from "../domains/community/communityEvidence";
-import { buildCommunityLatestAnswer } from "../domains/community/communityConversationAnswers";
+import { buildCommunityLatestAnswer, buildCommunitySelectedAnswer } from "../domains/community/communityConversationAnswers";
 import { loadSceneFacts, loadAutomationFacts, loadAutomationRunFacts } from "../domains/automations/sceneAutomationEvidence";
 import { buildSceneAutomationReadAnswer, buildAutomationRunsAnswer } from "../domains/automations/sceneAutomationConversationAnswers";
 import type { SemanticFrame } from "../contracts/semanticFrame";
@@ -761,7 +761,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
         if (facts.some((fact) => fact.truth_state === "unavailable")) {
           return { status: "unavailable", answer: "Community updates are unavailable right now. I did not treat that as no announcements.", presentation_policy: resultPresentation("text") };
         }
-        return { status: facts.length ? "answered" : "empty", answer: buildCommunityLatestAnswer(facts), presentation_policy: resultPresentation("list") };
+        return { status: facts.length ? "answered" : "empty", answer: (/\b(summarize|summarise|summary|replies|comments|responses)\b/i.test(context.input.message)||requestContract(context).target?.object_type==="community_post"&&Boolean(requestContract(context).target?.canonical_id)) ? buildCommunitySelectedAnswer(facts,context.input.message) : buildCommunityLatestAnswer(facts), presentation_policy: resultPresentation("list") };
       },
       primary: "list",
     }),
