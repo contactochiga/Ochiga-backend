@@ -5,6 +5,8 @@ import {
   listMyMaintenance,
   getResidentMaintenanceDetail,
   reviewResidentMaintenance,
+  uploadResidentMaintenanceMedia,
+  listResidentMaintenanceMedia,
 } from "../controllers/maintenance.controller";
 
 import { requireAuth, requirePermission } from "../middleware/auth";
@@ -26,5 +28,8 @@ router.post("/", requirePermission("support.read"), auditOnSuccess("support.tick
 router.get("/:id", requirePermission("support.read"), getResidentMaintenanceDetail);
 
 router.post("/:id/review", requirePermission("support.read"), reviewResidentMaintenance);
+
+router.get("/:id/media", requirePermission("support.read"), listResidentMaintenanceMedia);
+router.post("/:id/media", requirePermission("support.read"), uploadResidentMaintenanceMedia);
 
 export default router;
