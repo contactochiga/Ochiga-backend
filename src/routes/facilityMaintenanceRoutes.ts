@@ -4,6 +4,7 @@ import {
   listFacilityMaintenance,
   updateMaintenance,
   getMaintenanceTimeline,
+  uploadFacilityMaintenanceMedia,
 } from "../controllers/maintenance.controller";
 
 import { requireAuth, requirePermission } from "../middleware/auth";
@@ -22,5 +23,7 @@ router.get("/:id/timeline", requirePermission("support.read"), getMaintenanceTim
 
 // PATCH /facility/maintenance/:id
 router.patch("/:id", requirePermission("support.assign"), auditOnSuccess("support.ticket.assigned", "support_ticket", "id"), updateMaintenance);
+
+router.post("/:id/media", requirePermission("support.assign"), uploadFacilityMaintenanceMedia);
 
 export default router;
