@@ -497,7 +497,9 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       supports: (frame) => frame.domain === "wallet" && (frame.operation === "wallet.history" || /\btransactions?|history|wallet\b/i.test(frame.normalizedText)),
       collect: async (context) => {
         const facts = await loadWalletTransactionFacts(context.input, context.oisContext, requestContract(context));
-        return facts.map(evidenceFromFact);
+        // A utility purchase remains a wallet transaction when presented through wallet history.
+        // Keep the result set in the requested domain for ordinal and detail follow-ups.
+        return facts.map(fact => evidenceFromFact({ ...fact, domain: "wallet" }));
       },
       answer: (context, evidence) => {
         const facts = factsFromEvidence(evidence);
