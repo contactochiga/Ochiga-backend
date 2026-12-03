@@ -4,6 +4,7 @@ import {
   createMaintenance,
   listMyMaintenance,
   getResidentMaintenanceDetail,
+  reviewResidentMaintenance,
 } from "../controllers/maintenance.controller";
 
 import { requireAuth, requirePermission } from "../middleware/auth";
@@ -23,5 +24,7 @@ router.get("/", requirePermission("support.read"), listMyMaintenance);
 router.post("/", requirePermission("support.read"), auditOnSuccess("support.ticket.created", "support_ticket", "id"), createMaintenance);
 
 router.get("/:id", requirePermission("support.read"), getResidentMaintenanceDetail);
+
+router.post("/:id/review", requirePermission("support.read"), reviewResidentMaintenance);
 
 export default router;
