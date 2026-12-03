@@ -5,6 +5,7 @@ import {
   listMyMaintenance,
   getResidentMaintenanceDetail,
   reviewResidentMaintenance,
+  respondMaintenanceAppointment,
   uploadResidentMaintenanceMedia,
   listResidentMaintenanceMedia,
 } from "../controllers/maintenance.controller";
@@ -26,6 +27,8 @@ router.get("/", requirePermission("support.read"), listMyMaintenance);
 router.post("/", requirePermission("support.read"), auditOnSuccess("support.ticket.created", "support_ticket", "id"), createMaintenance);
 
 router.get("/:id", requirePermission("support.read"), getResidentMaintenanceDetail);
+
+router.post("/:id/appointment", requirePermission("support.read"), respondMaintenanceAppointment);
 
 router.post("/:id/review", requirePermission("support.read"), reviewResidentMaintenance);
 
