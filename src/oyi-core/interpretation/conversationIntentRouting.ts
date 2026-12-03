@@ -239,6 +239,19 @@ export function isExplicitMaintenanceTurn(message: string) {
       && /\b(coming|arriv\w*|visit|appointment|assign\w*|repair|fix|request|status|schedule\w*|when|who|confirm\w*|reschedul\w*)\b/i.test(message));
 }
 
+// Deliberately distinguish imperative appointment instructions from status
+// questions and bare workflow approvals. No generic "confirm" mutation.
+export function maintenanceAppointmentInstruction(message: string) {
+  const value = message.trim().replace(/^oyi[,:]?\s*/i,"").replace(/^please\s+/i,"");
+  if (!/\b(appointment|visit|maintenance request)\b/i.test(value) || !isExplicitMaintenanceTurn(value)) return null;
+  if (/^(?:do not|don't|never|how|when|why|what|who|is|has|was|did|should|can i)\b/i.test(value)) return null;
+  if (/^(?:can you\s+|could you\s+)?(?:confirm|accept)\b/i.test(value)) return "maintenance.appointment.confirm" as const;
+  if (/^(?:can you\s+|could you\s+)?(?:reschedule|request (?:another|a different) (?:time|visit)|ask (?:for )?(?:another|a different) (?:time|visit))\b/i.test(value)) return "maintenance.appointment.reschedule" as const;
+  if (/^(?:can you\s+|could you\s+)?cancel\b/i.test(value) && /\b(appointment|visit)\b/i.test(value)) return "maintenance.appointment.cancel" as const;
+  if (/^(?:can you\s+|could you\s+)?(?:propose|replace|schedule)\b/i.test(value)) return "maintenance.appointment.propose" as const;
+  return null;
+}
+
 export function domainForCurrentTurn(message: string) {
   const lower = text(message).toLowerCase();
   if (isExplicitMaintenanceTurn(message)) return "maintenance";
