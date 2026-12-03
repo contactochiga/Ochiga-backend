@@ -2,7 +2,6 @@ import { supabaseAdmin } from "../../../supabase/supabaseClient";
 import { logger } from "../../../observability/logger";
 import { operationalMetrics } from "../../../observability/metrics";
 import { listPersistedPredictions } from "./predictionPersistence";
-import { loadMaintenanceRequestFacts } from "../maintenance/maintenanceEvidence";
 import { loadAutomationRunFacts } from "../automations/sceneAutomationEvidence";
 import { loadDeviceEventHistory } from "./deviceEventEvidence";
 import type { CanonicalConversationRequest } from "../../contracts/canonicalConversation";
@@ -50,13 +49,19 @@ async function evaluateDeviceReliability(row: Record<string, unknown>, minimalIn
 async function evaluateMaintenanceRisk(row: Record<string, unknown>, input: CanonicalConversationRequest, contract: IntelligenceRequestContract): Promise<EvaluatedPrediction> {
   const requestId = text((row.evidence as any)?.[0]?.canonical_id);
   if (!requestId) return { prediction_id: text(row.id), prediction_type: text(row.prediction_type), outcome: "unobservable", notes: "No maintenance request reference recorded." };
-  const facts = await loadMaintenanceRequestFacts(input, null, contract);
-  if (facts.some((fact) => fact.truth_state === "unavailable")) return { prediction_id: text(row.id), prediction_type: text(row.prediction_type), outcome: "unobservable", notes: "Maintenance evidence unavailable at evaluation time." };
-  const match = facts.find((fact) => fact.object?.canonical_id === requestId);
-  if (!match) return { prediction_id: text(row.id), prediction_type: text(row.prediction_type), outcome: "not_realized", notes: "Request no longer appears in the open queue (resolved or removed)." };
-  const status = text(recordOf(match.value).status);
-  const stillOpen = /open|unresolved|pending|in_progress/i.test(status);
-  return { prediction_id: text(row.id), prediction_type: text(row.prediction_type), outcome: stillOpen ? "realized" : "not_realized", notes: stillOpen ? "Request remains open, as predicted." : `Request status is now "${status}".` };
+  // Background evaluation has no resident actor. Read only the status of
+  // the exact persisted prediction target within its recorded estate/home.
+  // Never bypass the actor-bound conversational evidence loader.
+  const estateId = text(row.estate_id);
+  const homeId = text(row.home_id);
+  const base = { prediction_id: text(row.id), prediction_type: text(row.prediction_type) };
+  if (!estateId || !homeId) return { ...base, outcome: "unobservable", notes: "Prediction scope is incomplete." };
+  const { data, error } = await supabaseAdmin.from("maintenance_requests").select("id,status").eq("id", requestId).eq("estate_id", estateId).eq("home_id", homeId).maybeSingle();
+  if (error || !data) return { ...base, outcome: "unobservable", notes: "Maintenance target cannot be verified in the recorded scope." };
+  const status = text(data.status);
+  const terminal = /^(completed|resolved|verified|closed|cancelled|canceled)$/i.test(status);
+  const active = /^(new|open|assigned|accepted|scheduled|in_progress|blocked|overdue|unresolved|pending|waiting_for_resident|waiting_for_parts)$/i.test(status);
+  return { ...base, outcome: terminal ? "not_realized" : active ? "realized" : "unobservable", notes: `Request status is now "${status}".` };
 }
 
 async function evaluateAutomationReliability(row: Record<string, unknown>, input: CanonicalConversationRequest, contract: IntelligenceRequestContract): Promise<EvaluatedPrediction> {
