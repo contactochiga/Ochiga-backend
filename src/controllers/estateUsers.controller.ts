@@ -26,11 +26,15 @@ export async function listEstateUsers(req: any, res: Response) {
         role,
         status,
         created_at,
+        maintenance_specialization,
         users (
           id,
           email,
           full_name,
           username,
+          avatar_url,
+          profile_image_url,
+          account_status,
           role
         )
       `)
@@ -85,9 +89,11 @@ async function loadOwnEstateMembership(req: any, res: Response, membershipId: st
 export async function updateEstateUser(req: any, res: Response) {
   try {
     const { membershipId } = req.params;
-    const { role, status } = req.body;
+    const { role, status, maintenance_specialization } = req.body || {};
+    const hasSpecialization = maintenance_specialization !== undefined;
+    if(hasSpecialization && maintenance_specialization !== null && (typeof maintenance_specialization !== 'string' || maintenance_specialization.trim().length > 120)) return res.status(400).json({error:'Specialization must be at most 120 characters.'});
 
-    if (!role && !status) {
+    if (!role && !status && !hasSpecialization) {
       return res.status(400).json({ error: "Nothing to update" });
     }
 
@@ -117,6 +123,8 @@ export async function updateEstateUser(req: any, res: Response) {
       }
     }
 
+    if(hasSpecialization && maintenance_specialization && !['owner','admin','manager','estate_admin','facility_manager','maintenance_operator'].includes(String(role||membership.role))) return res.status(400).json({error:'Specialization is only available for authorized maintenance workforce members.'});
+
     // Prevent demoting the last owner-tier member.
     if (role && rankOfMembershipRole(role) < rankOfMembershipRole(membership.role) && rankOfMembershipRole(membership.role) >= 100) {
       const { count } = await supabaseAdmin
@@ -138,9 +146,11 @@ export async function updateEstateUser(req: any, res: Response) {
       .update({
         role: role || undefined,
         status: status || undefined,
+        maintenance_specialization: hasSpecialization ? (String(maintenance_specialization || '').trim() || null) : undefined,
         updated_at: new Date().toISOString(),
       })
       .eq("id", membershipId)
+      .eq("estate_id", membership.estate_id)
       .select()
       .single();
 
@@ -154,7 +164,7 @@ export async function updateEstateUser(req: any, res: Response) {
       resourceId: membershipId,
       estateId: req.user.estate_id,
       status: "success",
-      metadata: { previous_role: membership.role, new_role: role || membership.role, new_status: status || membership.status },
+      metadata: { previous_role: membership.role, new_role: role || membership.role, new_status: status || membership.status, specialization_changed: hasSpecialization },
       req,
     } as any);
 

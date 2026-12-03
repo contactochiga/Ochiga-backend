@@ -477,6 +477,9 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     if (!existing) return res.status(404).json({ error: "Not found" });
     const { estateId } = await resolveEstateAndHome(req, null);
     if (!estateId || String(existing.estate_id) !== String(estateId)) return res.status(404).json({ error: "Not found" });
+    if(assigned_to!==undefined&&assigned_to!==null&&assigned_to!==existing.assigned_to){
+      if(!await verifiedMaintenanceAssignee(estateId,assigned_to))return res.status(400).json({error:"Select an active authorized Facility maintenance assignee."});
+    }
 
     const now = new Date().toISOString();
     const lifecycle: Record<string, unknown> = {};
@@ -627,6 +630,22 @@ export async function getMaintenanceTimeline(req: AuthReq, res: Response) {
 }
 
 
+const MAINTENANCE_WORKFORCE_ROLES = new Set(["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"]);
+async function verifiedMaintenanceAssignee(estateId:string,assignee:unknown){
+  if(typeof assignee!=="string"||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignee))return null;
+  const {data:members,error:memberError}=await supabaseAdmin.from("estate_memberships").select("role,maintenance_specialization").eq("estate_id",estateId).eq("user_id",assignee).eq("status","active");
+  if(memberError)throw new Error("Unable to verify Facility assignment");
+  const membership=(members||[]).find((m:any)=>MAINTENANCE_WORKFORCE_ROLES.has(String(m.role)));
+  if(!membership)return null;
+  const {data:user,error:userError}=await supabaseAdmin.from("users").select("id,full_name,avatar_url,profile_image_url,account_status").eq("id",assignee).eq("account_status","active").maybeSingle();
+  if(userError)throw new Error("Unable to verify Facility identity");
+  if(!user)return null;
+  const name=String(user.full_name||"").trim();
+  const rawAvatar=String(user.avatar_url||user.profile_image_url||"");
+  let avatar:string|null=null;
+  try{const url=new URL(rawAvatar);const origin=new URL(process.env.SUPABASE_URL||"").origin;if(url.origin===origin&&url.pathname.startsWith("/storage/v1/object/public/profile-avatars/"))avatar=url.href;}catch{}
+  return {id:user.id,display_name:name||null,avatar_url:avatar,role:String(membership.role),specialization:membership.maintenance_specialization||null,verified:true};
+}
 /** Resident-only projection. Never expose internal timeline notes, actor IDs or raw evidence metadata. */
 export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) {
   try {
@@ -646,8 +665,9 @@ export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) 
     const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : "status_changed", created_at:event.created_at }));
     let room: {id:string;name:string}|null=null;
     if(row.room_id){const result=await supabaseAdmin.from("rooms").select("id,name").eq("id",row.room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();if(result.error)return res.status(503).json({error:"Unable to load request room"});room=result.data||null;}
+    const technician=await verifiedMaintenanceAssignee(estateId,row.assigned_to);
     return res.json({ request: {
-      room,
+      room,technician,
       id:row.id, title:row.title, description:row.description, category:row.category, priority:row.priority, status:row.status, created_at:row.created_at, updated_at:row.updated_at,
       assigned: Boolean(row.assigned_to), accepted_at:row.accepted_at || null, completed_at:row.completed_at || null, verified_at:row.verified_at || null, closed_at:row.closed_at || null, cancelled_at:row.cancelled_at || null,
       completion_summary:row.completion_summary || null, evidence_count:Array.isArray(row.completion_proof)?row.completion_proof.length:0, verified_by_resident:row.verified_by_resident === true, resident_rating:row.resident_rating ?? null, resident_feedback:row.resident_feedback ?? null
@@ -709,11 +729,11 @@ async function facilityMediaScope(req:AuthReq) {
   if(!userId||!estateId)return null;
   const {data:members,error:memberError}=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",userId).eq("status","active");
   if(memberError)throw new Error("Staff access lookup failed");
-  if(!(members||[]).some((member:any)=>["owner","admin","manager","operator","technician"].includes(String(member.role).toLowerCase())))return null;
+  if(!(members||[]).some((member:any)=>MAINTENANCE_WORKFORCE_ROLES.has(String(member.role).toLowerCase())))return null;
   const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,status,home_id,assigned_to").eq("id",req.params.id).eq("estate_id",estateId).maybeSingle();
   if(error)throw new Error("Request lookup failed");
   if(!data?.home_id)return null;
-  const manages=(members||[]).some((member:any)=>["owner","admin","manager"].includes(String(member.role).toLowerCase()));
+  const manages=(members||[]).some((member:any)=>["owner","admin","manager","estate_admin","facility_manager"].includes(String(member.role).toLowerCase()));
   if(!manages&&String(data.assigned_to)!==String(userId))return null;
   return {estateId,homeId:data.home_id,id:data.id,status:data.status};
 }
