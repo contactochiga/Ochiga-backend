@@ -234,6 +234,7 @@ export function currentTurnExplicitlyGlobal(message: string) {
 // Explicit work-order vocabulary takes precedence over incidental asset/utility words.
 export function isExplicitMaintenanceTurn(message: string) {
   return /\b(maintenance|work orders?|repair requests?|repair tickets?)\b/i.test(message)
+    || (/\b(assign(?:ed|ee|ment)?|handling|responsible)\b/i.test(message) && /\b(repair\w*|fix\w*|maintenance|work order)\b/i.test(message))
     || (/\b(technician|electrician|plumber|assigned professional|visit appointment|reschedul\w*)\b/i.test(message)
       && /\b(coming|arriv\w*|visit|appointment|assign\w*|repair|fix|request|status|schedule\w*|when|who|confirm\w*|reschedul\w*)\b/i.test(message));
 }
