@@ -49,8 +49,8 @@ export function unresolvedMaintenanceRecordsForContext(
 // scope; it must win over a client-supplied input.estate_id/home_id.
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
   return {
-    estate_id: oisContext?.estate_id || input.estate_id || null,
-    home_id: oisContext?.home_id || input.home_id || null,
+    estate_id: oisContext?.estate_id || null,
+    home_id: oisContext?.home_id || null,
   };
 }
 
@@ -99,7 +99,11 @@ function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<type
       category: text(row.category) || null,
       priority,
       status,
-      assigned_to: text(row.assigned_to) || null,
+      assigned_to: Boolean(row.assigned_to),
+      assigned_professional: row.assigned_professional || null,
+      appointment_status: text(row.appointment_status) || null,
+      scheduled_at: row.scheduled_at || null,
+      scheduled_end_at: row.scheduled_end_at || null,
       created_at: row.created_at || null,
       updated_at: row.updated_at || null,
     },
@@ -128,7 +132,7 @@ export async function loadMaintenanceRequestFacts(
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
   const isFacilitySurface = input.surface === "facility" && actorHasFacilityReadScope(oisContext?.role);
-  if (isFacilitySurface ? !scope.estate_id : !scope.home_id) return [];
+  if (!oisContext?.actor_id || !scope.estate_id || (!isFacilitySurface && !scope.home_id)) return [unavailableMaintenanceFact({ scope, reason: "maintenance_scope_unverified", contract })];
   const diagnosticBase = {
     capability_key: "maintenance.requests.read",
     surface: input.surface,
@@ -148,14 +152,31 @@ export async function loadMaintenanceRequestFacts(
     // since maintenanceFromRow never reads it.
     let query = supabaseAdmin
       .from("maintenance_requests")
-      .select("id,estate_id,home_id,room_id,user_id,title,description,category,priority,status,assigned_to,created_at,updated_at")
+      .select("id,estate_id,home_id,room_id,user_id,title,description,category,priority,status,assigned_to,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status")
       .order("created_at", { ascending: false })
       .limit(50);
-    query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("home_id", scope.home_id);
+    query = query.eq("estate_id", scope.estate_id);
+    if (!isFacilitySurface) query = query.eq("home_id", scope.home_id).eq("resident_id", oisContext.actor_id);
+    if (contract.target.object_type === "maintenance_request" && contract.target.canonical_id) query = query.eq("id", contract.target.canonical_id);
     const { data, error } = await query;
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];
-    const facts = rows.map((row: any) => maintenanceFromRow(row, scope));
+    const assigneeIds = [...new Set(rows.map((row: any) => text(row.assigned_to)).filter(Boolean))];
+    const verified = new Map<string, Record<string, unknown>>();
+    if (assigneeIds.length) {
+      const { data: memberships, error: membershipError } = await supabaseAdmin.from("estate_memberships").select("user_id,role,maintenance_specialization").eq("estate_id", scope.estate_id).eq("status", "active").in("user_id", assigneeIds);
+      if (membershipError) throw membershipError;
+      const eligible = (memberships || []).filter((member: any) => ["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"].includes(String(member.role)));
+      if (eligible.length) {
+        const { data: users, error: userError } = await supabaseAdmin.from("users").select("id,full_name").eq("account_status", "active").in("id", eligible.map((member: any) => member.user_id));
+        if (userError) throw userError;
+        for (const user of users || []) {
+          const membership = eligible.find((member: any) => member.user_id === user.id);
+          if (membership) verified.set(String(user.id), { display_name: text(user.full_name) || null, role: membership.role, specialization: membership.maintenance_specialization || null });
+        }
+      }
+    }
+    const facts = rows.map((row: any) => maintenanceFromRow({ ...row, assigned_professional: verified.get(text(row.assigned_to)) || null }, scope));
     logger.info("oyi_maintenance_request_evidence_loaded", {
       ...diagnosticBase,
       query_row_count: rows.length,

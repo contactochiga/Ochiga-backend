@@ -14,7 +14,7 @@ import { loadUtilitySpendingFacts, loadServiceAccountFacts, loadUtilityTariffFac
 import { buildUtilitySpendingAnswer, buildUtilityActiveAnswer, buildUtilityTariffAnswer, buildUtilityPurchasesAnswer } from "../domains/utilities/utilityConversationAnswers";
 import { loadMaintenanceRequestFacts } from "../domains/maintenance/maintenanceEvidence";
 import { loadVisitorAccessFacts } from "../domains/visitors/visitorEvidence";
-import { buildMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
+import { buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
 import { loadSecurityIncidentFacts } from "../domains/security/securityEvidence";
 import { buildSecurityIncidentsAnswer } from "../domains/security/securityConversationAnswers";
 import { loadServicesActiveFacts } from "../domains/services/serviceEvidence";
@@ -671,7 +671,9 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
             presentation_policy: resultPresentation("text"),
           };
         }
-        return { status: facts.length ? "answered" : "empty", answer: buildMaintenanceRequestsAnswer(facts), presentation_policy: resultPresentation("list") };
+        const target = targetRecord(context);
+        const detail = target.objectType === "maintenance_request" || /\b(technician|electrician|plumber|appointment|visit|assigned|assignee|when|who|status of|reschedul\w*)\b/i.test(context.input.message || "");
+        return { status: facts.length ? "answered" : "empty", answer: detail ? buildMaintenanceDetailAnswer(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : buildMaintenanceRequestsAnswer(facts), presentation_policy: resultPresentation(detail ? "text" : "list") };
       },
       primary: "list",
     }),

@@ -103,7 +103,7 @@ export function resolveIntentContract(input: CanonicalConversationRequest, objec
   const reportBroadTarget = isBroadReportRequest(message, currentTurnDomain);
   const reportExactTarget = currentTurnDomain === "reports" && !reportBroadTarget && /\b(report|analytics?|trend|compare|comparison|performance)\b/i.test(lower);
   const maintenanceReadRequested = currentTurnDomain === "maintenance"
-    && /\b(what|show|list|view|status|has|who|history|open|closed|resolved|overdue|issues?|requests?|tickets?)\b/i.test(lower)
+    && /\b(what|when|show|list|view|status|has|who|history|open|closed|resolved|overdue|issues?|requests?|tickets?|appointment|visit)\b/i.test(lower)
     && !/\b(create|report|raise|log|assign|escalate|close|cancel|reopen|update)\b/i.test(lower);
   const maintenanceActionRequested = currentTurnDomain === "maintenance"
     && /\b(create|report|raise|log|assign|escalate|close|cancel|reopen|update)\b/i.test(lower);

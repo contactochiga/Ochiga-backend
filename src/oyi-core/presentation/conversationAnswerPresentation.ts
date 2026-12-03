@@ -436,6 +436,37 @@ function maintenanceRequestRows(facts: IntelligenceFact[]) {
     });
 }
 
+// A detail question must use canonical request evidence, not a generic count
+// or the previous conversation's appointment. Ambiguity is explicit.
+export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message: string, targetId?: string | null) {
+  const available = facts.filter(fact => fact.fact_type === "maintenance_request" && fact.truth_state === "confirmed");
+  const words = (value: unknown) => String(value || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+  const stop = new Set(["my","the","a","an","is","to","of","for","and","what","when","who","request","maintenance","status","problem","fix","coming","assigned","technician","appointment","visit","current","has","been","about","this","with"]);
+  const queryWords = new Set(words(message).filter(word => !stop.has(word)));
+  const ranked = available.map(fact => ({ fact, score: [...new Set(words(recordOf(fact.value).title || fact.object?.label).filter(word => !stop.has(word)))].filter(word => queryWords.has(word)).length })).sort((a,b) => b.score - a.score);
+  const chosen = targetId ? available.find(fact => fact.object?.canonical_id === targetId) : ranked.length === 1 ? ranked[0].fact : ranked[0]?.score > 0 && ranked[0].score > (ranked[1]?.score || 0) ? ranked[0].fact : null;
+  if (!chosen) return !available.length ? "I could not find a maintenance request for this scope." : "Which maintenance request do you mean? " + available.slice(0,6).map(fact => residentSafeLabel(recordOf(fact.value).title || fact.object?.label, "Maintenance request")).join("; ") + ".";
+  const value = recordOf(chosen.value);
+  const professional = recordOf(value.assigned_professional);
+  const title = residentSafeLabel(value.title || chosen.object?.label, "Maintenance request");
+  const status = cleanLabel(value.status, "unknown").replace(/_/g," ");
+  const name = typeof professional.display_name === "string" ? professional.display_name.trim() : "";
+  const role = typeof professional.role === "string" ? professional.role.replace(/_/g," ") : "";
+  const identity = name ? "Recorded assignee: " + residentSafeLabel(name,"Unnamed professional") + (role ? " (" + role + ")" : "") + "." : value.assigned_to ? "A professional is assigned, but their identity could not be verified." : "No professional is assigned.";
+  const state = String(value.appointment_status || "");
+  const start = new Date(String(value.scheduled_at || ""));
+  const end = new Date(String(value.scheduled_end_at || ""));
+  const valid = Number.isFinite(start.getTime()) && Number.isFinite(end.getTime()) && end > start;
+  const formatter = new Intl.DateTimeFormat("en-GB", {timeZone:"Africa/Lagos",day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const window = valid ? formatter.format(start) + " – " + formatter.format(end) + " (Africa/Lagos)" : "";
+  let appointment = "No verified visit window is recorded.";
+  if (state === "rescheduling_requested") appointment = "Rescheduling has been requested; the previous window is no longer a confirmed upcoming visit.";
+  else if (state === "cancelled") appointment = "The appointment was cancelled.";
+  else if (valid && state === "confirmed") appointment = "Confirmed visit: " + window + ".";
+  else if (valid && state === "proposed") appointment = "Proposed visit: " + window + ". Awaiting resident confirmation.";
+  return title + ": " + status + ". " + identity + " " + appointment;
+}
+
 export function buildMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
   const rows = maintenanceRequestRows(facts);
   if (!rows.length) return "I do not see any maintenance requests for this scope.";
