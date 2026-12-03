@@ -143,7 +143,7 @@ async function hydrateUserContext(decoded: AuthUser, allowRuntimeReadCache = fal
   return hydration;
 }
 
-async function verifyToken(req: Request, res: Response, allowRuntimeReadCache = false): Promise<AuthUser | null> {
+async function verifyToken(req: Request, res: Response, allowRuntimeReadCache = false, selectingHome = false): Promise<AuthUser | null> {
   try {
     if (!APP_JWT_SECRET) {
       res
@@ -191,7 +191,7 @@ async function verifyToken(req: Request, res: Response, allowRuntimeReadCache = 
     const source = req.method === "GET" ? req.query : req.body || {};
     const context = (source as any).context || {};
     const requestedHome = String(context.home_id || (source as any).home_id || req.headers["x-oyi-home-id"] || "").trim();
-    if (["resident","member","guest","viewer"].includes(String(hydrated.role)) && requestedHome && requestedHome !== hydrated.home_id) {
+    if (!selectingHome && ["resident","member","guest","viewer"].includes(String(hydrated.role)) && requestedHome && requestedHome !== hydrated.home_id) {
       res.status(403).json({error:"Switch active home before accessing household operations"});
       return null;
     }
@@ -224,6 +224,14 @@ async function verifyToken(req: Request, res: Response, allowRuntimeReadCache = 
  * --------------------------------------------------------- */
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const user = await timeRequestStage(req, "auth", () => verifyToken(req, res));
+  if (!user) return;
+  next();
+}
+
+// Only the home selection endpoint may nominate a different home. Its handler
+// independently verifies active membership before persisting the new scope.
+export async function requireHomeSelectionAuth(req: Request, res: Response, next: NextFunction) {
+  const user = await timeRequestStage(req, "auth", () => verifyToken(req, res, false, true));
   if (!user) return;
   next();
 }
