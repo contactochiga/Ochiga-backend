@@ -532,29 +532,39 @@ export async function respondMaintenanceAppointment(req:AuthReq,res:Response){
   try{
     const userId=req.user?.id;if(!userId)return res.status(401).json({error:"Unauthorized"});
     const {estateId,homeId}=await resolveEstateAndHome(req,null);if(!estateId||!homeId)return res.status(400).json({error:"Select a home first."});
-    const {decision,scheduled_at,scheduled_end_at,expected_updated_at,reason}=req.body||{};
-    if(!["confirm","reschedule"].includes(decision)||typeof scheduled_at!=="string"||typeof scheduled_end_at!=="string"||typeof expected_updated_at!=="string"||(reason!=null&&(typeof reason!=="string"||reason.length>1000)))return res.status(400).json({error:"Provide a decision and the current appointment window."});
+    const result=await applyResidentMaintenanceAppointment({userId,estateId,homeId,requestId:req.params.id,body:req.body||{}});
+    return res.status(result.status).json(result.body);
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Unable to respond to appointment"});}
+}
+
+/** Shared canonical transaction; caller must authenticate and authorize support.read. */
+export async function applyResidentMaintenanceAppointment(input:{userId:string;estateId:string;homeId:string;requestId:string;body:Record<string,any>}):Promise<{status:number;body:Record<string,any>}>{
+  const {userId,estateId,homeId}=input;
+  if(!userId||!estateId||!homeId)return {status:403,body:{error:"Verified resident scope required"}};
+  try{
+    const {decision,scheduled_at,scheduled_end_at,expected_updated_at,reason}=input.body||{};
+    if(!["confirm","reschedule"].includes(decision)||typeof scheduled_at!=="string"||typeof scheduled_end_at!=="string"||typeof expected_updated_at!=="string"||(reason!=null&&(typeof reason!=="string"||reason.length>1000)))return { status:400, body:{error:"Provide a decision and the current appointment window."} };
     const membership=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
-    if(membership.error)return res.status(503).json({error:"Unable to verify home access"});if(!membership.data)return res.status(404).json({error:"Request not found"});
-    const {data:row,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",req.params.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle();
-    if(error)return res.status(503).json({error:"Unable to load appointment"});if(!row)return res.status(404).json({error:"Request not found"});
-    if(!row.scheduled_at||Date.parse(row.scheduled_at)!==Date.parse(scheduled_at)||Date.parse(row.scheduled_end_at)!==Date.parse(scheduled_end_at)||Date.parse(row.scheduled_end_at)<=Date.now()||["completed","resolved","verified","closed","cancelled","canceled"].includes(row.status))return res.status(409).json({error:"Appointment changed or expired. Refresh before responding."});
+    if(membership.error)return { status:503, body:{error:"Unable to verify home access"} };if(!membership.data)return { status:404, body:{error:"Request not found"} };
+    const {data:row,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",input.requestId).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle();
+    if(error)return { status:503, body:{error:"Unable to load appointment"} };if(!row)return { status:404, body:{error:"Request not found"} };
+    if(!row.scheduled_at||Date.parse(row.scheduled_at)!==Date.parse(scheduled_at)||Date.parse(row.scheduled_end_at)!==Date.parse(scheduled_end_at)||Date.parse(row.scheduled_end_at)<=Date.now()||["completed","resolved","verified","closed","cancelled","canceled"].includes(row.status))return { status:409, body:{error:"Appointment changed or expired. Refresh before responding."} };
     const target=decision==="confirm"?"confirmed":"rescheduling_requested";
-    if(row.appointment_status===target)return res.json({ok:true,applied:false,appointment_status:target});
-    if(!row.updated_at||Date.parse(row.updated_at)!==Date.parse(expected_updated_at))return res.status(409).json({error:"Appointment changed. Refresh before responding."});
-    if(decision==="confirm"&&!await verifiedMaintenanceAssignee(estateId,row.assigned_to))return res.status(409).json({error:"Professional is no longer available. Contact Facility."});
-    if(!appointmentResponseAllowed(row.appointment_status,decision))return res.status(409).json({error:"Appointment is not awaiting this response."});
+    if(row.appointment_status===target)return { status:200, body:{ok:true,applied:false,appointment_status:target} };
+    if(!row.updated_at||Date.parse(row.updated_at)!==Date.parse(expected_updated_at))return { status:409, body:{error:"Appointment changed. Refresh before responding."} };
+    if(decision==="confirm"&&!await verifiedMaintenanceAssignee(estateId,row.assigned_to))return { status:409, body:{error:"Professional is no longer available. Contact Facility."} };
+    if(!appointmentResponseAllowed(row.appointment_status,decision))return { status:409, body:{error:"Appointment is not awaiting this response."} };
     const now=new Date().toISOString();
     const query=supabaseAdmin.from("maintenance_requests").update({appointment_status:target,updated_at:now}).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("appointment_status",row.appointment_status);
     const result=await (row.updated_at?query.eq("updated_at",row.updated_at):query.is("updated_at",null)).eq("status",row.status).select("id").maybeSingle();
-    if(result.error)return res.status(503).json({error:"Unable to save appointment response"});if(!result.data)return res.status(409).json({error:"Appointment changed. Refresh before responding."});
+    if(result.error)return { status:503, body:{error:"Unable to save appointment response"} };if(!result.data)return { status:409, body:{error:"Appointment changed. Refresh before responding."} };
     const eventType="maintenance.appointment_"+target;
     const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:row.id,estate_id:estateId,actor_id:userId,action:eventType.replace(".","_"),from_status:row.status,to_status:row.status,note:typeof reason==="string"?reason.trim()||null:null,metadata:{appointment_status:target,scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at}} as any);
     const summary=decision==="confirm"?"Resident confirmed maintenance appointment.":"Resident requested rescheduling.";
     void publishSourceIntelligenceEvent({source:"consumer",surface:"consumer",event_type:eventType,category:"maintenance",estate_id:estateId,home_id:homeId,actor_id:userId,entity_type:"maintenance_request",entity_id:row.id,entity_label:row.title||"Maintenance request",severity:"info",title:"Maintenance appointment response",summary,payload:{appointment_status:target,scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at},occurred_at:now},{source_table:"maintenance_requests",source_event_id:row.id+":"+randomUUID()});
     try{await notifyUsers(await listEstateOpsUserIds(estateId),{estate_id:estateId,home_id:homeId,title:"Maintenance appointment",message:summary,entity_id:row.id,entity_type:"maintenance"});}catch{console.error("Appointment notification failed",row.id);}
-    return res.json({ok:true,applied:true,appointment_status:target,timeline_recorded:!timelineError});
-  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Unable to respond to appointment"});}
+    return { status:200, body:{ok:true,applied:true,appointment_status:target,timeline_recorded:!timelineError} };
+  }catch{return {status:503,body:{error:"Unable to respond to appointment"}};}
 }
 
 export async function getMaintenanceTimeline(req: AuthReq, res: Response) {
