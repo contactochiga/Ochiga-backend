@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+const require=createRequire(import.meta.url);
+const {parseAppointmentWindow,appointmentResponseAllowed}=require("../dist/services/maintenanceAppointment.js");
+const now=Date.parse("2026-12-03T12:00:00Z");
+const start="2026-12-04T10:00:00+01:00",end="2026-12-04T11:00:00+01:00";
+const valid=parseAppointmentWindow(start,end,now);
+assert.equal(valid.ok,true);assert.equal(valid.start,Date.parse("2026-12-04T09:00:00Z"));
+for(const [s,e] of [[null,end],[start,null],["2026-12-04T10:00:00",end],["invalidZ",end],[end,start],[start,start],["2026-12-03T11:00:00Z",end],["2026-12-03T12:00:00Z",end]])assert.equal(parseAppointmentWindow(s,e,now).ok,false);
+assert.equal(appointmentResponseAllowed("proposed","confirm"),true);
+assert.equal(appointmentResponseAllowed("proposed","reschedule"),true);
+assert.equal(appointmentResponseAllowed("confirmed","reschedule"),true);
+for(const state of ["confirmed","cancelled","rescheduling_requested",""])assert.equal(appointmentResponseAllowed(state,"confirm"),false);
+assert.equal(appointmentResponseAllowed("proposed","invalid"),false);
+console.log("Maintenance appointment validation: passed");
