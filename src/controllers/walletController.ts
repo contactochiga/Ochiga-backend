@@ -447,7 +447,7 @@ async function reconcileWalletFunding(input: {
       }),
       updated_at: new Date().toISOString(),
     },
-    ["initialized", "pending", "confirming", "failed"],
+    ["initialized", "pending", "confirming", "failed", "abandoned", "cancelled"],
   );
 
   if (!creditingRows.length) {
@@ -658,13 +658,13 @@ async function walletFundingView(reference: string, userId?: string, scope?: { h
   if (scope?.homeId && (!wallet || String(wallet.home_id) !== String(scope.homeId) || transactionHomeId !== String(scope.homeId))) {
     throw createPublicApiError(403, "wallet_home_scope_mismatch", "This payment belongs to another home.");
   }
-  const receipt = transaction?.metadata?.receipt || (wallet ? buildFundingReceipt({
+  const receipt = normalizeFundingStatus(transaction.status) === "completed" ? (transaction?.metadata?.receipt || (wallet ? buildFundingReceipt({
     transaction,
     wallet,
     userId: ownerId || userId || "",
     estateId: transaction?.metadata?.estate_id || null,
     homeId: transaction?.metadata?.home_id || null,
-  }) : null);
+  }) : null)) : null;
   return {
     transaction,
     wallet,
@@ -908,16 +908,24 @@ export async function getFundingStatus(req: Request, res: Response) {
     const localStatus = normalizeFundingStatus(current?.transaction?.status);
     const shouldReconcile = String(req.query.reconcile || "false").toLowerCase() === "true";
 
-    if ((!current || ["initialized", "pending", "confirming", "crediting"].includes(localStatus)) && shouldReconcile) {
+    if (current && ["initialized", "pending", "confirming", "crediting", "abandoned", "cancelled", "failed"].includes(localStatus) && shouldReconcile) {
       const providerPayload = await providerVerification(reference);
       if (providerPayload?.status === "success") {
         await reconcileWalletFunding({
           reference,
-          userId: String(providerPayload?.metadata?.userId || user.id),
+          userId: user.id,
           providerPayload,
           confirmationSource: "payment_status",
           req,
         });
+        current = await walletFundingView(reference, user.id, { homeId: scope.homeId });
+      } else if (["abandoned", "failed"].includes(String(providerPayload?.status || "").toLowerCase()) && ["initialized", "pending", "confirming"].includes(localStatus)) {
+        // Only provider-confirmed terminal states may replace unfinished local attempts.
+        await updateWalletTransactionWithFallback(reference, {
+          status: String(providerPayload.status).toLowerCase(),
+          metadata: mergeMetadata(current.transaction.metadata, { provider_status: providerPayload.status, provider_checked_at: new Date().toISOString() }),
+          updated_at: new Date().toISOString(),
+        }, ["initialized", "pending", "confirming"]);
         current = await walletFundingView(reference, user.id, { homeId: scope.homeId });
       }
     }
@@ -1038,6 +1046,9 @@ export async function verifyPayment(req: Request, res: Response) {
       throw createPublicApiError(400, "payment_reference_required", "Payment reference is required.");
     }
 
+    const scope = await resolveWalletScopeFromRequest(req);
+    const current = await walletFundingView(reference, user.id, { homeId: scope.homeId });
+    if (!current) throw createPublicApiError(404, "payment_not_found", "Payment record could not be found.");
     const payload = await providerVerification(reference);
     if (!payload || payload?.status !== "success") {
       throw createPublicApiError(409, "payment_confirmation_pending", "Your payment was received and is still being confirmed.");
@@ -1047,7 +1058,6 @@ export async function verifyPayment(req: Request, res: Response) {
     if (ownerUserId !== user.id) {
       throw createPublicApiError(403, "wallet_ownership_mismatch", "This payment does not belong to the current wallet.");
     }
-    const scope = await resolveWalletScopeFromRequest(req);
     const payloadHomeId = String(payload?.metadata?.home_id || "").trim();
     if (payloadHomeId && scope.homeId && payloadHomeId !== String(scope.homeId)) {
       throw createPublicApiError(403, "wallet_home_scope_mismatch", "This payment belongs to another home.");
