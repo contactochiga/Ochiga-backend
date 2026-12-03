@@ -1215,13 +1215,14 @@ export async function listWalletHistory(req: Request,res: Response) {
   const walletResult=await supabaseAdmin.from("wallets").select("id,currency").eq("user_id",scope.userId).eq("home_id",scope.homeId).maybeSingle();
   if(walletResult.error)throw walletResult.error;
   if(!walletResult.data)return res.json({transactions:[],has_more:false});
+  const walletCurrency=walletResult.data.currency||"NGN";
   const limit=Math.min(100,Math.max(1,Math.floor(Number(req.query.limit)||50)));
   const offset=Math.min(100000,Math.max(0,Math.floor(Number(req.query.offset)||0)));
   const {data,error}=await supabaseAdmin.from("wallet_transactions").select("id,reference,amount,direction,type,status,created_at,metadata").eq("wallet_id",walletResult.data.id).order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+limit);
   if(error)throw error;
   const rows=(data||[]).slice(0,limit).map(row=>{
    const meta=row.metadata||{};
-   return {id:row.id,reference:row.reference,amount:row.amount,direction:row.direction,type:row.type,status:row.status,created_at:row.created_at,currency:walletResult.data.currency||"NGN",description:String(meta.service_title||meta.description||meta.reason||row.type||"Wallet transaction").slice(0,160)};
+   return {id:row.id,reference:row.reference,amount:row.amount,direction:row.direction,type:row.type,status:row.status,created_at:row.created_at,currency:walletCurrency,description:String(meta.service_title||meta.description||meta.reason||row.type||"Wallet transaction").slice(0,160)};
   });
   return res.json({transactions:rows,has_more:(data||[]).length>limit});
  }catch(error){return sendPublicApiError(res,error,{statusCode:500,code:"wallet_history_unavailable",message:"Wallet history is unavailable."},{operation:"wallet.history",actor_id:req.user?.id});}
