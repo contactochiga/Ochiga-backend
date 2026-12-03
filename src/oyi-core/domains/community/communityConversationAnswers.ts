@@ -21,7 +21,7 @@ export function buildCommunityLatestAnswer(facts: IntelligenceFact[]) {
   if (!facts.length) return "I do not see any community updates for this estate.";
   const official = facts.filter((fact) => Boolean(recordOf(fact.value).is_official));
   if (!official.length) return `I see ${facts.length} community post${facts.length === 1 ? "" : "s"}, but nothing from management or an official category recently.`;
-  const lines = official.slice(0, 3).map((fact) => text(recordOf(fact.value).title)).filter(Boolean);
+  const lines = official.slice(0, 3).map((fact) => { const value=recordOf(fact.value); const title=text(value.title); const body=communityBody(value.body); return body ? `${title}: ${body}` : `${title} (no further details provided)`; }).filter(Boolean);
   return `${official.length} official update${official.length === 1 ? "" : "s"} recently: ${lines.join("; ")}.`;
 }
 
@@ -124,4 +124,25 @@ export function buildCommunityReadAnswer(records: Array<Record<string, unknown>>
     ? `I found ${records.length} authorized ${label}, including ${unread} unread.`
     : `I found ${records.length} authorized ${label}.`;
   return `${prefix} ${lines.join(" ")}`.trim();
+}
+
+/** Decode the existing structured-post envelope without exposing attachment URLs. */
+export function communityBody(value: unknown): string {
+ const raw=text(value);
+ if(raw.startsWith("__OYI_POST_V1__:")){
+  try {return text(JSON.parse(raw.slice("__OYI_POST_V1__:".length)).text).slice(0,1200);} catch{return "";}
+ }
+ return raw.slice(0,1200);
+}
+export function buildCommunitySelectedAnswer(facts: IntelligenceFact[], prompt: string): string {
+ if(facts.some(f=>f.truth_state==="unavailable"))return "I cannot verify this community post right now.";
+ if(!facts.length)return "I cannot find an authorized community post matching your request.";
+ if(facts.length!==1)return "Which community post would you like me to summarize? "+facts.slice(0,5).map(f=>text(recordOf(f.value).title)).join("; ")+".";
+ const v=recordOf(facts[0].value),title=text(v.title),body=communityBody(v.body);
+ if(/\b(replies|comments|responses)\b/i.test(prompt)){
+  if(v.replies_available!==true)return "I cannot verify replies to "+title+" right now.";
+  const replies=Array.isArray(v.replies)?v.replies.map(r=>text(recordOf(r).content)).filter(Boolean):[];
+  return replies.length?"Recent replies to "+title+": "+replies.join("; "):"There are no replies to "+title+".";
+ }
+ return (v.is_official?"Management update":"Community post")+" — "+title+": "+(body||"No further written details were provided.")+" I can only confirm what the post states.";
 }

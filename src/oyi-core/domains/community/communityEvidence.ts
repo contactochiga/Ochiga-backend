@@ -123,17 +123,20 @@ export async function loadCommunityPostFacts(
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
   if (!scope.estate_id || !oisContext?.actor_id || !oisContext.permissions?.includes("community.read")) return [];
-  const membership=await supabaseAdmin.from("estate_memberships").select("id").eq("estate_id",scope.estate_id).eq("user_id",oisContext.actor_id).eq("status","active").maybeSingle();
-  if(membership.error||!membership.data)return [unavailableCommunityFact({scope,reason:"community_membership_unverified",contract})];
   const diagnosticBase = { capability_key: "community.latest.read", surface: input.surface, estate_id: scope.estate_id };
   try {
-    const { data, error } = await supabaseAdmin
+  const membership=await supabaseAdmin.from("estate_memberships").select("id").eq("estate_id",scope.estate_id).eq("user_id",oisContext.actor_id).eq("status","active").maybeSingle();
+  if(membership.error||!membership.data)return [unavailableCommunityFact({scope,reason:"community_membership_unverified",contract})];
+    const requested=contract.target?.object_type==="community_post"?text(contract.target.canonical_id):"";
+    const explicit=recordOf(input.operational_object);
+    const selected=requested||(explicit.object_type==="community_post"?text(explicit.canonical_id):"");
+    let query = supabaseAdmin
       .from("community_posts")
       .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,audience_ref,scheduled_at,created_at,updated_at")
       .eq("estate_id", scope.estate_id)
-      .neq("status", "deleted")
-      .order("created_at", { ascending: false })
-      .limit(50);
+      .neq("status", "deleted");
+    if(selected)query=query.eq("id",selected);
+    const {data,error}=await query.order("created_at",{ascending:false}).limit(50);
     if (error) throw error;
     const rows = (Array.isArray(data) ? data : []).filter((row:any)=>String(row.audience_type||"all_estate")==="all_estate"&&!row.audience_ref&&["active","pinned","announcement_pinned"].includes(String(row.status||""))&&(!row.scheduled_at||(Number.isFinite(Date.parse(row.scheduled_at))&&Date.parse(row.scheduled_at)<=Date.now())));
     const authorIds = Array.from(new Set(rows.map((row: any) => text(row.author_id)).filter(Boolean)));
@@ -144,6 +147,8 @@ export async function loadCommunityPostFacts(
         for (const row of authorRows as any[]) roleByAuthor.set(String(row.id), text(row.role).toLowerCase());
       }
     }
+    const replyByPost=new Map<string,{replies:any[];replies_available:boolean}>();
+    if(selected&&rows.length===1){const result=await supabaseAdmin.from("community_comments").select("id,content,created_at").eq("post_id",selected).order("created_at",{ascending:false}).limit(10);replyByPost.set(selected,{replies:result.error?[]:result.data||[],replies_available:!result.error});}
     const facts = rows.map((row: any): IntelligenceFact => {
       const category = text(row.category) || "resident";
       const isPinned = Boolean(row.is_pinned);
@@ -158,6 +163,7 @@ export async function loadCommunityPostFacts(
         object: { object_type: "community_post", canonical_id: String(row.id), label: title },
         statement: `${title} (${official ? "official" : "resident"}, ${category}).`,
         value: {
+          ...replyByPost.get(String(row.id)),
           title,
           body: text(row.body) || null,
           category,
