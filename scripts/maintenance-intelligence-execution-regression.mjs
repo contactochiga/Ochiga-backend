@@ -11,9 +11,12 @@ assert.equal(parseSemanticFrame("Reschedule my maintenance appointment for the t
 assert.equal(parseSemanticFrame("When is my maintenance appointment?").mutationIntent,false);
 assert.equal(buildMaintenanceAppointmentCapability().supports(parseSemanticFrame(prompt)),true);
 const now=new Date().toISOString(),start=new Date(Date.now()+86400000).toISOString(),end=new Date(Date.now()+90000000).toISOString();
-const row={id:"water",title:"My toilet water stopped flowing",estate_id:"estate",home_id:"home",resident_id:"resident",status:"accepted",appointment_status:"proposed",scheduled_at:start,scheduled_end_at:end,updated_at:now,assigned_to:"cccccccc-cccc-4ccc-8ccc-cccccccccccc"};
+const row={id:"water",title:"my toliet water stopped flowing",estate_id:"estate",home_id:"home",resident_id:"resident",status:"accepted",appointment_status:"proposed",scheduled_at:start,scheduled_end_at:end,updated_at:now,assigned_to:"cccccccc-cccc-4ccc-8ccc-cccccccccccc"};
 const rows=[row,{id:"light",title:"Please I don't have light"}];
 assert.equal(chooseAppointmentRequest(rows,prompt).id,"water");
+assert.equal(chooseAppointmentRequest(rows,"Confirm my water maintenance appointment").id,"water");
+assert.equal(chooseAppointmentRequest([...rows,{id:"other",title:"Toilet water leaking"}],prompt),null);
+assert.equal(chooseAppointmentRequest(rows,"Confirm my refrigerator maintenance appointment"),null);
 assert.equal(chooseAppointmentRequest(rows,"Confirm my maintenance appointment"),null);
 assert.equal(chooseAppointmentRequest(rows,prompt,"foreign"),null);
 let writes=0;
