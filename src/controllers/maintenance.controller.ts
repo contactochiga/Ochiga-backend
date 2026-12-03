@@ -633,7 +633,7 @@ export async function getMaintenanceTimeline(req: AuthReq, res: Response) {
 const MAINTENANCE_WORKFORCE_ROLES = new Set(["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"]);
 async function verifiedMaintenanceAssignee(estateId:string,assignee:unknown){
   if(typeof assignee!=="string"||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignee))return null;
-  const {data:members,error:memberError}=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",assignee).eq("status","active");
+  const {data:members,error:memberError}=await supabaseAdmin.from("estate_memberships").select("role,maintenance_specialization").eq("estate_id",estateId).eq("user_id",assignee).eq("status","active");
   if(memberError)throw new Error("Unable to verify Facility assignment");
   const membership=(members||[]).find((m:any)=>MAINTENANCE_WORKFORCE_ROLES.has(String(m.role)));
   if(!membership)return null;
@@ -644,7 +644,7 @@ async function verifiedMaintenanceAssignee(estateId:string,assignee:unknown){
   const rawAvatar=String(user.avatar_url||user.profile_image_url||"");
   let avatar:string|null=null;
   try{const url=new URL(rawAvatar);const origin=new URL(process.env.SUPABASE_URL||"").origin;if(url.origin===origin&&url.pathname.startsWith("/storage/v1/object/public/profile-avatars/"))avatar=url.href;}catch{}
-  return {id:user.id,display_name:name||null,avatar_url:avatar,role:String(membership.role),specialization:null,verified:true};
+  return {id:user.id,display_name:name||null,avatar_url:avatar,role:String(membership.role),specialization:membership.maintenance_specialization||null,verified:true};
 }
 /** Resident-only projection. Never expose internal timeline notes, actor IDs or raw evidence metadata. */
 export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) {
