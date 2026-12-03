@@ -11,13 +11,13 @@ assert.equal(parseSemanticFrame("Reschedule my maintenance appointment for the t
 assert.equal(parseSemanticFrame("When is my maintenance appointment?").mutationIntent,false);
 assert.equal(buildMaintenanceAppointmentCapability().supports(parseSemanticFrame(prompt)),true);
 const now=new Date().toISOString(),start=new Date(Date.now()+86400000).toISOString(),end=new Date(Date.now()+90000000).toISOString();
-const row={id:"water",title:"My toilet water stopped flowing",estate_id:"estate",home_id:"home",resident_id:"resident",status:"accepted",appointment_status:"proposed",scheduled_at:start,scheduled_end_at:end,updated_at:now,assigned_to:"worker"};
+const row={id:"water",title:"My toilet water stopped flowing",estate_id:"estate",home_id:"home",resident_id:"resident",status:"accepted",appointment_status:"proposed",scheduled_at:start,scheduled_end_at:end,updated_at:now,assigned_to:"cccccccc-cccc-4ccc-8ccc-cccccccccccc"};
 const rows=[row,{id:"light",title:"Please I don't have light"}];
 assert.equal(chooseAppointmentRequest(rows,prompt).id,"water");
 assert.equal(chooseAppointmentRequest(rows,"Confirm my maintenance appointment"),null);
 assert.equal(chooseAppointmentRequest(rows,prompt,"foreign"),null);
 let writes=0;
-const db={maintenance_requests:[row],home_memberships:[{id:"membership",home_id:"home",user_id:"resident",status:"active"}],estate_memberships:[{estate_id:"estate",user_id:"worker",role:"maintenance_operator",status:"active"}],users:[{id:"worker",account_status:"active"}]};
+const db={maintenance_requests:[row],home_memberships:[{id:"membership",home_id:"home",user_id:"resident",status:"active"}],estate_memberships:[{estate_id:"estate",user_id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",role:"maintenance_operator",status:"active"}],users:[{id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",account_status:"active"}]};
 class Query{
  constructor(table){this.table=table;this.filters=[];this.patch=null;}
  select(){return this;} eq(k,v){this.filters.push([k,v]);return this;} order(){return this;} limit(){return this;} in(k,v){this.filters.push([k,v]);return this;} is(k,v){return this.eq(k,v);}
@@ -46,7 +46,7 @@ assert.equal(writes,0);
 row.updated_at=now;
 const approved=await actionService.approve(action,actor.id);
 const completed=await actionService.executeWithAdapter(approved,adapter);
-assert.equal(completed.status,"confirmed");
+assert.equal(completed.status,"confirmed",JSON.stringify(completed.safe_error||completed.result));
 assert.equal(row.appointment_status,"confirmed");
 assert.equal(writes,1);
 const workflow=await workflowService.get(draft.metadata.workflow_id);
