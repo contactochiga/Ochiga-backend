@@ -651,11 +651,11 @@ async function walletFundingView(reference: string, userId?: string, scope?: { h
     ? await supabaseAdmin.from("wallets").select("*").eq("id", transaction.wallet_id).maybeSingle().then(({ data }) => data || null)
     : null;
   const ownerId = String(transaction.user_id || wallet?.user_id || transaction?.metadata?.resident_id || "").trim();
-  if (userId && ownerId && ownerId !== userId) {
+  if (userId && (!wallet || String(wallet.user_id) !== userId || ownerId !== userId)) {
     throw createPublicApiError(403, "wallet_ownership_mismatch", "This payment does not belong to the current wallet.");
   }
   const transactionHomeId = String(transaction.home_id || transaction?.metadata?.home_id || wallet?.home_id || "").trim();
-  if (scope?.homeId && transactionHomeId && transactionHomeId !== String(scope.homeId)) {
+  if (scope?.homeId && (!wallet || String(wallet.home_id) !== String(scope.homeId) || transactionHomeId !== String(scope.homeId))) {
     throw createPublicApiError(403, "wallet_home_scope_mismatch", "This payment belongs to another home.");
   }
   const receipt = transaction?.metadata?.receipt || (wallet ? buildFundingReceipt({
@@ -1205,4 +1205,24 @@ export async function debitWallet(req: Request, res: Response) {
       { operation: "wallet.debit", actor_id: user.id, estate_id: user.estate_id || null, home_id: user.home_id || null },
     );
   }
+}
+
+/** Canonical wallet history, one owned wallet only; no provider secrets or raw metadata. */
+export async function listWalletHistory(req: Request,res: Response) {
+ try {
+  const scope=await resolveWalletScopeFromRequest(req);
+  if(!scope.membershipId)throw createPublicApiError(403,"wallet_membership_required","Active home membership is required.");
+  const walletResult=await supabaseAdmin.from("wallets").select("id,currency").eq("user_id",scope.userId).eq("home_id",scope.homeId).maybeSingle();
+  if(walletResult.error)throw walletResult.error;
+  if(!walletResult.data)return res.json({transactions:[],has_more:false});
+  const limit=Math.min(100,Math.max(1,Math.floor(Number(req.query.limit)||50)));
+  const offset=Math.min(100000,Math.max(0,Math.floor(Number(req.query.offset)||0)));
+  const {data,error}=await supabaseAdmin.from("wallet_transactions").select("id,reference,amount,direction,type,status,created_at,metadata").eq("wallet_id",walletResult.data.id).order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+limit);
+  if(error)throw error;
+  const rows=(data||[]).slice(0,limit).map(row=>{
+   const meta=row.metadata||{};
+   return {id:row.id,reference:row.reference,amount:row.amount,direction:row.direction,type:row.type,status:row.status,created_at:row.created_at,currency:walletResult.data.currency||"NGN",description:String(meta.service_title||meta.description||meta.reason||row.type||"Wallet transaction").slice(0,160)};
+  });
+  return res.json({transactions:rows,has_more:(data||[]).length>limit});
+ }catch(error){return sendPublicApiError(res,error,{statusCode:500,code:"wallet_history_unavailable",message:"Wallet history is unavailable."},{operation:"wallet.history",actor_id:req.user?.id});}
 }
