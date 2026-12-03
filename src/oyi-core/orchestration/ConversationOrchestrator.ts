@@ -22,6 +22,7 @@ import { resolveTurnAuthority } from "./TurnAuthorityResolver";
 import { assertNoUnverifiedGenericSuccess } from "../presentation/FallbackFirewall";
 import { logger } from "../../observability/logger";
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
+import { appointmentCapabilityKey, buildMaintenanceAppointmentCapability, MaintenanceAppointmentAdapter } from "../capabilities/MaintenanceAppointmentCapability";
 import { DeviceConversationActionAdapter } from "../domains/devices/deviceActionAdapter";
 import type { OyiWorkflow } from "../contracts/workflow";
 import { assertClaimDoesNotPromoteUnavailable, type CanonicalClaimState, type CanonicalResponseClaim } from "../contracts/evidence";
@@ -127,6 +128,7 @@ export function ensureRegistered() {
   capabilityRegistry.register(buildMemoryRecallCapability());
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
+  capabilityRegistry.register(buildMaintenanceAppointmentCapability());
   for (const capability of buildOfficeInternalReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildOfficeActionCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildPublicCorporateReadCapabilities()) capabilityRegistry.register(capability);
@@ -267,7 +269,8 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   if (!action || action.status !== "awaiting_confirmation") return null;
   const label = action.target.label || workflow.target?.label || "the selected device";
   const channel = action.target.channel_code ? ` ${action.target.channel_code.replace(/^switch_/i, "Channel ")}` : "";
-  const desired = action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
+  const maintenance = workflow.capability_key === appointmentCapabilityKey;
+  const desired = maintenance ? (action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
     answer: `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.`,
@@ -280,7 +283,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
       workflow_id: workflow.workflow_id,
       action_id: action.action_id,
       confirmations: [{
-        type: "device_command_confirmation",
+        type: maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
         workflow_id: workflow.workflow_id,
         action_id: action.action_id,
         target_id: action.target.canonical_id,
@@ -297,13 +300,16 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
 
 async function durableWorkflowContinuationResult(context: CanonicalConversationRequestContext, workflow: OyiWorkflow, capability: CapabilityModule): Promise<DomainResult | null> {
   const actionId = String(workflow.action_id || "");
+  const maintenance = capability.key === appointmentCapabilityKey;
+  if (maintenance && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending appointment action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
+  if (maintenance && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
   if (isCancellationText(context.input.message)) {
     const action = actionId ? await actionService.get(actionId) : null;
     if (action && action.status === "awaiting_confirmation") await actionService.cancel(action, context.actor?.id || null);
     const cancelled = await workflowService.cancel(workflow);
     return {
       status: "answered",
-      answer: "Cancelled. I did not send that device command.",
+      answer: maintenance ? "Cancelled the pending action. No appointment change was sent." : "Cancelled. I did not send that device command.",
       presentation_policy: { primary: "text", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
       metadata: { workflow_id: cancelled.workflow_id, action_id: actionId || null, workflow_status: cancelled.status },
     };
@@ -338,7 +344,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     };
   }
   const approved = await actionService.approve(action, context.actor?.id || null);
-  const executed = await actionService.executeWithAdapter(approved, new DeviceConversationActionAdapter(context.actor as any, {
+  const executed = await actionService.executeWithAdapter(approved, maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
     estateId: authority.scope.estate_id,
     homeId: authority.scope.home_id,
     roomId: authority.scope.room_id,
@@ -355,7 +361,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // so the chain is defined in exactly one place.
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
-  const answer = executed.status === "confirmed"
+  const answer = maintenance ? (executed.status === "confirmed" ? (executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated appointment state was verified." : executed.status === "unobservable" ? "The appointment response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the appointment action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
     ? `${target} command completed and was confirmed.`
     : executed.status === "unobservable"
       ? `${target} command was accepted. Oyi cannot directly observe the final physical effect, so I recorded it as unobservable.`
