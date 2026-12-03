@@ -657,7 +657,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       permissions: ["maintenance.read"],
       scopeRequirements: estateScope,
       evidenceRequirements: [readRequirement("maintenance", "maintenance_request")],
-      supports: (frame) => frame.domain === "maintenance" && (frame.operation === "list" || frame.operation === "inspect" || frame.operation === "inform" || /\bmaintenance|repair|fix|broken\b/i.test(frame.normalizedText)),
+      supports: (frame) => frame.domain === "maintenance" && !frame.operation.startsWith("maintenance.appointment.") && (frame.operation === "list" || frame.operation === "inspect" || frame.operation === "inform" || /\bmaintenance|repair|fix|broken\b/i.test(frame.normalizedText)),
       collect: async (context) => {
         const facts = await loadMaintenanceRequestFacts(context.input, context.oisContext, requestContract(context));
         return facts.map(evidenceFromFact);
