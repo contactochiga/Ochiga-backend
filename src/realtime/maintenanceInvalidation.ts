@@ -19,6 +19,9 @@ export async function emitMaintenanceInvalidation(estateId:string,requestId:stri
  // A staff.manage socket may join another user's room under the legacy subscription
  // contract. Never use room membership as authority for Maintenance delivery.
  const sockets=await io.fetchSockets();
+ deliverMaintenanceInvalidation(sockets,audience,payload);
+}
+export function deliverMaintenanceInvalidation(sockets:Iterable<{data:{user?:{id?:unknown}};emit:(event:string,payload:any)=>unknown}>,audience:ReadonlySet<string>,payload:{estate_id:string;home_id:string|null;request_id:string;updated_at:string|null}){
  for(const socket of sockets){
   const authenticatedId=String(socket.data.user?.id||"");
   if(authenticatedId&&audience.has(authenticatedId))socket.emit("maintenance.updated",payload);
