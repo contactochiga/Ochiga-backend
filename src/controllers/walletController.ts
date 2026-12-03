@@ -1218,7 +1218,7 @@ export async function listWalletHistory(req: Request,res: Response) {
   const walletCurrency=walletResult.data.currency||"NGN";
   const limit=Math.min(100,Math.max(1,Math.floor(Number(req.query.limit)||50)));
   const offset=Math.min(100000,Math.max(0,Math.floor(Number(req.query.offset)||0)));
-  const {data,error}=await supabaseAdmin.from("wallet_transactions").select("id,reference,amount,direction,type,status,created_at,metadata").eq("wallet_id",walletResult.data.id).order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+limit);
+  const {data,error}=await supabaseAdmin.from("wallet_transactions").select("id,reference,amount,direction,type,status,created_at,metadata").eq("wallet_id",walletResult.data.id).or("metadata->>ledger_role.is.null,metadata->>ledger_role.neq.accounting_shadow").order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+limit);
   if(error)throw error;
   const rows=(data||[]).slice(0,limit).map(row=>{
    const meta=row.metadata||{};

@@ -158,6 +158,7 @@ export async function loadWalletTransactionFacts(
       .limit(50);
     if (!walletIds.length) return [];
     query = query.in("wallet_id", walletIds);
+    query = query.or("metadata->>ledger_role.is.null,metadata->>ledger_role.neq.accounting_shadow");
     if (applyTemporalBounds && contract.temporal_scope.from) query = query.gte("created_at", contract.temporal_scope.from);
     if (applyTemporalBounds && contract.temporal_scope.to) query = query.lte("created_at", contract.temporal_scope.to);
     const { data, error } = await query;
