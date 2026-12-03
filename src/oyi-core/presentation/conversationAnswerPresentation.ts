@@ -1,3 +1,4 @@
+import { resolveMaintenanceCandidate } from "../domains/maintenance/maintenanceTargetResolver";
 import type {
   IntelligenceFact,
 } from "../contracts/canonicalConversation";
@@ -440,11 +441,7 @@ function maintenanceRequestRows(facts: IntelligenceFact[]) {
 // or the previous conversation's appointment. Ambiguity is explicit.
 export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message: string, targetId?: string | null) {
   const available = facts.filter(fact => fact.fact_type === "maintenance_request" && fact.truth_state === "confirmed");
-  const words = (value: unknown) => String(value || "").toLowerCase().match(/[a-z0-9]+/g) || [];
-  const stop = new Set(["my","the","a","an","is","to","of","for","and","what","when","who","request","maintenance","status","problem","fix","coming","assigned","technician","appointment","visit","current","has","been","about","this","with"]);
-  const queryWords = new Set(words(message).filter(word => !stop.has(word)));
-  const ranked = available.map(fact => ({ fact, score: [...new Set(words(recordOf(fact.value).title || fact.object?.label).filter(word => !stop.has(word)))].filter(word => queryWords.has(word)).length })).sort((a,b) => b.score - a.score);
-  const chosen = targetId ? available.find(fact => fact.object?.canonical_id === targetId) : ranked.length === 1 ? ranked[0].fact : ranked[0]?.score > 0 && ranked[0].score > (ranked[1]?.score || 0) ? ranked[0].fact : null;
+  const chosen = resolveMaintenanceCandidate(available,message,fact=>({id:fact.object?.canonical_id,title:recordOf(fact.value).title || fact.object?.label}),targetId,true);
   if (!chosen) return !available.length ? "I could not find a maintenance request for this scope." : "Which maintenance request do you mean? " + available.slice(0,6).map(fact => residentSafeLabel(recordOf(fact.value).title || fact.object?.label, "Maintenance request")).join("; ") + ".";
   const value = recordOf(chosen.value);
   const professional = recordOf(value.assigned_professional);
