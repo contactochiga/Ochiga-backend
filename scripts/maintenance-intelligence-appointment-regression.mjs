@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { parseSemanticFrame } from "../dist/oyi-core/interpretation/SemanticFrameParser.js";
 import { domainForCurrentTurn } from "../dist/oyi-core/interpretation/conversationIntentRouting.js";
 import { buildMaintenanceDetailAnswer } from "../dist/oyi-core/presentation/conversationAnswerPresentation.js";
@@ -23,3 +24,12 @@ assert.match(buildMaintenanceDetailAnswer([{...water,value:{...water.value,appoi
 assert.match(buildMaintenanceDetailAnswer([{...water,value:{...water.value,assigned_professional:null}}],prompt),/identity could not be verified/);
 assert.doesNotMatch(buildMaintenanceDetailAnswer([water,power],prompt,"other-home"),/Test Facility/);
 console.log("Maintenance appointment intent and answer regression passed");
+
+const source = fs.readFileSync("src/oyi-core/domains/maintenance/maintenanceEvidence.ts", "utf8");
+const projection = source.match(/\.from\("maintenance_requests"\)\s*\.select\("([^"]+)"\)/)?.[1].split(",");
+assert.ok(projection, "canonical maintenance projection must be explicit");
+const productionColumns = new Set("id estate_id home_id room_id resident_id title description status assigned_to attachments created_at updated_at category priority accepted_at completed_at verified_at closed_at cancelled_at completion_summary completion_proof resident_rating resident_feedback verified_by_resident blocking_reason membership_id scheduled_at scheduled_end_at appointment_status".split(" "));
+for (const column of projection) assert.ok(productionColumns.has(column), "unknown production maintenance column: " + column);
+assert.ok(!projection.includes("user_id"), "obsolete maintenance user_id column must never be selected");
+assert.match(source, /\.eq\("home_id", scope\.home_id\)\.eq\("resident_id", oisContext\.actor_id\)/);
+for (const column of ["scheduled_at","scheduled_end_at","appointment_status","assigned_to"]) assert.ok(projection.includes(column), "missing evidence column: " + column);
