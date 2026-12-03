@@ -1,5 +1,6 @@
 import type { SemanticFrame, SemanticConstraint, SemanticEntity, SemanticOperation } from "../contracts/semanticFrame";
 import { type OyiDomain, isBusinessDomain } from "../runtime/languageUnderstanding";
+import { isExplicitMaintenanceTurn } from "./conversationIntentRouting";
 import { normalizeLanguage } from "./LanguageNormalizer";
 import { resolveReferences } from "./ReferenceResolver";
 import { resolveTemporalScope } from "./TemporalResolver";
@@ -93,8 +94,9 @@ function constraintsFor(text: string, domain: OyiDomain | null): SemanticConstra
 
 export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const normalized = normalizeLanguage(rawText);
-  const operation = operationFor(normalized.normalized_text, normalized.operation);
-  const domain = domainFor(normalized.normalized_text, normalized.domain, operation);
+  const maintenance = !isBusinessDomain(normalized.domain) && isExplicitMaintenanceTurn(normalized.normalized_text);
+  const operation = maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation);
+  const domain = maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
