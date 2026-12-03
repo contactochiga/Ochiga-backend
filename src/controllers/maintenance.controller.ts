@@ -49,6 +49,7 @@ async function insertWithSchemaFallback<T>(
     lastErrorMsg = msg;
 
     const missingCol = extractMissingColumnName(msg);
+    if (missingCol && ["estate_id","home_id","resident_id","membership_id","status","title"].includes(missingCol)) throw new Error("Required maintenance schema unavailable");
     if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol)) {
       delete payload[missingCol];
       continue;
@@ -87,6 +88,7 @@ async function resolveEstateAndHome(req: AuthReq, homeId?: string | null) {
       const err = Object.assign(new Error("Home is not available"), { statusCode: 404 });
       throw err;
     }
+    if (estateId && home.estate_id && String(estateId) !== String(home.estate_id)) throw Object.assign(new Error("Home is not available in the active estate"), {statusCode:403});
     if (home?.estate_id) estateId = home.estate_id;
     if (req.user?.id) {
       const { data: membership, error: membershipError } = await supabaseAdmin
@@ -332,7 +334,8 @@ export async function createMaintenance(req: AuthReq, res: Response) {
     const { home_id, title, description, priority, category } = req.body || {};
     const { estateId, homeId, membershipId } = await resolveEstateAndHome(req, home_id);
 
-    if (!estateId) return res.status(400).json({ error: "No estate linked" });
+    if (!estateId || !homeId || !membershipId) return res.status(400).json({ error: "Select an authorized home" });
+    if (typeof title !== "string" || title.trim().length < 3 || title.length > 200 || (description != null && (typeof description !== "string" || description.length > 10000))) return res.status(400).json({error:"Invalid request details"});
 
     const request = await insertWithSchemaFallback<any>("maintenance_requests", {
       estate_id: estateId,
@@ -560,6 +563,7 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
       }, { source_table: "maintenance_requests", source_event_id: `${updated?.id || id}:${eventType}` });
     }
 
+    if (!applied) return res.json({message:"Already updated",request:updated});
     // ✅ FIX: requester column is resident_id
     const requesterId = existing.resident_id || null;
     if (requesterId) {
