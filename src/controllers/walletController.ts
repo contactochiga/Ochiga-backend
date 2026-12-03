@@ -428,6 +428,10 @@ async function reconcileWalletFunding(input: {
     return { applied: false, status: "completed" as const, wallet, transaction: existing, receipt };
   }
 
+  if (["abandoned", "cancelled"].includes(existingStatus)) {
+    // A later verified success may recover an earlier provider-terminal attempt.
+    await updateWalletTransactionWithFallback(input.reference, { status: "pending", updated_at: new Date().toISOString() }, ["abandoned", "cancelled"]);
+  }
   const creditingRows = await updateWalletTransactionWithFallback(
     input.reference,
     {
@@ -447,7 +451,7 @@ async function reconcileWalletFunding(input: {
       }),
       updated_at: new Date().toISOString(),
     },
-    ["initialized", "pending", "confirming", "failed", "abandoned", "cancelled", "crediting"],
+    ["initialized", "pending", "confirming", "failed"],
   );
 
   if (!creditingRows.length) {
@@ -462,7 +466,11 @@ async function reconcileWalletFunding(input: {
       });
       return { applied: false, status: "completed" as const, wallet, transaction: latest, receipt };
     }
-    return { applied: false, status: "pending" as const, wallet, transaction: latest || existing, receipt: null };
+    // Only resume an already claimed credit using the database's idempotent reference.
+    // Terminal attempts require a fresh provider-success transition, never a blind credit.
+    if (!latest || normalizeFundingStatus(latest.status) !== "crediting" || String(latest.wallet_id) !== String(wallet.id) || latest.metadata?.provider_reference !== input.reference) {
+      return { applied: false, status: "pending" as const, wallet, transaction: latest || existing, receipt: null };
+    }
   }
 
   // Credit only through the scoped atomic database procedure.
