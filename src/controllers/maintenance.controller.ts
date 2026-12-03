@@ -5,6 +5,7 @@ import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { NotificationService, type NotificationType } from "../services/NotificationService";
 import { detectDuplicateMaintenanceRequest } from "../services/facilityAutomationService";
 import { randomUUID } from "crypto";
+import {parseAppointmentWindow,appointmentResponseAllowed} from "../services/maintenanceAppointment";
 
 type AuthReq = Request & {
   user?: { id: string; estate_id?: string; home_id?: string; role?: string };
@@ -467,11 +468,12 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     if(!estateId)return res.status(404).json({error:"Not found"});
     const id=req.params.id;
     const body=req.body||{};
-    const {status,assigned_to,note,completion_summary,completion_proof,blocking_reason,scheduled_at,scheduled_end_at}=body;
+    const {status,assigned_to,note,completion_summary,completion_proof,blocking_reason,scheduled_at,scheduled_end_at,expected_updated_at}=body;
     if(["resident_rating","resident_feedback","verified_by_resident","verified_at","appointment_status"].some(k=>Object.prototype.hasOwnProperty.call(body,k)))return res.status(400).json({error:"Resident confirmation and review require the resident workflow."});
     const {data:existing,error:exErr}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",id).eq("estate_id",estateId).maybeSingle();
     if(exErr)return res.status(503).json({error:"Unable to load maintenance request"});
     if(!existing)return res.status(404).json({error:"Not found"});
+    if(expected_updated_at!==undefined&&(expected_updated_at===null?existing.updated_at!=null:typeof expected_updated_at!=="string"||!existing.updated_at||Date.parse(expected_updated_at)!==Date.parse(existing.updated_at)))return res.status(409).json({error:"Request changed. Refresh before retrying."});
     if(status!==undefined&&status!==existing.status&&!["new","open","assigned","accepted","in_progress","blocked","overdue","completed","resolved","closed","cancelled"].includes(status))return res.status(400).json({error:"Invalid Facility maintenance status"});
     if(status==="closed"&&existing.resident_id&&existing.verified_by_resident!==true)return res.status(409).json({error:"Resident verification is required before closure."});
     if(["verified","closed","cancelled","canceled"].includes(existing.status)&&status!==existing.status&&!(existing.status==="verified"&&status==="closed"))return res.status(409).json({error:"Request is closed or verified."});
@@ -492,9 +494,9 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
       if(scheduled_at===null&&scheduled_end_at===null){
         patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";
       }else{
-        if(typeof scheduled_at!=="string"||typeof scheduled_end_at!=="string"||!/(Z|[+-]\\d{2}:\\d{2})$/i.test(scheduled_at)||!/(Z|[+-]\\d{2}:\\d{2})$/i.test(scheduled_end_at))return res.status(400).json({error:"Supply start and end with timezone offsets."});
-        const start=Date.parse(scheduled_at),end=Date.parse(scheduled_end_at);
-        if(!Number.isFinite(start)||!Number.isFinite(end)||start<=Date.now()||end<=start)return res.status(400).json({error:"Choose a future appointment with an end after its start."});
+        const window=parseAppointmentWindow(scheduled_at,scheduled_end_at);
+        if(!window.ok)return res.status(400).json({error:window.error});
+        const {start,end}=window;
         if(["completed","resolved","verified","closed","cancelled","canceled"].includes(status||existing.status))return res.status(409).json({error:"Cannot schedule a completed or closed request."});
         if(!await verifiedMaintenanceAssignee(estateId,assignee))return res.status(400).json({error:"Assign a verified professional before scheduling."});
         patch.scheduled_at=new Date(start).toISOString();patch.scheduled_end_at=new Date(end).toISOString();
@@ -541,7 +543,7 @@ export async function respondMaintenanceAppointment(req:AuthReq,res:Response){
     if(row.appointment_status===target)return res.json({ok:true,applied:false,appointment_status:target});
     if(!row.updated_at||Date.parse(row.updated_at)!==Date.parse(expected_updated_at))return res.status(409).json({error:"Appointment changed. Refresh before responding."});
     if(decision==="confirm"&&!await verifiedMaintenanceAssignee(estateId,row.assigned_to))return res.status(409).json({error:"Professional is no longer available. Contact Facility."});
-    if(row.appointment_status!=="proposed"&&!(row.appointment_status==="confirmed"&&decision==="reschedule"))return res.status(409).json({error:"Appointment is not awaiting this response."});
+    if(!appointmentResponseAllowed(row.appointment_status,decision))return res.status(409).json({error:"Appointment is not awaiting this response."});
     const now=new Date().toISOString();
     const query=supabaseAdmin.from("maintenance_requests").update({appointment_status:target,updated_at:now}).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("appointment_status",row.appointment_status);
     const result=await (row.updated_at?query.eq("updated_at",row.updated_at):query.is("updated_at",null)).eq("status",row.status).select("id").maybeSingle();
