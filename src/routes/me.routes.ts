@@ -1,5 +1,5 @@
 import express from "express";
-import { requireAuth, requirePermission } from "../middleware/auth";
+import { requireAuth, requirePermission, requireHomeSelectionAuth } from "../middleware/auth";
 import { auditOnSuccess } from "../middleware/audit";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { syncTuyaRegistryForActor } from "../services/tuyaRegistrySyncService";
@@ -498,51 +498,34 @@ router.get("/contexts", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/context/select", requireAuth, auditOnSuccess("user.context.selected", "home", "home_id"), async (req, res) => {
+router.post("/context/select", requireHomeSelectionAuth, auditOnSuccess("user.context.selected", "home", "home_id"), async (req, res) => {
   const user = req.user;
   if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
-
   const homeId = String(req.body?.home_id || "").trim();
+  const requestedEstateId = String(req.body?.estate_id || "").trim();
   if (!homeId) return res.status(400).json({ error: "home_id is required" });
 
   const { data: membership, error: membershipError } = await supabaseAdmin
-    .from("home_memberships")
-    .select("home_id, status, homes(id, estate_id)")
-    .eq("user_id", user.id)
-    .eq("home_id", homeId)
-    .eq("status", "active")
-    .maybeSingle();
+    .from("home_memberships").select("home_id")
+    .eq("user_id", user.id).eq("home_id", homeId).eq("status", "active").maybeSingle();
+  if (membershipError) return res.status(503).json({ error: "Home authority unavailable" });
+  if (!membership?.home_id) return res.status(403).json({ error: "Active home membership not found" });
 
-  if (membershipError) return res.status(500).json({ error: membershipError.message });
-  const selectedHome = Array.isArray((membership as any)?.homes)
-    ? (membership as any)?.homes?.[0] || null
-    : ((membership as any)?.homes || null);
-  if (!selectedHome?.id) return res.status(404).json({ error: "Active home membership not found" });
-
-  const nextEstateId = String(selectedHome?.estate_id || "").trim();
-  if (!nextEstateId) return res.status(400).json({ error: "Selected home has no estate context" });
-
-  const { error: updateError } = await supabaseAdmin
-    .from("users")
-    .update({
-      estate_id: nextEstateId,
-      home_id: homeId,
-      updated_at: new Date().toISOString(),
-    } as any)
-    .eq("id", user.id);
-
-  if (updateError) return res.status(500).json({ error: updateError.message });
-
+  const { data: home, error: homeError } = await supabaseAdmin.from("homes")
+    .select("id,estate_id,name,block,unit,electricity_meter,water_meter,internet_id,gate_code").eq("id", homeId).maybeSingle();
+  if (homeError) return res.status(503).json({ error: "Home context unavailable" });
+  if (!home?.id || !home.estate_id) return res.status(403).json({ error: "Selected home unavailable" });
+  const nextEstateId = String(home.estate_id);
+  if (requestedEstateId && requestedEstateId !== nextEstateId) return res.status(403).json({ error: "Home estate mismatch" });
   const estate = await getEstateContext(nextEstateId);
-  const home = await getHomeContext(homeId);
-
-  return res.json({
-    ok: true,
-    estate,
-    home,
-    estate_id: estate?.id || null,
-    home_id: home?.id || null,
-  });
+  if (!estate) return res.status(503).json({ error: "Estate context unavailable" });
+  const { data: updated, error: updateError } = await supabaseAdmin.from("users")
+    .update({ estate_id: nextEstateId, home_id: homeId, updated_at: new Date().toISOString() } as any)
+    .eq("id", user.id).select("id,estate_id,home_id").maybeSingle();
+  if (updateError || !updated || String(updated.home_id) !== homeId || String(updated.estate_id) !== nextEstateId) {
+    return res.status(503).json({ error: "Home selection could not be confirmed" });
+  }
+  return res.json({ ok: true, estate, home, estate_id: nextEstateId, home_id: homeId });
 });
 
 router.get("/integrations/tuya", requireAuth, requirePermission("devices.read"), resolveRequestContext, async (req, res) => {
