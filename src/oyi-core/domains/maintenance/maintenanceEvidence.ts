@@ -141,18 +141,11 @@ export async function loadMaintenanceRequestFacts(
     temporal_mode: contract.temporal_scope.mode,
   };
   try {
-    // Programme 4 Phase L — resident_id/category/priority were never real
-    // columns on maintenance_requests (verified against every migration
-    // that touches this table; the base schema only had user_id). That
-    // gap is closed by the Wave 6 Final B additive migration
-    // (20260924130000_maintenance_requests_schema_drift_closure.sql),
-    // which also fixed the underlying write-side drop (writers were
-    // silently losing every submitted category/priority value). category
-    // and priority are now selected for real; resident_id is left out
-    // since maintenanceFromRow never reads it.
+    // Production uses resident_id for ownership; no legacy user_id column.
+    // Ownership is enforced below and need not be projected into evidence.
     let query = supabaseAdmin
       .from("maintenance_requests")
-      .select("id,estate_id,home_id,room_id,user_id,title,description,category,priority,status,assigned_to,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status")
+      .select("id,estate_id,home_id,room_id,title,description,category,priority,status,assigned_to,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status")
       .order("created_at", { ascending: false })
       .limit(50);
     query = query.eq("estate_id", scope.estate_id);
