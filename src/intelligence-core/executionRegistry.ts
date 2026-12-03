@@ -2,7 +2,6 @@ import type { AuthUser } from "../middleware/auth";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { publishSourceIntelligenceEvent } from "./sourceEventPublisher";
 import { transitionVisitorAccessStatus } from "../services/visitorAccessTransition";
-import { transitionMaintenanceStatus } from "../services/maintenanceTransition";
 
 export type RegisteredExecutionAction = {
   id: "visitor.approve" | "visitor.revoke" | "visitor.expire" | "maintenance.assign" | "maintenance.complete" | "maintenance.cancel" | "device.on" | "device.off" | "device.toggle" | "notification.notify" | "community.approve" | "community.reject" | "community.post_announcement" | "maintenance.create" | "security.create_incident" | "service.assign" | "service.complete" | "wallet.approve" | "wallet.cancel";
@@ -109,37 +108,42 @@ export async function executeRegisteredAction(input: { action_id: string; actor:
     return { ok: true, status: "executed", result: updated };
   }
   if (["maintenance.complete", "maintenance.cancel", "maintenance.assign"].includes(action.id)) {
-    const { data: request, error } = await supabaseAdmin.from("maintenance_requests").select("*").eq("id", input.entity_id).maybeSingle();
-    if (error || !request) return safeFailure("maintenance_lookup_failed");
-    if (!inActorScope(input.actor, request)) return { ok: false, status: "denied", reason: "scope_mismatch" };
-    if (!operationalRole(input.actor) && !(action.id === "maintenance.cancel" && String(request.resident_id || "") === String(input.actor.id))) return { ok: false, status: "denied", reason: "maintenance_operation_not_permitted" };
-    // Fabric Closure fix -- executeApprovalRow (facilityAutomationService.ts)
-    // only ever threads the approved plan_snapshot's `command` through to
-    // this function, never a top-level `assignee` (that field only gets a
-    // value on a direct executeRegisteredAction call, e.g. a synchronous
-    // consumer-surface command, not the approval/event-rule path). Reading
-    // command?.assignee as a fallback means maintenance.assign actually
-    // works when reached via approval, not only when called directly.
-    const assignee = String(input.assignee || (input.command as any)?.assignee || "").trim();
-    if (action.id === "maintenance.assign" && !assignee) return { ok: false, status: "validation_required", reason: "assignee_required" };
-    const patch: Record<string, unknown> = {};
-    if (action.id === "maintenance.complete") patch.status = "completed";
-    if (action.id === "maintenance.cancel") patch.status = "cancelled";
-    if (action.id === "maintenance.assign") { patch.status = "assigned"; patch.assigned_to = assignee; }
-    // Wave 6 Slice 11 -- same not-already-terminal precondition
-    // facilityAutomationService.ts's validatePrecondition already checks
-    // (non-atomically) for these exact three actions, now atomic with the
-    // write via CAS.
-    const outcome = await transitionMaintenanceStatus(request.id, { notIn: ["completed", "cancelled"] }, patch);
-    if (outcome.code === "db_error") return safeFailure("maintenance_update_failed");
-    if (outcome.code === "not_found") return safeFailure("maintenance_lookup_failed");
-    if (outcome.code === "conflict") return { ok: false, status: "conflict", reason: `conflicting_state: request is already ${outcome.currentStatus}` };
-    const updated = outcome.row;
-    if (outcome.code === "applied") {
-      const eventType = `maintenance.${updated.status || "updated"}`;
-      void publishSourceIntelligenceEvent({ source: "facility", surface: "facility", event_type: eventType, category: "maintenance", estate_id: updated.estate_id, home_id: updated.home_id, actor_id: input.actor.id, entity_type: "maintenance_request", entity_id: updated.id, entity_label: updated.title || "Maintenance request", severity: "info", title: updated.title || "Maintenance request updated", summary: `Maintenance request is ${updated.status || "updated"}.`, payload: { status: updated.status, assigned_to: updated.assigned_to || null }, automation_origin: input.source === "automation" }, { source_table: "maintenance_requests", source_event_id: `${updated.id}:${eventType}` });
+    const estateId=String(input.actor.estate_id||"");
+    if(!estateId)return {ok:false,status:"denied",reason:"estate_context_required"};
+    const {data:request,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",input.entity_id).eq("estate_id",estateId).maybeSingle();
+    if(error||!request)return safeFailure("maintenance_lookup_failed");
+    if(!inActorScope(input.actor,request))return {ok:false,status:"denied",reason:"scope_mismatch"};
+    const {hasPermission}=await import("../core/foundation");
+    const membership=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",input.actor.id).eq("status","active");
+    if(membership.error)return safeFailure("maintenance_authority_unavailable");
+    const staff=hasPermission(input.actor,"support.assign")&&(membership.data||[]).some((m:any)=>["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"].includes(String(m.role)));
+    if(!staff){
+      if(action.id!=="maintenance.cancel"||String(request.resident_id||"")!==String(input.actor.id)||!request.home_id||!hasPermission(input.actor,"support.read"))return {ok:false,status:"denied",reason:"maintenance_operation_not_permitted"};
+      const home=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",request.home_id).eq("user_id",input.actor.id).eq("status","active").maybeSingle();
+      if(home.error||!home.data)return {ok:false,status:"denied",reason:"maintenance_operation_not_permitted"};
     }
-    return { ok: true, status: "executed", result: updated };
+    const status=action.id==="maintenance.assign"?"assigned":action.id==="maintenance.complete"?"completed":"cancelled";
+    const assignee=String(input.assignee||(input.command as any)?.assignee||"").trim();
+    const {verifiedMaintenanceAssignee}=await import("../controllers/maintenance.controller");
+    if(action.id==="maintenance.assign"){
+      if(!assignee)return {ok:false,status:"validation_required",reason:"assignee_required"};
+      if(!await verifiedMaintenanceAssignee(estateId,assignee))return {ok:false,status:"validation_required",reason:"verified_assignee_required"};
+    }
+    if(request.status===status&&(status!=="assigned"||request.assigned_to===assignee))return {ok:true,status:"executed",result:request};
+    if(["completed","resolved","verified","closed","cancelled","canceled"].includes(request.status))return {ok:false,status:"conflict",reason:"maintenance_terminal"};
+    const now=new Date().toISOString();
+    const patch:Record<string,unknown>={status,updated_at:now};
+    if(status==="assigned"){patch.assigned_to=assignee;if(request.assigned_to!==assignee&&request.scheduled_at){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}}
+    if(status==="completed")patch.completed_at=now;
+    if(status==="cancelled"){patch.cancelled_at=now;if(request.scheduled_at){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}}
+    const q=supabaseAdmin.from("maintenance_requests").update(patch).eq("id",request.id).eq("estate_id",estateId).eq("status",request.status);
+    const {data:updated,error:updateError}=await (request.updated_at?q.eq("updated_at",request.updated_at):q.is("updated_at",null)).select("*").maybeSingle();
+    if(updateError)return safeFailure("maintenance_update_failed");
+    if(!updated)return {ok:false,status:"conflict",reason:"maintenance_changed"};
+    const eventType="maintenance."+status;
+    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:request.id,estate_id:estateId,actor_id:input.actor.id,action:eventType.replace(".","_"),from_status:request.status,to_status:status,metadata:{assigned_to:updated.assigned_to||null,appointment_status:updated.appointment_status||null}} as any);
+    void publishSourceIntelligenceEvent({source:staff?"facility":"consumer",surface:staff?"facility":"consumer",event_type:eventType,category:"maintenance",estate_id:estateId,home_id:updated.home_id,actor_id:input.actor.id,entity_type:"maintenance_request",entity_id:updated.id,entity_label:updated.title||"Maintenance request",severity:"info",title:"Maintenance updated",summary:"Maintenance request is "+status+".",payload:{status,assigned_to:updated.assigned_to||null,appointment_status:updated.appointment_status||null},automation_origin:input.source==="automation",occurred_at:now},{source_table:"maintenance_requests",source_event_id:updated.id+":"+eventType+":"+now});
+    return {ok:true,status:"executed",result:updated,timeline_recorded:!timelineError};
   }
   if (action.id === "maintenance.create") {
     if (!operationalRole(input.actor)) return { ok: false, status: "denied", reason: "maintenance_operation_not_permitted" };
