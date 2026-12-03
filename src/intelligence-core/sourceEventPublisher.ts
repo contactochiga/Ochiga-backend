@@ -1,4 +1,5 @@
 import { publishIntelligenceEvent } from "./eventBus";
+import { emitMaintenanceInvalidationSafely } from "../realtime/maintenanceInvalidation";
 import type { IntelligenceAgentId, IntelligenceEventCategory, IntelligenceSurface } from "./types";
 import { orchestrateWorkflowForSourceEvent } from "./workflowOrchestrator";
 
@@ -57,6 +58,9 @@ export function publishSourceIntelligenceEvent(input: SourceIntelligenceEvent, o
     console.warn("[intelligence-event] skipped invalid source event", { source, event_type: eventType, title: Boolean(title) });
     return Promise.resolve({ ok: false, skipped: true, reason: "invalid_source_event" });
   }
+
+  // Canonical maintenance mutations invalidate authorized clients independently of notification policy or intelligence persistence.
+  if (eventType.startsWith("maintenance.") && input.entity_type === "maintenance_request" && input.estate_id && input.entity_id) emitMaintenanceInvalidationSafely(input.estate_id, input.entity_id);
 
   const metadata = {
     canonical_envelope: true,
