@@ -42,9 +42,9 @@ export function residentWalletDescription(row: Record<string, unknown>) {
 
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
   return {
-    estate_id: input.estate_id || oisContext?.estate_id || null,
-    home_id: input.home_id || oisContext?.home_id || null,
-    room_id: input.room_id || text(recordOf(input.context).room_id || recordOf(input.context).roomId) || null,
+    estate_id: oisContext?.estate_id || null,
+    home_id: oisContext?.home_id || null,
+    room_id: null,
   };
 }
 
@@ -117,10 +117,10 @@ export async function loadWalletTransactionFacts(
   contract: IntelligenceRequestContract,
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
-  if (!scope.home_id) return [];
+  if (!scope.home_id || !oisContext?.actor_id || !oisContext.permissions?.some(p => p === "wallet.read" || p === "wallets.read")) return [];
   const diagnosticBase = {
     capability_key: "wallet.transactions.read",
-    actor_id: text(recordOf(input.context).actor_id || recordOf(input.context).user_id) || null,
+    actor_id: oisContext.actor_id,
     estate_id: scope.estate_id,
     home_id: scope.home_id,
     temporal_mode: contract.temporal_scope.mode,
@@ -129,6 +129,8 @@ export async function loadWalletTransactionFacts(
     query_home_id: scope.home_id,
   };
   try {
+    const membership = await supabaseAdmin.from("home_memberships").select("id").eq("home_id",scope.home_id).eq("user_id",oisContext.actor_id).eq("status","active").maybeSingle();
+    if (membership.error || !membership.data) throw new Error("wallet_membership_unverified");
     // The evidence-collection contract's temporal_scope.mode comes from
     // conversationContextLayers.ts's temporalScopeFor(message) (via
     // resolveIntentContract) — NOT from SemanticFrame.temporalScope, which
@@ -145,6 +147,7 @@ export async function loadWalletTransactionFacts(
       .from("wallets")
       .select("id")
       .eq("home_id", scope.home_id)
+      .eq("user_id", oisContext.actor_id)
       .limit(50);
     if (walletResult.error) throw walletResult.error;
     const walletIds = (Array.isArray(walletResult.data) ? walletResult.data : []).map((row: any) => text(row.id)).filter(Boolean);
@@ -153,11 +156,8 @@ export async function loadWalletTransactionFacts(
       .select("id,wallet_id,home_id,user_id,direction,type,amount,reference,status,metadata,created_at,updated_at")
       .order("created_at", { ascending: false })
       .limit(50);
-    if (walletIds.length) {
-      query = query.or(`home_id.eq.${scope.home_id},wallet_id.in.(${walletIds.join(",")})`);
-    } else {
-      query = query.eq("home_id", scope.home_id);
-    }
+    if (!walletIds.length) return [];
+    query = query.in("wallet_id", walletIds);
     if (applyTemporalBounds && contract.temporal_scope.from) query = query.gte("created_at", contract.temporal_scope.from);
     if (applyTemporalBounds && contract.temporal_scope.to) query = query.lte("created_at", contract.temporal_scope.to);
     const { data, error } = await query;
@@ -222,17 +222,20 @@ export async function loadWalletBalanceFacts(
   contract: IntelligenceRequestContract,
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
-  if (!scope.home_id) return [];
+  if (!scope.home_id || !oisContext?.actor_id || !oisContext.permissions?.some(p => p === "wallet.read" || p === "wallets.read")) return [];
   const diagnosticBase = {
     capability_key: "wallet.balance.read",
     estate_id: scope.estate_id,
     home_id: scope.home_id,
   };
   try {
+    const membership = await supabaseAdmin.from("home_memberships").select("id").eq("home_id",scope.home_id).eq("user_id",oisContext.actor_id).eq("status","active").maybeSingle();
+    if (membership.error || !membership.data) throw new Error("wallet_membership_unverified");
     const { data, error } = await supabaseAdmin
       .from("wallets")
       .select("id,home_id,balance,currency,is_frozen,updated_at")
       .eq("home_id", scope.home_id)
+      .eq("user_id", oisContext.actor_id)
       .limit(10);
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];
