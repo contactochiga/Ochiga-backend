@@ -691,3 +691,56 @@ export async function reviewResidentMaintenance(req: AuthReq, res: Response) {
     return res.json({ok:true,applied:true,status:target,timeline_recorded:!timelineError});
   }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Unable to review maintenance request"});}
 }
+
+
+// Resident media is stored in a private bucket, never as a client-supplied URL.
+const MAINTENANCE_MEDIA_BUCKET = "maintenance-private";
+const MEDIA_TYPES: Record<string,string> = {"image/jpeg":"jpg","image/png":"png","image/webp":"webp","application/pdf":"pdf"};
+async function residentMediaScope(req: AuthReq) {
+  const {estateId,homeId,membershipId}=await resolveEstateAndHome(req,null);
+  if(!req.user?.id||!estateId||!homeId||!membershipId)return null;
+  const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,status").eq("id",req.params.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",req.user.id).maybeSingle();
+  if(error)throw new Error("Request lookup failed");
+  return data?{estateId,homeId,id:data.id,status:data.status}:null;
+}
+export async function uploadResidentMaintenanceMedia(req:AuthReq,res:Response) {
+  try {
+    const scope=await residentMediaScope(req);
+    if(!scope)return res.status(404).json({error:"Request not found"});
+    if(["verified","closed","cancelled","canceled"].includes(String(scope.status)))return res.status(409).json({error:"Request is closed"});
+    const {mime_type,content_base64}=req.body||{};
+    if(typeof mime_type!=="string"||!Object.prototype.hasOwnProperty.call(MEDIA_TYPES,mime_type)||typeof content_base64!=="string"||content_base64.length>7000000||! /^[A-Za-z0-9+/]+={0,2}$/.test(content_base64))return res.status(400).json({error:"Provide a JPEG, PNG, WebP or PDF up to 5 MB"});
+    const bytes=Buffer.from(content_base64,"base64");
+    if(!bytes.length||bytes.length>5*1024*1024)return res.status(400).json({error:"Invalid file size"});
+    const valid=mime_type==="image/jpeg"?bytes.subarray(0,3).equals(Buffer.from([255,216,255])):mime_type==="image/png"?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):mime_type==="image/webp"?bytes.subarray(0,4).toString()==="RIFF"&&bytes.subarray(8,12).toString()==="WEBP":bytes.subarray(0,5).toString()==="%PDF-";
+    if(!valid)return res.status(400).json({error:"File content does not match its type"});
+    const prefix=scope.estateId+"/"+scope.homeId+"/"+scope.id+"/resident/";
+    const name=require("crypto").randomUUID()+"."+MEDIA_TYPES[mime_type];
+    const {data:existing,error:listError}=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).list(prefix.slice(0,-1),{limit:21});
+    if(listError)return res.status(503).json({error:"Media storage unavailable"});
+    if((existing||[]).length>=20)return res.status(409).json({error:"Request attachment limit reached"});
+    const {error}=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).upload(prefix+name,bytes,{contentType:mime_type,upsert:false});
+    if(error)return res.status(503).json({error:"Unable to upload evidence"});
+    return res.status(201).json({id:name,mime_type});
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:503).json({error:"Unable to upload maintenance evidence"});}
+}
+export async function listResidentMaintenanceMedia(req:AuthReq,res:Response) {
+  try {
+    const scope=await residentMediaScope(req);
+    if(!scope)return res.status(404).json({error:"Request not found"});
+    const prefix=scope.estateId+"/"+scope.homeId+"/"+scope.id+"/";
+    const items:any[]=[];
+    for(const kind of ["resident","completion"]){
+      const {data,error}=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).list(prefix+kind,{limit:100});
+      if(error)return res.status(503).json({error:"Media storage unavailable"});
+      for(const object of data||[]){
+        if(!/^[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/i.test(object.name))continue;
+        const signed=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).createSignedUrl(prefix+kind+"/"+object.name,60);
+        if(signed.error||!signed.data?.signedUrl)return res.status(503).json({error:"Unable to retrieve evidence"});
+        items.push({id:object.name,kind,url:signed.data.signedUrl,expires_in:60});
+      }
+    }
+    res.set("Cache-Control","private, no-store");
+    return res.json({items});
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:503).json({error:"Unable to retrieve maintenance evidence"});}
+}
