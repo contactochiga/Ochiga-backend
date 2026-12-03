@@ -16,7 +16,13 @@ export async function emitMaintenanceInvalidation(estateId:string,requestId:stri
   if(!resident.error&&resident.data)audience.add(String(row.resident_id));
  }
  const payload={estate_id:row.estate_id,home_id:row.home_id||null,request_id:row.id,updated_at:row.updated_at||null};
- for(const id of audience)if(id)io.to("user:"+id).emit("maintenance.updated",payload);
+ // A staff.manage socket may join another user's room under the legacy subscription
+ // contract. Never use room membership as authority for Maintenance delivery.
+ const sockets=await io.fetchSockets();
+ for(const socket of sockets){
+  const authenticatedId=String(socket.data.user?.id||"");
+  if(authenticatedId&&audience.has(authenticatedId))socket.emit("maintenance.updated",payload);
+ }
 }
 export function emitMaintenanceInvalidationSafely(estateId:string,requestId:string){
  void emitMaintenanceInvalidation(estateId,requestId).catch(error=>console.warn("[maintenance-realtime] invalidation failed",requestId,String(error?.message||error)));
