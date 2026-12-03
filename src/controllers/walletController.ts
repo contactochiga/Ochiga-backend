@@ -428,6 +428,10 @@ async function reconcileWalletFunding(input: {
     return { applied: false, status: "completed" as const, wallet, transaction: existing, receipt };
   }
 
+  if (["abandoned", "cancelled"].includes(existingStatus)) {
+    // A later verified success may recover an earlier provider-terminal attempt.
+    await updateWalletTransactionWithFallback(input.reference, { status: "pending", updated_at: new Date().toISOString() }, ["abandoned", "cancelled"]);
+  }
   const creditingRows = await updateWalletTransactionWithFallback(
     input.reference,
     {
@@ -462,13 +466,18 @@ async function reconcileWalletFunding(input: {
       });
       return { applied: false, status: "completed" as const, wallet, transaction: latest, receipt };
     }
-    return { applied: false, status: "pending" as const, wallet, transaction: latest || existing, receipt: null };
+    // Only resume an already claimed credit using the database's idempotent reference.
+    // Terminal attempts require a fresh provider-success transition, never a blind credit.
+    if (!latest || normalizeFundingStatus(latest.status) !== "crediting" || String(latest.wallet_id) !== String(wallet.id) || latest.metadata?.provider_reference !== input.reference) {
+      return { applied: false, status: "pending" as const, wallet, transaction: latest || existing, receipt: null };
+    }
   }
 
   // Credit only through the scoped atomic database procedure.
   const creditReference = `funding_${input.reference}`;
   let nextBalance = safeNumber(wallet.balance) + paidAmount;
   let walletUpdateError: any = null;
+  let creditApplied = false;
   try {
     let creditResult: any = null;
     let creditErr: any = null;
@@ -493,6 +502,7 @@ async function reconcileWalletFunding(input: {
         walletUpdateError = new Error(String(result.code || "wallet_credit_failed"));
       } else {
         nextBalance = safeNumber(result.balance);
+        creditApplied = result.applied !== false;
       }
     }
   } catch (e: any) {
@@ -564,6 +574,10 @@ async function reconcileWalletFunding(input: {
     ["crediting"],
   );
   const completedTx = completedRows[0] || (await findWalletTransaction(input.reference));
+  if (normalizeFundingStatus(completedTx?.status) !== "completed") {
+    throw createPublicApiError(409, "payment_confirmation_pending", "Payment credit is awaiting receipt reconciliation.");
+  }
+  if (!completedRows.length) return { applied: false, status: "completed" as const, wallet: { ...wallet, balance: nextBalance, currency }, transaction: completedTx, receipt: completedTx.metadata?.receipt || receipt };
 
   await recordFundingActivityOnce({
     userId: input.userId,
@@ -626,7 +640,7 @@ async function reconcileWalletFunding(input: {
   });
 
   return {
-    applied: true,
+    applied: creditApplied,
     status: "completed" as const,
     wallet: { ...wallet, balance: nextBalance, currency },
     transaction: completedTx,
@@ -658,13 +672,13 @@ async function walletFundingView(reference: string, userId?: string, scope?: { h
   if (scope?.homeId && (!wallet || String(wallet.home_id) !== String(scope.homeId) || transactionHomeId !== String(scope.homeId))) {
     throw createPublicApiError(403, "wallet_home_scope_mismatch", "This payment belongs to another home.");
   }
-  const receipt = transaction?.metadata?.receipt || (wallet ? buildFundingReceipt({
+  const receipt = normalizeFundingStatus(transaction.status) === "completed" ? (transaction?.metadata?.receipt || (wallet ? buildFundingReceipt({
     transaction,
     wallet,
     userId: ownerId || userId || "",
     estateId: transaction?.metadata?.estate_id || null,
     homeId: transaction?.metadata?.home_id || null,
-  }) : null);
+  }) : null)) : null;
   return {
     transaction,
     wallet,
@@ -908,16 +922,24 @@ export async function getFundingStatus(req: Request, res: Response) {
     const localStatus = normalizeFundingStatus(current?.transaction?.status);
     const shouldReconcile = String(req.query.reconcile || "false").toLowerCase() === "true";
 
-    if ((!current || ["initialized", "pending", "confirming", "crediting"].includes(localStatus)) && shouldReconcile) {
+    if (current && ["initialized", "pending", "confirming", "crediting", "abandoned", "cancelled", "failed"].includes(localStatus) && shouldReconcile) {
       const providerPayload = await providerVerification(reference);
       if (providerPayload?.status === "success") {
         await reconcileWalletFunding({
           reference,
-          userId: String(providerPayload?.metadata?.userId || user.id),
+          userId: user.id,
           providerPayload,
           confirmationSource: "payment_status",
           req,
         });
+        current = await walletFundingView(reference, user.id, { homeId: scope.homeId });
+      } else if (["abandoned", "failed"].includes(String(providerPayload?.status || "").toLowerCase()) && ["initialized", "pending", "confirming"].includes(localStatus)) {
+        // Only provider-confirmed terminal states may replace unfinished local attempts.
+        await updateWalletTransactionWithFallback(reference, {
+          status: String(providerPayload.status).toLowerCase(),
+          metadata: mergeMetadata(current.transaction.metadata, { provider_status: providerPayload.status, provider_checked_at: new Date().toISOString() }),
+          updated_at: new Date().toISOString(),
+        }, ["initialized", "pending", "confirming"]);
         current = await walletFundingView(reference, user.id, { homeId: scope.homeId });
       }
     }
@@ -1038,6 +1060,9 @@ export async function verifyPayment(req: Request, res: Response) {
       throw createPublicApiError(400, "payment_reference_required", "Payment reference is required.");
     }
 
+    const scope = await resolveWalletScopeFromRequest(req);
+    const current = await walletFundingView(reference, user.id, { homeId: scope.homeId });
+    if (!current) throw createPublicApiError(404, "payment_not_found", "Payment record could not be found.");
     const payload = await providerVerification(reference);
     if (!payload || payload?.status !== "success") {
       throw createPublicApiError(409, "payment_confirmation_pending", "Your payment was received and is still being confirmed.");
@@ -1047,7 +1072,6 @@ export async function verifyPayment(req: Request, res: Response) {
     if (ownerUserId !== user.id) {
       throw createPublicApiError(403, "wallet_ownership_mismatch", "This payment does not belong to the current wallet.");
     }
-    const scope = await resolveWalletScopeFromRequest(req);
     const payloadHomeId = String(payload?.metadata?.home_id || "").trim();
     if (payloadHomeId && scope.homeId && payloadHomeId !== String(scope.homeId)) {
       throw createPublicApiError(403, "wallet_home_scope_mismatch", "This payment belongs to another home.");
