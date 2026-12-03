@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 const require=createRequire(import.meta.url);
-const {deliverMaintenanceInvalidation}=require("../dist/realtime/maintenanceInvalidation.js");
+const {deliverMaintenanceInvalidation}=require("../dist/realtime/maintenanceDelivery.js");
 const sent=[];
 const sock=(id,rooms)=>({data:{user:id?{id}:undefined},rooms:new Set(rooms),emit:(event,payload)=>sent.push({id,event,payload})});
 const payload={estate_id:"estate-a",home_id:"home-a",request_id:"request-a",updated_at:"2026-12-03T12:00:00Z"};
