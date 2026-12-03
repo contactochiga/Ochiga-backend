@@ -49,6 +49,7 @@ async function insertWithSchemaFallback<T>(
     lastErrorMsg = msg;
 
     const missingCol = extractMissingColumnName(msg);
+    if (missingCol && ["estate_id","home_id","room_id","resident_id","membership_id","status","title"].includes(missingCol)) throw new Error("Required maintenance schema unavailable");
     if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol)) {
       delete payload[missingCol];
       continue;
@@ -87,6 +88,7 @@ async function resolveEstateAndHome(req: AuthReq, homeId?: string | null) {
       const err = Object.assign(new Error("Home is not available"), { statusCode: 404 });
       throw err;
     }
+    if (estateId && home.estate_id && String(estateId) !== String(home.estate_id)) throw Object.assign(new Error("Home is not available in the active estate"), {statusCode:403});
     if (home?.estate_id) estateId = home.estate_id;
     if (req.user?.id) {
       const { data: membership, error: membershipError } = await supabaseAdmin
@@ -101,7 +103,7 @@ async function resolveEstateAndHome(req: AuthReq, homeId?: string | null) {
         const err = Object.assign(new Error("You do not have access to this home"), { statusCode: 403 });
         throw err;
       }
-      membershipId = membership?.id || membershipId || null;
+      membershipId = membership?.id || null;
     }
   }
 
@@ -205,10 +207,13 @@ export async function listMyMaintenance(req: AuthReq, res: Response) {
     const status = String(req.query.status || "").trim();
     const { estateId, homeId } = await resolveEstateAndHome(req, null);
 
-    // ✅ FIX: your table uses resident_id (not requested_by)
+    if (!estateId || !homeId) return res.status(400).json({error:"Select a home first."});
+    const {data:membership,error:membershipError}=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
+    if(membershipError)return res.status(503).json({error:"Unable to verify home access"});
+    if(!membership)return res.status(404).json({error:"Home not found"});
     let q = supabaseAdmin
       .from("maintenance_requests")
-      .select("*")
+      .select("id,title,description,category,priority,status,created_at,updated_at,home_id,estate_id,room_id")
       .eq("resident_id", userId)
       .order("created_at", { ascending: false });
 
@@ -225,7 +230,7 @@ export async function listMyMaintenance(req: AuthReq, res: Response) {
     return res.json({ requests: data || [] });
   } catch (e: any) {
     console.error("listMyMaintenance error:", e?.message || e);
-    return res.status(500).json({ error: e.message || "Failed to load maintenance" });
+    return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Failed to load maintenance"});
   }
 }
 
@@ -329,14 +334,22 @@ export async function createMaintenance(req: AuthReq, res: Response) {
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
     // ✅ include category since UI sends it (schema fallback will drop if missing)
-    const { home_id, title, description, priority, category } = req.body || {};
+    const { home_id, room_id, title, description, priority, category } = req.body || {};
     const { estateId, homeId, membershipId } = await resolveEstateAndHome(req, home_id);
 
-    if (!estateId) return res.status(400).json({ error: "No estate linked" });
+    if (!estateId || !homeId || !membershipId) return res.status(400).json({ error: "Select an authorized home" });
+    if (typeof title !== "string" || title.trim().length < 3 || title.length > 200 || (description != null && (typeof description !== "string" || description.length > 10000))) return res.status(400).json({error:"Invalid request details"});
 
+    if (room_id != null) {
+      if (typeof room_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(room_id)) return res.status(400).json({error:"Invalid room"});
+      const {data:room,error:roomError}=await supabaseAdmin.from("rooms").select("id").eq("id",room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();
+      if(roomError)return res.status(503).json({error:"Unable to verify room"});
+      if(!room)return res.status(404).json({error:"Room not found in selected home"});
+    }
     const request = await insertWithSchemaFallback<any>("maintenance_requests", {
       estate_id: estateId,
       home_id: homeId,
+      room_id: room_id || undefined,
       membership_id: membershipId || undefined,
       resident_id: userId, // ✅ FIX
       title: title || "Maintenance request",
@@ -560,6 +573,7 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
       }, { source_table: "maintenance_requests", source_event_id: `${updated?.id || id}:${eventType}` });
     }
 
+    if (!applied) return res.json({message:"Already updated",request:updated});
     // ✅ FIX: requester column is resident_id
     const requesterId = existing.resident_id || null;
     if (requesterId) {
@@ -610,4 +624,143 @@ export async function getMaintenanceTimeline(req: AuthReq, res: Response) {
   } catch {
     return res.status(500).json({ error: "Unable to load maintenance history" });
   }
+}
+
+
+/** Resident-only projection. Never expose internal timeline notes, actor IDs or raw evidence metadata. */
+export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const { estateId, homeId } = await resolveEstateAndHome(req, null);
+    if (!estateId || !homeId) return res.status(400).json({ error: "Select a home first." });
+    const { data: membership, error: membershipError } = await supabaseAdmin.from("home_memberships").select("id").eq("home_id", homeId).eq("user_id", userId).eq("status", "active").maybeSingle();
+    if (membershipError) return res.status(503).json({error:"Unable to verify home access"});
+    if (!membership) return res.status(404).json({error:"Request not found"});
+    const { data: row, error } = await supabaseAdmin.from("maintenance_requests").select("*").eq("id", req.params.id).eq("estate_id", estateId).eq("home_id", homeId).eq("resident_id", userId).maybeSingle();
+    if (error) return res.status(503).json({error:"Unable to load request"});
+    if (!row) return res.status(404).json({error:"Request not found"});
+    const { data: timeline, error: timelineError } = await supabaseAdmin.from("maintenance_request_timeline").select("id,action,from_status,to_status,created_at").eq("maintenance_request_id", row.id).eq("estate_id", estateId).order("created_at", {ascending:true}).limit(200);
+    if (timelineError) return res.status(503).json({error:"Unable to load request history"});
+    const safeStatus = (value: unknown) => typeof value === "string" && /^[a-z_ ]{1,40}$/i.test(value) ? value : null;
+    const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : "status_changed", created_at:event.created_at }));
+    let room: {id:string;name:string}|null=null;
+    if(row.room_id){const result=await supabaseAdmin.from("rooms").select("id,name").eq("id",row.room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();if(result.error)return res.status(503).json({error:"Unable to load request room"});room=result.data||null;}
+    return res.json({ request: {
+      room,
+      id:row.id, title:row.title, description:row.description, category:row.category, priority:row.priority, status:row.status, created_at:row.created_at, updated_at:row.updated_at,
+      assigned: Boolean(row.assigned_to), accepted_at:row.accepted_at || null, completed_at:row.completed_at || null, verified_at:row.verified_at || null, closed_at:row.closed_at || null, cancelled_at:row.cancelled_at || null,
+      completion_summary:row.completion_summary || null, evidence_count:Array.isArray(row.completion_proof)?row.completion_proof.length:0, verified_by_resident:row.verified_by_resident === true, resident_rating:row.resident_rating ?? null, resident_feedback:row.resident_feedback ?? null
+    }, items });
+  } catch (e: any) {
+    const status = e?.statusCode === 403 || e?.statusCode === 404 ? 404 : 500;
+    return res.status(status).json({error:status===404?"Request not found":"Unable to load maintenance request"});
+  }
+}
+
+
+/** A resident may confirm their own completed request, or report that it remains unresolved. */
+export async function reviewResidentMaintenance(req: AuthReq, res: Response) {
+  try {
+    const userId=req.user?.id;
+    if(!userId) return res.status(401).json({error:"Unauthorized"});
+    const {estateId,homeId}=await resolveEstateAndHome(req,null);
+    if(!estateId||!homeId)return res.status(400).json({error:"Select a home first."});
+    const {data:membership,error:membershipError}=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
+    if(membershipError)return res.status(503).json({error:"Unable to verify home access"});
+    if(!membership)return res.status(404).json({error:"Request not found"});
+    const {decision,rating,feedback}=req.body||{};
+    if(!["resolved","unresolved"].includes(decision)|| (rating!=null&&(!Number.isInteger(rating)||rating<1||rating>5)) || (feedback!=null&&(typeof feedback!=="string"||feedback.length>2000)) || (decision==="unresolved"&&!String(feedback||"").trim()))return res.status(400).json({error:"Provide a valid decision, optional rating from 1 to 5, and a description if unresolved."});
+    const {data:row,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",req.params.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle();
+    if(error)return res.status(503).json({error:"Unable to load request"});
+    if(!row)return res.status(404).json({error:"Request not found"});
+    if(row.status==="verified"&&decision==="resolved"&&row.verified_by_resident===true)return res.json({ok:true,applied:false,status:"verified"});
+    if(!["completed","resolved"].includes(String(row.status)))return res.status(409).json({error:"Only completed requests can be reviewed. Refresh the request."});
+    const now=new Date().toISOString();
+    const target=decision==="resolved"?"verified":"open";
+    const patch={status:target,verified_by_resident:decision==="resolved",verified_at:decision==="resolved"?now:null,resident_rating:rating??null,resident_feedback:String(feedback||"").trim()||null,updated_at:now,...(decision==="unresolved"?{completed_at:null,closed_at:null,completion_summary:null,completion_proof:[],accepted_at:null,assigned_to:null}: {})};
+    const updateQuery=supabaseAdmin.from("maintenance_requests").update(patch).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("status",row.status);
+    const {data:updated,error:updateError}=await (row.updated_at ? updateQuery.eq("updated_at",row.updated_at) : updateQuery.is("updated_at",null)).select("id,status").maybeSingle();
+    if(updateError)return res.status(503).json({error:"Unable to save review"});
+    if(!updated)return res.status(409).json({error:"Request changed. Refresh before reviewing."});
+    const action=decision==="resolved"?"resident_verified":"resident_reported_unresolved";
+    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:row.id,estate_id:estateId,actor_id:userId,action,from_status:row.status,to_status:target,note:String(feedback||"").trim()||null,metadata:{rating:rating??null}} as any);
+    if(timelineError)console.error("resident maintenance review timeline write failed",row.id);
+    void publishSourceIntelligenceEvent({source:"consumer",surface:"consumer",event_type:`maintenance.${action}`,category:"maintenance",estate_id:estateId,home_id:homeId,actor_id:userId,entity_type:"maintenance_request",entity_id:row.id,entity_label:row.title||"Maintenance request",severity:decision==="resolved"?"info":"attention",title:decision==="resolved"?"Resident confirmed resolution":"Resident reported unresolved work",summary:"Resident reviewed completed maintenance.",payload:{status:target},occurred_at:now},{source_table:"maintenance_requests",source_event_id:`${row.id}:${action}:${now}`});
+    try { const ops=await listEstateOpsUserIds(estateId); await notifyUsers(ops,{estate_id:estateId,home_id:homeId,title:"Maintenance review",message:decision==="resolved"?"Resident confirmed resolution.":"Resident reported that work remains unresolved.",entity_id:row.id,entity_type:"maintenance"}); } catch { console.error("resident maintenance review notification failed",row.id); }
+    return res.json({ok:true,applied:true,status:target,timeline_recorded:!timelineError});
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Unable to review maintenance request"});}
+}
+
+
+// Resident media is stored in a private bucket, never as a client-supplied URL.
+const MAINTENANCE_MEDIA_BUCKET = "maintenance-private";
+const MEDIA_TYPES: Record<string,string> = {"image/jpeg":"jpg","image/png":"png","image/webp":"webp","application/pdf":"pdf"};
+async function residentMediaScope(req: AuthReq) {
+  const {estateId,homeId,membershipId}=await resolveEstateAndHome(req,null);
+  if(!req.user?.id||!estateId||!homeId||!membershipId)return null;
+  const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,status").eq("id",req.params.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",req.user.id).maybeSingle();
+  if(error)throw new Error("Request lookup failed");
+  return data?{estateId,homeId,id:data.id,status:data.status}:null;
+}
+async function facilityMediaScope(req:AuthReq) {
+  const userId=req.user?.id;
+  const estateId=req.oisContext?.estate_id||req.user?.estate_id;
+  if(!userId||!estateId)return null;
+  const {data:members,error:memberError}=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",userId).eq("status","active");
+  if(memberError)throw new Error("Staff access lookup failed");
+  if(!(members||[]).some((member:any)=>["owner","admin","manager","operator","technician"].includes(String(member.role).toLowerCase())))return null;
+  const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,status,home_id,assigned_to").eq("id",req.params.id).eq("estate_id",estateId).maybeSingle();
+  if(error)throw new Error("Request lookup failed");
+  if(!data?.home_id)return null;
+  const manages=(members||[]).some((member:any)=>["owner","admin","manager"].includes(String(member.role).toLowerCase()));
+  if(!manages&&String(data.assigned_to)!==String(userId))return null;
+  return {estateId,homeId:data.home_id,id:data.id,status:data.status};
+}
+export async function uploadResidentMaintenanceMedia(req:AuthReq,res:Response) {
+  return uploadMaintenanceMedia(req,res,"resident");
+}
+export async function uploadFacilityMaintenanceMedia(req:AuthReq,res:Response) {
+  return uploadMaintenanceMedia(req,res,"completion");
+}
+async function uploadMaintenanceMedia(req:AuthReq,res:Response,kind:"resident"|"completion") {
+  try {
+    const scope=kind==="resident"?await residentMediaScope(req):await facilityMediaScope(req);
+    if(!scope)return res.status(404).json({error:"Request not found"});
+    if(["verified","closed","cancelled","canceled"].includes(String(scope.status)))return res.status(409).json({error:"Request is closed"});
+    const {mime_type,content_base64}=req.body||{};
+    if(typeof mime_type!=="string"||!Object.prototype.hasOwnProperty.call(MEDIA_TYPES,mime_type)||typeof content_base64!=="string"||content_base64.length>7000000||! /^[A-Za-z0-9+/]+={0,2}$/.test(content_base64))return res.status(400).json({error:"Provide a JPEG, PNG, WebP or PDF up to 5 MB"});
+    const bytes=Buffer.from(content_base64,"base64");
+    if(!bytes.length||bytes.length>5*1024*1024)return res.status(400).json({error:"Invalid file size"});
+    const valid=mime_type==="image/jpeg"?bytes.subarray(0,3).equals(Buffer.from([255,216,255])):mime_type==="image/png"?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):mime_type==="image/webp"?bytes.subarray(0,4).toString()==="RIFF"&&bytes.subarray(8,12).toString()==="WEBP":bytes.subarray(0,5).toString()==="%PDF-";
+    if(!valid)return res.status(400).json({error:"File content does not match its type"});
+    const prefix=scope.estateId+"/"+scope.homeId+"/"+scope.id+"/"+kind+"/";
+    const name=require("crypto").randomUUID()+"."+MEDIA_TYPES[mime_type];
+    const {data:existing,error:listError}=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).list(prefix.slice(0,-1),{limit:21});
+    if(listError)return res.status(503).json({error:"Media storage unavailable"});
+    if((existing||[]).length>=20)return res.status(409).json({error:"Request attachment limit reached"});
+    const {error}=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).upload(prefix+name,bytes,{contentType:mime_type,upsert:false});
+    if(error)return res.status(503).json({error:"Unable to upload evidence"});
+    return res.status(201).json({id:name,mime_type});
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:503).json({error:"Unable to upload maintenance evidence"});}
+}
+export async function listResidentMaintenanceMedia(req:AuthReq,res:Response) {
+  try {
+    const scope=await residentMediaScope(req);
+    if(!scope)return res.status(404).json({error:"Request not found"});
+    const prefix=scope.estateId+"/"+scope.homeId+"/"+scope.id+"/";
+    const items:any[]=[];
+    for(const kind of ["resident","completion"]){
+      const {data,error}=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).list(prefix+kind,{limit:100});
+      if(error)return res.status(503).json({error:"Media storage unavailable"});
+      for(const object of data||[]){
+        if(!/^[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/i.test(object.name))continue;
+        const signed=await supabaseAdmin.storage.from(MAINTENANCE_MEDIA_BUCKET).createSignedUrl(prefix+kind+"/"+object.name,60);
+        if(signed.error||!signed.data?.signedUrl)return res.status(503).json({error:"Unable to retrieve evidence"});
+        items.push({id:object.name,kind,url:signed.data.signedUrl,expires_in:60});
+      }
+    }
+    res.set("Cache-Control","private, no-store");
+    return res.json({items});
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:503).json({error:"Unable to retrieve maintenance evidence"});}
 }
