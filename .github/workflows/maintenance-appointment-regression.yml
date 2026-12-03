@@ -1,11 +1,12 @@
 name: Maintenance appointment regression
 on:
   push:
-    branches: [codex/maintenance-appointment-lifecycle, main]
+    branches: [codex/maintenance-appointment-lifecycle, codex/maintenance-realtime-closure, main]
   pull_request:
     paths:
       - 'src/**'
       - 'scripts/maintenance-appointment-regression.mjs'
+      - 'scripts/maintenance-realtime-authorization-regression.mjs'
       - 'supabase/migrations/**'
 permissions:
   contents: read
@@ -21,3 +22,4 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node scripts/maintenance-appointment-regression.mjs
+      - run: node scripts/maintenance-realtime-authorization-regression.mjs
