@@ -153,10 +153,12 @@ function createFakeSupabase() {
         else rows = rows.filter((row) => String(row[filter.column] || "") === String(filter.value));
       }
       for (const filter of this.inFilters) rows = rows.filter((row) => filter.values.includes(String(row[filter.column])));
-      if (this.orFilter && this.table === "wallet_transactions") {
+      if (this.orFilter === "metadata->>ledger_role.is.null,metadata->>ledger_role.neq.accounting_shadow" && this.table === "wallet_transactions") {
+        rows = rows.filter(row => row.metadata?.ledger_role !== "accounting_shadow");
+      } else if (this.orFilter && this.table === "wallet_transactions") {
         const home = this.orFilter.match(/home_id\.eq\.([^,]+)/)?.[1] || "";
         const walletIds = this.orFilter.match(/wallet_id\.in\.\(([^)]+)\)/)?.[1]?.split(",").map((item) => item.trim()) || [];
-        rows = clone(db.wallet_transactions).filter((row) => String(row.home_id || "") === home || walletIds.includes(String(row.wallet_id || "")));
+        rows = rows.filter((row) => String(row.home_id || "") === home || walletIds.includes(String(row.wallet_id || "")));
       }
       if (this.orderColumn) rows.sort((a, b) => String(b[this.orderColumn] || "").localeCompare(String(a[this.orderColumn] || "")));
       if (this.limitCount) rows = rows.slice(0, this.limitCount);
@@ -432,6 +434,21 @@ await check("wallet thread: recent transactions -> latest -> how much", async ()
 
   const amountResponse = await run("How much was it?", threadId);
   assert.match(amountResponse.answer, /6,100/);
+});
+
+await check("wallet history excludes reconciled accounting shadows without dropping owned records", async () => {
+  const rows = fakeSupabase.db.wallet_transactions;
+  const original = rows.length;
+  try {
+    rows.push({ ...rows[0], id: "tx-shadow", amount: 99999, metadata: { ledger_role: "accounting_shadow" } });
+    rows.push({ ...rows[0], id: "tx-other-wallet", wallet_id: "other-wallet", amount: 88888 });
+    const response = await run("Show recent transactions.");
+    const thread = fakeSupabase.db.oyi_conversation_threads.find(row => row.id === response.thread_id);
+    const refs = thread?.metadata?.result_sets?.wallet?.object_refs || [];
+    assert.deepEqual(refs.map(ref => ref.canonical_id).sort(), ["tx-new", "tx-old"]);
+  } finally {
+    rows.splice(original);
+  }
 });
 
 // ---------- end-to-end: visitors, security, community, automations, scenes, services, utilities ----------
