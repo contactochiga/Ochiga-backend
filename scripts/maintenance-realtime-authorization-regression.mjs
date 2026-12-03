@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+const require=createRequire(import.meta.url);
+const {deliverMaintenanceInvalidation}=require("../dist/realtime/maintenanceInvalidation.js");
+const sent=[];
+const sock=(id,rooms)=>({data:{user:id?{id}:undefined},rooms:new Set(rooms),emit:(event,payload)=>sent.push({id,event,payload})});
+const payload={estate_id:"estate-a",home_id:"home-a",request_id:"request-a",updated_at:"2026-12-03T12:00:00Z"};
+const sockets=[sock("resident-a",["user:resident-a"]),sock("operator-a",["user:operator-a"]),sock("staff-other-estate",["user:resident-a","estate:estate-a"]),sock("resident-b",["home:home-a"]),sock(null,["user:resident-a"]),sock("resident-a",[])];
+deliverMaintenanceInvalidation(sockets,new Set(["resident-a","operator-a"]),payload);
+assert.deepEqual(sent.map(x=>x.id),["resident-a","operator-a","resident-a"]);
+assert.ok(sent.every(x=>x.event==="maintenance.updated"&&x.payload===payload));
+sent.length=0;deliverMaintenanceInvalidation(sockets,new Set(),payload);assert.equal(sent.length,0);
+console.log("Maintenance realtime authenticated recipient regression: passed");
