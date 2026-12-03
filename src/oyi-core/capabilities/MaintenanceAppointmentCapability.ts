@@ -7,6 +7,7 @@ import { supabaseAdmin } from "../../supabase/supabaseClient";
 import { applyResidentMaintenanceAppointment } from "../../controllers/maintenance.controller";
 import { appointmentResponseAllowed } from "../../services/maintenanceAppointment";
 import { workflowService, actionService } from "../workflows/defaultWorkflowActionServices";
+import { resolveMaintenanceCandidate } from "../domains/maintenance/maintenanceTargetResolver";
 import { resultPresentation } from "./ReadCapabilityModules";
 
 export const appointmentCapabilityKey = "maintenance.appointment.respond";
@@ -20,17 +21,8 @@ function scope(context: CanonicalConversationRequestContext) {
 function result(status: DomainResult["status"], answer: string): DomainResult {
   return {status,answer,presentation_policy:resultPresentation("text")};
 }
-function words(value: unknown) {
-  return String(value||"").toLowerCase().match(/[a-z0-9]+/g)||[];
-}
 export function chooseAppointmentRequest(rows: Record<string,any>[], message:string, targetId?:string|null) {
-  if(targetId) return rows.find(row=>row.id===targetId)||null;
-  const ignored=new Set(["my","the","a","an","i","to","for","and","appointment","visit","maintenance","request","confirm","proposed","reschedule","oyi","on","water"]); // require distinctive matching where multiple requests exist
-  const query=new Set(words(message).filter(w=>!ignored.has(w)));
-  const ranked=rows.map(row=>({row,score:[...new Set(words(row.title).filter(w=>!ignored.has(w)))].filter(w=>query.has(w)).length})).sort((a,b)=>b.score-a.score);
-  if(ranked[0]?.score>0 && ranked[0].score>(ranked[1]?.score||0))return ranked[0].row;
-  if(rows.length===1 && query.size===0)return rows[0];
-  return null;
+  return resolveMaintenanceCandidate(rows,message,row=>({id:row.id,title:row.title}),targetId);
 }
 async function draft(context:CapabilityContext):Promise<DomainResult>{
   const s=scope(context);
