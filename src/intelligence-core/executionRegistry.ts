@@ -114,9 +114,10 @@ export async function executeRegisteredAction(input: { action_id: string; actor:
     if(error||!request)return safeFailure("maintenance_lookup_failed");
     if(!inActorScope(input.actor,request))return {ok:false,status:"denied",reason:"scope_mismatch"};
     const {hasPermission}=await import("../core/foundation");
-    const membership=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",input.actor.id).eq("status","active");
-    if(membership.error)return safeFailure("maintenance_authority_unavailable");
-    const staff=hasPermission(input.actor,"support.assign")&&(membership.data||[]).some((m:any)=>["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"].includes(String(m.role)));
+    const {hasActiveMaintenanceAuthority}=await import("../services/maintenanceAuthority");
+    let staff=false;
+    try { staff=hasPermission(input.actor,"support.assign")&&await hasActiveMaintenanceAuthority(estateId,input.actor.id); }
+    catch { return safeFailure("maintenance_authority_unavailable"); }
     if(!staff){
       if(action.id!=="maintenance.cancel"||String(request.resident_id||"")!==String(input.actor.id)||!request.home_id||!hasPermission(input.actor,"support.read"))return {ok:false,status:"denied",reason:"maintenance_operation_not_permitted"};
       const home=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",request.home_id).eq("user_id",input.actor.id).eq("status","active").maybeSingle();
@@ -149,11 +150,22 @@ export async function executeRegisteredAction(input: { action_id: string; actor:
     if (!operationalRole(input.actor)) return { ok: false, status: "denied", reason: "maintenance_operation_not_permitted" };
     const estateId = input.actor.estate_id ? String(input.actor.estate_id) : null;
     if (!estateId) return safeFailure("estate_context_required");
+    const {hasPermission}=await import("../core/foundation");
+    const {hasActiveMaintenanceAuthority}=await import("../services/maintenanceAuthority");
+    try {
+      if(!hasPermission(input.actor,"support.assign")||!await hasActiveMaintenanceAuthority(estateId,input.actor.id))return {ok:false,status:"denied",reason:"maintenance_operation_not_permitted"};
+    } catch { return safeFailure("maintenance_authority_unavailable"); }
     const command = (input.command || {}) as { title?: string; description?: string; priority?: string; category?: string; home_id?: string | null };
     const title = String(command.title || "").trim();
     if (!title) return safeFailure("maintenance_title_required");
+    const homeId=command.home_id||input.actor.home_id||null;
+    if(homeId){
+      const {data:home,error}=await supabaseAdmin.from("homes").select("id").eq("id",homeId).eq("estate_id",estateId).maybeSingle();
+      if(error)return safeFailure("maintenance_home_lookup_failed");
+      if(!home)return {ok:false,status:"denied",reason:"scope_mismatch"};
+    }
     const { createFacilityMaintenanceOrder } = await import("../controllers/maintenance.controller");
-    const request = await createFacilityMaintenanceOrder({ estateId, homeId: command.home_id || input.actor.home_id || null, title, description: command.description || null, priority: command.priority || "medium", category: command.category || null, actorId: input.actor.id, automationOrigin: input.source === "automation" });
+    const request = await createFacilityMaintenanceOrder({ estateId, homeId, title, description: command.description || null, priority: command.priority || "medium", category: command.category || null, actorId: input.actor.id, automationOrigin: input.source === "automation" });
     return { ok: true, status: "executed", result: request };
   }
   if (action.id === "community.post_announcement") {
