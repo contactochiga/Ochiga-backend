@@ -16,6 +16,7 @@ function clone(value) {
 
 function createFakeSupabase() {
   const db = {
+    home_memberships: [{ id: "membership-1", home_id: "home-1", user_id: "resident-1", status: "active" }],
     wallets: [{ id: "wallet-1", home_id: "home-1", user_id: "resident-1", balance: 15000, currency: "NGN", is_frozen: false, updated_at: daysAgo(0) }],
     wallet_transactions: [
       { id: "tx-old", wallet_id: "wallet-1", home_id: "home-1", user_id: "resident-1", direction: "debit", type: "electricity", amount: 4200, reference: "ref-old", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(10), updated_at: daysAgo(10) },
@@ -422,6 +423,8 @@ await check("wallet thread: recent transactions -> latest -> how much", async ()
   const listResponse = await run("Show recent transactions.");
   const threadId = listResponse.thread_id;
   assert.ok(threadId);
+  const walletThread = fakeSupabase.db.oyi_conversation_threads.find((row) => row.id === threadId);
+  assert.equal(walletThread?.metadata?.result_sets?.wallet?.object_refs?.length, 2, "authorized wallet history must retain both transaction references");
 
   const latestResponse = await run("What was the latest one?", threadId);
   assert.equal(latestResponse.execution.orchestrator_v2.followup.reference_type, "ordinal");

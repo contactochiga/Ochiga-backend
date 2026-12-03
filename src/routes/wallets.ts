@@ -19,6 +19,8 @@ router.get("/", requireAuth, requirePermission("wallets.read"), resolveRequestCo
 // Initialize Paystack payment
 router.post("/init", requireAuth, requirePermission("wallets.read"), resolveRequestContext, auditOnSuccess("wallet.funding.initialized", "wallet", "wallet_id"), WalletCtrl.initPayment);
 
+router.get("/transactions", requireAuth, requirePermission("wallets.read"), resolveRequestContext, WalletCtrl.listWalletHistory);
+
 // Funding status / receipt / transaction detail
 router.get("/payment-status/:reference", requireAuth, requirePermission("wallets.read"), resolveRequestContext, WalletCtrl.getFundingStatus);
 router.get("/transactions/:reference", requireAuth, requirePermission("wallets.read"), resolveRequestContext, WalletCtrl.getFundingTransaction);

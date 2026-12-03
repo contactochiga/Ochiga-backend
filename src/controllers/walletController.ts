@@ -363,7 +363,10 @@ async function reconcileWalletFunding(input: {
   confirmationSource: "paystack_webhook" | "payment_verify" | "payment_status";
   req?: Request;
 }) {
-  const amount = safeNumber(input.providerPayload.amount);
+  const amount = Number(input.providerPayload.amount);
+  if (!Number.isSafeInteger(amount) || amount <= 0 || String(input.providerPayload.currency || '').toUpperCase() !== 'NGN') {
+    throw createPublicApiError(409, 'payment_amount_invalid', 'Payment amount or currency could not be verified.');
+  }
   const metadata = input.providerPayload.metadata && typeof input.providerPayload.metadata === "object" ? input.providerPayload.metadata : {};
   const ownerUserId = String(metadata.userId || input.userId || "").trim();
   if (!ownerUserId || ownerUserId !== input.userId) {
@@ -390,7 +393,7 @@ async function reconcileWalletFunding(input: {
     });
   }
   const currency = safeCurrency(input.providerPayload.currency || wallet.currency || "NGN");
-  const paidAmount = amount > 1000 ? amount / 100 : amount;
+  const paidAmount = amount / 100;
 
   const existing = await ensureFundingTransaction({
     walletId: String(wallet.id),
@@ -462,10 +465,7 @@ async function reconcileWalletFunding(input: {
     return { applied: false, status: "pending" as const, wallet, transaction: latest || existing, receipt: null };
   }
 
-  // Security: atomic credit via Postgres RPC so concurrent funding
-  // reconciliations never overwrite each other (race-free double-credit
-  // prevention). Falls back to the legacy in-place increment only when the
-  // RPC migration is not yet deployed, preserving backward compatibility.
+  // Credit only through the scoped atomic database procedure.
   const creditReference = `funding_${input.reference}`;
   let nextBalance = safeNumber(wallet.balance) + paidAmount;
   let walletUpdateError: any = null;
@@ -485,32 +485,7 @@ async function reconcileWalletFunding(input: {
       creditResult = scopedCredit.data;
       creditErr = scopedCredit.error;
     }
-    if (creditErr && /could not find the function/i.test(String(creditErr.message || ""))) {
-      const legacyCredit = await supabaseAdmin.rpc("oyi_credit_wallet", {
-        p_user_id: input.userId,
-        p_amount: paidAmount,
-        p_reason: "funding",
-        p_currency: currency,
-        p_reference: creditReference,
-        p_type: "funding",
-      });
-      creditResult = legacyCredit.data;
-      creditErr = legacyCredit.error;
-    }
-    if (creditErr && /could not find the function/i.test(String(creditErr.message || ""))) {
-      // RPC not deployed — fall through to legacy in-place increment.
-      const fallback = await supabaseAdmin
-        .from("wallets")
-        .update({ balance: nextBalance })
-        .eq("id", wallet.id)
-        .select("balance")
-        .maybeSingle();
-      if (fallback.error || !fallback.data) {
-        walletUpdateError = fallback.error || new Error("wallet_credit_failed");
-      } else {
-        nextBalance = safeNumber(fallback.data.balance);
-      }
-    } else if (creditErr) {
+    if (creditErr) {
       walletUpdateError = creditErr;
     } else {
       const result = (creditResult || {}) as any;
@@ -676,11 +651,11 @@ async function walletFundingView(reference: string, userId?: string, scope?: { h
     ? await supabaseAdmin.from("wallets").select("*").eq("id", transaction.wallet_id).maybeSingle().then(({ data }) => data || null)
     : null;
   const ownerId = String(transaction.user_id || wallet?.user_id || transaction?.metadata?.resident_id || "").trim();
-  if (userId && ownerId && ownerId !== userId) {
+  if (userId && (!wallet || String(wallet.user_id) !== userId || ownerId !== userId)) {
     throw createPublicApiError(403, "wallet_ownership_mismatch", "This payment does not belong to the current wallet.");
   }
   const transactionHomeId = String(transaction.home_id || transaction?.metadata?.home_id || wallet?.home_id || "").trim();
-  if (scope?.homeId && transactionHomeId && transactionHomeId !== String(scope.homeId)) {
+  if (scope?.homeId && (!wallet || String(wallet.home_id) !== String(scope.homeId) || transactionHomeId !== String(scope.homeId))) {
     throw createPublicApiError(403, "wallet_home_scope_mismatch", "This payment belongs to another home.");
   }
   const receipt = transaction?.metadata?.receipt || (wallet ? buildFundingReceipt({
@@ -1108,14 +1083,7 @@ export async function verifyPayment(req: Request, res: Response) {
 /**
  * Security: atomic wallet debit via Postgres RPC.
  *
- * Uses the `oyi_debit_wallet` SECURITY DEFINER function which performs the
- * balance mutation in a single conditional UPDATE ... RETURNING statement,
- * eliminating the read-modify-write race condition that previously allowed
- * double-spending via concurrent requests.
- *
- * Returns { ok, balance, reference } on success, or throws a PublicApiError.
- * Falls back to the legacy non-atomic path ONLY if the RPC is not deployed
- * (function not found), preserving backward compatibility during rollout.
+ * Uses the scoped atomic wallet procedure. Missing procedures fail closed.
  */
 async function atomicDebitWallet(input: {
   userId: string;
@@ -1142,26 +1110,7 @@ async function atomicDebitWallet(input: {
     error = scoped.error;
   }
 
-  if (error && String(error.message || "").toLowerCase().includes("could not find the function")) {
-    const legacy = await supabaseAdmin.rpc("oyi_debit_wallet", {
-      p_user_id: input.userId,
-      p_amount: input.amount,
-      p_reason: input.reason,
-      p_currency: input.currency,
-      p_reference: reference,
-      p_type: "service_charge",
-    });
-    data = legacy.data;
-    error = legacy.error;
-  }
-
   if (error) {
-    // If the RPC is not deployed yet, signal the caller to use the fallback.
-    if (String(error.message || "").toLowerCase().includes("could not find the function")) {
-      const fallbackError: any = new Error("RPC_NOT_DEPLOYED");
-      fallbackError.rpcMissing = true;
-      throw fallbackError;
-    }
     throw createPublicApiError(500, "wallet_debit_failed", "Wallet debit could not be completed.");
   }
 
@@ -1203,45 +1152,7 @@ export async function debitWallet(req: Request, res: Response) {
     const currency = safeCurrency(scopedWallet.currency || "NGN");
 
     // Security: atomic debit. Throws PublicApiError on insufficient funds / frozen.
-    let balance: number;
-    let txReference: string;
-    try {
-      const result = await atomicDebitWallet({ userId: user.id, walletId: scopedWallet.id, amount: amountNumber, reason, currency });
-      balance = result.balance;
-      txReference = result.reference;
-    } catch (err: any) {
-      // Backward-compat fallback: only when the RPC migration is not yet applied.
-      if (!err?.rpcMissing) throw err;
-      const wallet = scopedWallet;
-      if (safeNumber(wallet.balance) < amountNumber) {
-        throw createPublicApiError(400, "wallet_insufficient_funds", "Insufficient funds.");
-      }
-      if (Boolean(wallet?.is_frozen)) {
-        throw createPublicApiError(403, "wallet_frozen", "This wallet is currently unavailable.");
-      }
-      balance = safeNumber(wallet.balance) - amountNumber;
-      const { error: updateErr } = await supabaseAdmin
-        .from("wallets")
-        .update({ balance })
-        .eq("id", wallet.id);
-      if (updateErr) throw updateErr;
-      txReference = `debit_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-      await insertWalletTransactionWithFallback({
-        wallet_id: wallet.id,
-        wallet_account_id: wallet.id,
-        user_id: user.id,
-        estate_id: scope.estateId || null,
-        home_id: scope.homeId || null,
-        membership_id: scope.membershipId || null,
-        direction: "debit",
-        type: "service_charge",
-        amount: amountNumber,
-        reference: txReference,
-        status: "completed",
-        metadata: { reason, direction: "debit", currency },
-        updated_at: new Date().toISOString(),
-      });
-    }
+    const { balance, reference: txReference } = await atomicDebitWallet({ userId: user.id, walletId: scopedWallet.id, amount: amountNumber, reason, currency });
 
     await handleSignal({
       type: "wallet.debited",
@@ -1294,4 +1205,25 @@ export async function debitWallet(req: Request, res: Response) {
       { operation: "wallet.debit", actor_id: user.id, estate_id: user.estate_id || null, home_id: user.home_id || null },
     );
   }
+}
+
+/** Canonical wallet history, one owned wallet only; no provider secrets or raw metadata. */
+export async function listWalletHistory(req: Request,res: Response) {
+ try {
+  const scope=await resolveWalletScopeFromRequest(req);
+  if(!scope.membershipId)throw createPublicApiError(403,"wallet_membership_required","Active home membership is required.");
+  const walletResult=await supabaseAdmin.from("wallets").select("id,currency").eq("user_id",scope.userId).eq("home_id",scope.homeId).maybeSingle();
+  if(walletResult.error)throw walletResult.error;
+  if(!walletResult.data)return res.json({transactions:[],has_more:false});
+  const walletCurrency=walletResult.data.currency||"NGN";
+  const limit=Math.min(100,Math.max(1,Math.floor(Number(req.query.limit)||50)));
+  const offset=Math.min(100000,Math.max(0,Math.floor(Number(req.query.offset)||0)));
+  const {data,error}=await supabaseAdmin.from("wallet_transactions").select("id,reference,amount,direction,type,status,created_at,metadata").eq("wallet_id",walletResult.data.id).order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+limit);
+  if(error)throw error;
+  const rows=(data||[]).slice(0,limit).map(row=>{
+   const meta=row.metadata||{};
+   return {id:row.id,reference:row.reference,amount:row.amount,direction:row.direction,type:row.type,status:row.status,created_at:row.created_at,currency:walletCurrency,description:String(meta.service_title||meta.description||meta.reason||row.type||"Wallet transaction").slice(0,160)};
+  });
+  return res.json({transactions:rows,has_more:(data||[]).length>limit});
+ }catch(error){return sendPublicApiError(res,error,{statusCode:500,code:"wallet_history_unavailable",message:"Wallet history is unavailable."},{operation:"wallet.history",actor_id:req.user?.id});}
 }
