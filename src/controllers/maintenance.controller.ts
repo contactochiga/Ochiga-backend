@@ -103,7 +103,7 @@ async function resolveEstateAndHome(req: AuthReq, homeId?: string | null) {
         const err = Object.assign(new Error("You do not have access to this home"), { statusCode: 403 });
         throw err;
       }
-      membershipId = membership?.id || membershipId || null;
+      membershipId = membership?.id || null;
     }
   }
 
@@ -207,10 +207,13 @@ export async function listMyMaintenance(req: AuthReq, res: Response) {
     const status = String(req.query.status || "").trim();
     const { estateId, homeId } = await resolveEstateAndHome(req, null);
 
-    // ✅ FIX: your table uses resident_id (not requested_by)
+    if (!estateId || !homeId) return res.status(400).json({error:"Select a home first."});
+    const {data:membership,error:membershipError}=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
+    if(membershipError)return res.status(503).json({error:"Unable to verify home access"});
+    if(!membership)return res.status(404).json({error:"Home not found"});
     let q = supabaseAdmin
       .from("maintenance_requests")
-      .select("*")
+      .select("id,title,description,category,priority,status,created_at,updated_at,home_id,estate_id")
       .eq("resident_id", userId)
       .order("created_at", { ascending: false });
 
@@ -227,7 +230,7 @@ export async function listMyMaintenance(req: AuthReq, res: Response) {
     return res.json({ requests: data || [] });
   } catch (e: any) {
     console.error("listMyMaintenance error:", e?.message || e);
-    return res.status(500).json({ error: e.message || "Failed to load maintenance" });
+    return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Failed to load maintenance"});
   }
 }
 
@@ -665,8 +668,9 @@ export async function reviewResidentMaintenance(req: AuthReq, res: Response) {
     if(!["completed","resolved"].includes(String(row.status)))return res.status(409).json({error:"Only completed requests can be reviewed. Refresh the request."});
     const now=new Date().toISOString();
     const target=decision==="resolved"?"verified":"open";
-    const patch={status:target,verified_by_resident:decision==="resolved",verified_at:decision==="resolved"?now:null,resident_rating:rating??null,resident_feedback:String(feedback||"").trim()||null,updated_at:now,...(decision==="unresolved"?{completed_at:null,closed_at:null}: {})};
-    const {data:updated,error:updateError}=await supabaseAdmin.from("maintenance_requests").update(patch).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("status",row.status).select("id,status").maybeSingle();
+    const patch={status:target,verified_by_resident:decision==="resolved",verified_at:decision==="resolved"?now:null,resident_rating:rating??null,resident_feedback:String(feedback||"").trim()||null,updated_at:now,...(decision==="unresolved"?{completed_at:null,closed_at:null,completion_summary:null,completion_proof:[],accepted_at:null,assigned_to:null}: {})};
+    const updateQuery=supabaseAdmin.from("maintenance_requests").update(patch).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("status",row.status);
+    const {data:updated,error:updateError}=await (row.updated_at ? updateQuery.eq("updated_at",row.updated_at) : updateQuery.is("updated_at",null)).select("id,status").maybeSingle();
     if(updateError)return res.status(503).json({error:"Unable to save review"});
     if(!updated)return res.status(409).json({error:"Request changed. Refresh before reviewing."});
     const action=decision==="resolved"?"resident_verified":"resident_reported_unresolved";
