@@ -447,7 +447,7 @@ async function reconcileWalletFunding(input: {
       }),
       updated_at: new Date().toISOString(),
     },
-    ["initialized", "pending", "confirming", "failed", "abandoned", "cancelled"],
+    ["initialized", "pending", "confirming", "failed", "abandoned", "cancelled", "crediting"],
   );
 
   if (!creditingRows.length) {
@@ -469,6 +469,7 @@ async function reconcileWalletFunding(input: {
   const creditReference = `funding_${input.reference}`;
   let nextBalance = safeNumber(wallet.balance) + paidAmount;
   let walletUpdateError: any = null;
+  let creditApplied = false;
   try {
     let creditResult: any = null;
     let creditErr: any = null;
@@ -493,6 +494,7 @@ async function reconcileWalletFunding(input: {
         walletUpdateError = new Error(String(result.code || "wallet_credit_failed"));
       } else {
         nextBalance = safeNumber(result.balance);
+        creditApplied = result.applied !== false;
       }
     }
   } catch (e: any) {
@@ -564,6 +566,10 @@ async function reconcileWalletFunding(input: {
     ["crediting"],
   );
   const completedTx = completedRows[0] || (await findWalletTransaction(input.reference));
+  if (normalizeFundingStatus(completedTx?.status) !== "completed") {
+    throw createPublicApiError(409, "payment_confirmation_pending", "Payment credit is awaiting receipt reconciliation.");
+  }
+  if (!completedRows.length) return { applied: false, status: "completed" as const, wallet: { ...wallet, balance: nextBalance, currency }, transaction: completedTx, receipt: completedTx.metadata?.receipt || receipt };
 
   await recordFundingActivityOnce({
     userId: input.userId,
@@ -626,7 +632,7 @@ async function reconcileWalletFunding(input: {
   });
 
   return {
-    applied: true,
+    applied: creditApplied,
     status: "completed" as const,
     wallet: { ...wallet, balance: nextBalance, currency },
     transaction: completedTx,
