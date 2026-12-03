@@ -3,6 +3,7 @@ import { Router } from "express";
 import {
   createMaintenance,
   listMyMaintenance,
+  getResidentMaintenanceDetail,
 } from "../controllers/maintenance.controller";
 
 import { requireAuth, requirePermission } from "../middleware/auth";
@@ -20,5 +21,7 @@ router.get("/", requirePermission("support.read"), listMyMaintenance);
 
 // POST /maintenance
 router.post("/", requirePermission("support.read"), auditOnSuccess("support.ticket.created", "support_ticket", "id"), createMaintenance);
+
+router.get("/:id", requirePermission("support.read"), getResidentMaintenanceDetail);
 
 export default router;
