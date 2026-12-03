@@ -52,41 +52,32 @@ function cliColumnCheck(table, column) {
   console.log(`PASS ${table}.${column} (linked project)`);
 }
 
-async function ensureColumn(table, column) {
-  let error = null;
-  try {
-    ({ error } = await Promise.race([
-      supabase.from(table).select(column).limit(1),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("schema_check_timeout")), 5000)),
-    ]));
-  } catch (nextError) {
-    error = nextError;
-  }
-  if (error) {
-    const message = String(error.message || "");
-    if (classifySupabaseSchemaError(error) === "supabase_auth") {
-      try {
-        cliColumnCheck(table, column);
-        return;
-      } catch (cliError) {
-        for (const line of supabaseAuthFailureMessage(table, column)) {
-          console.error(line);
-        }
-        if (message) console.error(`  Supabase client error: ${message}`);
-        process.exit(1);
-      }
+// Retry only transient transport failures. Missing columns and permission
+// failures must still fail the release gate. Abort every timed-out request.
+async function ensureColumn(table, columns) {
+  let error;
+  for (let attempt=1;attempt<=3;attempt++) {
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),15000);
+    try {
+      const result=await supabase.from(table).select(columns.join(",")).limit(1).abortSignal(controller.signal);
+      error=result.error;
+      if(!error){for(const column of columns)console.log(`PASS ${table}.${column}`);return;}
+    } catch(nextError){error=nextError;}
+    finally{clearTimeout(timeout);}
+    const message=String(error?.message||"");
+    if(classifySupabaseSchemaError(error)==="supabase_auth"){
+      try{for(const column of columns)cliColumnCheck(table,column);return;}
+      catch{for(const line of supabaseAuthFailureMessage(table,columns.join(",")))console.error(line);process.exit(1);}
     }
-    console.error(`FAIL required column missing or unavailable: ${table}.${column}`);
-    console.error(`  ${message}`);
-    process.exit(1);
+    const transient=controller.signal.aborted||/abort|timeout|fetch failed|network|socket|ECONNRESET|ETIMEDOUT|bad gateway|service unavailable|gateway timeout/i.test(message);
+    if(!transient||attempt===3){
+      console.error(transient?`FAIL schema verification unavailable after ${attempt} attempts: ${table}`:`FAIL required schema verification: ${table}.${columns.join(",")}`);
+      console.error(message);process.exit(1);
+    }
+    console.warn(`Retrying transient schema probe for ${table} (attempt ${attempt+1}/3)`);
+    await new Promise(resolve=>setTimeout(resolve,attempt*1000));
   }
-  console.log(`PASS ${table}.${column}`);
 }
 
-await ensureColumn("devices", "parent_device_id");
-await ensureColumn("devices", "is_virtual");
-await ensureColumn("devices", "external_id");
-await ensureColumn("wallet_transactions", "reference");
-await ensureColumn("wallet_transactions", "status");
-await ensureColumn("wallet_transactions", "metadata");
-await ensureColumn("notifications", "delivery_channel");
+for(const [table,columns] of Object.entries(cliColumnSets))await ensureColumn(table,columns);
