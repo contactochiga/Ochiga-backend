@@ -611,3 +611,32 @@ export async function getMaintenanceTimeline(req: AuthReq, res: Response) {
     return res.status(500).json({ error: "Unable to load maintenance history" });
   }
 }
+
+
+/** Resident-only projection. Never expose internal timeline notes, actor IDs or raw evidence metadata. */
+export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const { estateId, homeId } = await resolveEstateAndHome(req, null);
+    if (!estateId || !homeId) return res.status(400).json({ error: "Select a home first." });
+    const { data: membership, error: membershipError } = await supabaseAdmin.from("home_memberships").select("id").eq("home_id", homeId).eq("user_id", userId).eq("status", "active").maybeSingle();
+    if (membershipError) return res.status(503).json({error:"Unable to verify home access"});
+    if (!membership) return res.status(404).json({error:"Request not found"});
+    const { data: row, error } = await supabaseAdmin.from("maintenance_requests").select("*").eq("id", req.params.id).eq("estate_id", estateId).eq("home_id", homeId).eq("resident_id", userId).maybeSingle();
+    if (error) return res.status(503).json({error:"Unable to load request"});
+    if (!row) return res.status(404).json({error:"Request not found"});
+    const { data: timeline, error: timelineError } = await supabaseAdmin.from("maintenance_request_timeline").select("id,action,from_status,to_status,created_at").eq("maintenance_request_id", row.id).eq("estate_id", estateId).order("created_at", {ascending:true}).limit(200);
+    if (timelineError) return res.status(503).json({error:"Unable to load request history"});
+    const safeStatus = (value: unknown) => typeof value === "string" && /^[a-z_ ]{1,40}$/i.test(value) ? value : null;
+    const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : "status_changed", created_at:event.created_at }));
+    return res.json({ request: {
+      id:row.id, title:row.title, description:row.description, category:row.category, priority:row.priority, status:row.status, created_at:row.created_at, updated_at:row.updated_at,
+      assigned: Boolean(row.assigned_to), accepted_at:row.accepted_at || null, completed_at:row.completed_at || null, verified_at:row.verified_at || null, closed_at:row.closed_at || null, cancelled_at:row.cancelled_at || null,
+      completion_summary:row.completion_summary || null, evidence_count:Array.isArray(row.completion_proof)?row.completion_proof.length:0, verified_by_resident:row.verified_by_resident === true
+    }, items });
+  } catch (e: any) {
+    const status = e?.statusCode === 403 || e?.statusCode === 404 ? 404 : 500;
+    return res.status(status).json({error:status===404?"Request not found":"Unable to load maintenance request"});
+  }
+}
