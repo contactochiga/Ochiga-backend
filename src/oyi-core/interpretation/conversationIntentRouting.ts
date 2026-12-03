@@ -231,8 +231,16 @@ export function currentTurnExplicitlyGlobal(message: string) {
     || ["what can you do", "what can u do", "what should i check first", "what should i cheek first"].includes(normalized);
 }
 
+// Explicit work-order vocabulary takes precedence over incidental asset/utility words.
+export function isExplicitMaintenanceTurn(message: string) {
+  return /\b(maintenance|work orders?|repair requests?|repair tickets?)\b/i.test(message)
+    || (/\b(technician|electrician|plumber|assigned professional|visit appointment|reschedul\w*)\b/i.test(message)
+      && /\b(coming|arriv\w*|visit|appointment|assign\w*|repair|fix|request|status|schedule\w*|when|who|confirm\w*|reschedul\w*)\b/i.test(message));
+}
+
 export function domainForCurrentTurn(message: string) {
   const lower = text(message).toLowerCase();
+  if (isExplicitMaintenanceTurn(message)) return "maintenance";
   if (/\breport\b[\s\S]{0,24}\b(problem|issue|fault|repair|broken|not working)\b/i.test(lower)) return "maintenance";
   if (/\b(report|analytics?|trend|trends|comparison|compare|performance summary)\b/i.test(lower)) return "reports";
   if (/\b(community|announcements?|building announce(?:d)?|management updates?|residents group|community posts?|post this to the community|tell (?:the )?residents|notify (?:the )?residents)\b/i.test(lower)) return "community";
