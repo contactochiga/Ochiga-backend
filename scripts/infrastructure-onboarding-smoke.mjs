@@ -84,32 +84,44 @@ const liveColumns = [
 let linkedFallbackRequired = !supabaseUrl || !serviceRoleKey;
 if (!linkedFallbackRequired) {
   for (const [table, column] of liveColumns) {
-    try {
-      const response = await fetch(`${String(supabaseUrl).replace(/\/$/, "")}/rest/v1/${encodeURIComponent(table)}?select=${encodeURIComponent(column)}&limit=1`, {
-        headers: { apikey: serviceRoleKey, authorization: `Bearer ${serviceRoleKey}` },
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!response.ok) {
-        const detail = await response.text();
-        if ([401, 403].includes(response.status)) {
-          linkedFallbackRequired = true;
+    let lastError;
+    let passed = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const response = await fetch(`${String(supabaseUrl).replace(/\/$/, "")}/rest/v1/${encodeURIComponent(table)}?select=${encodeURIComponent(column)}&limit=1`, {
+          headers: { apikey: serviceRoleKey, authorization: `Bearer ${serviceRoleKey}` },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) {
+          if (response.status === 429 || response.status >= 500) {
+            lastError = new Error(`HTTP ${response.status}`);
+          } else {
+            throw Object.assign(new Error(`HTTP ${response.status}`), { permanent: true });
+          }
+        } else {
+          await response.json();
+          console.log(`PASS live schema access ${table}.${column}`);
+          passed = true;
           break;
         }
-        throw new Error(`${response.status} ${detail.slice(0, 160)}`);
+      } catch (error) {
+        lastError = error;
+        if (error?.permanent) break;
       }
-      console.log(`PASS live schema access ${table}.${column}`);
-    } catch (error) {
-      if (/timeout|fetch|network|abort/i.test(String(error?.message || error))) {
-        linkedFallbackRequired = true;
-        break;
-      }
-      console.error(`FAIL live schema access ${table}.${column}: ${error?.message || error}`);
+      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+    }
+    if (!passed) {
+      console.error(`FAIL live schema access ${table}.${column}: ${lastError?.message || "no verified response"}`);
       process.exit(1);
     }
   }
 }
 
 if (linkedFallbackRequired) {
+  if (process.env.CI === "true") {
+    console.error("FAIL live schema check: CI requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; no implicit local linked-project fallback.");
+    process.exit(1);
+  }
   const predicates = liveColumns.map(([table, column]) => `(table_name = '${table}' and column_name = '${column}')`).join(" or ");
   try {
     const output = execFileSync(
