@@ -116,6 +116,11 @@ jobs:
       - name: Consumer infrastructure recovery regression
         run: node scripts/consumer-infrastructure-recovery-regression.mjs
 
+      - name: Consumer event and scheduled automation regression
+        run: |
+          node scripts/event-driven-automation-smoke.mjs
+          node scripts/automation-runtime-v2-smoke.mjs
+
       - name: Prove runtime smoke isolation
         run: node scripts/wave9-runtime-smoke-isolation-smoke.mjs
 
