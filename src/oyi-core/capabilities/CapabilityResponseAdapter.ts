@@ -180,6 +180,7 @@ export function capabilityDomainResultToConversationResponse(input: {
     requiresConfirmation: confirmationRequired,
     facts: factsFromEvidencePayload(input.evidence),
     capability_key: input.capability.key,
+    ...(input.capability.key==="automations.suggest"&&input.context.input.surface==="consumer"&&input.result.status==="draft"&&input.result.metadata?.requires_review===true&&input.result.metadata?.proposal&&input.context.actor?.id ? {automation_suggestion:{requires_review:true,proposal:input.result.metadata.proposal,actor_id:input.context.actor.id,home_id:input.context.resolvedTurn.scope.home_id,estate_id:input.context.resolvedTurn.scope.estate_id,expires_at:new Date(Date.now()+600000).toISOString()}}:{}),
     // A capability may pre-compute one or more per-domain result sets
     // itself (e.g. Room/Home Intelligence, which surfaces several domains
     // in one turn — see roomHomeCapabilities.ts) via DomainResult.metadata.
