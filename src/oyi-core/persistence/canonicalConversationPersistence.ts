@@ -477,6 +477,7 @@ export async function persistCanonicalConversationTurn(input: {
         workflow: workflowMetadata,
         action: actionMetadata,
         presentation_policy: recordOf(response.presentation_policy),
+        confirmations: Array.isArray(response.confirmations) ? response.confirmations : [],
         warnings: Array.isArray(response.warnings) ? response.warnings : [],
         persistence_saved: true,
         turn_interpretation: turnInterpretation,
