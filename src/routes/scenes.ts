@@ -1639,19 +1639,23 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
 }
 router.patch("/automations/:id", requirePermission("devices.control"), updateResidentAutomationRoute);
 
-router.delete("/automations/:id", requirePermission("devices.control"), async (req, res) => {
+export async function deleteResidentAutomationRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
-  const { data, error } = await scoped(supabaseAdmin.from("consumer_automations").delete().eq("id", req.params.id).select("id") as any, req).maybeSingle();
+  let deletion=scoped(supabaseAdmin.from("consumer_automations").delete().eq("id", req.params.id).select("id") as any, req);
+  if(req.expectedAutomationRevision){if(!activeScope(req).home_id||!activeScope(req).estate_id)return res.status(403).json({error:"Active home required"}); deletion=deletion.eq("surface","consumer").eq("updated_at",req.expectedAutomationRevision).eq("enabled",false);}
+  const {data,error}=await deletion.maybeSingle();
   if (error) return res.status(500).json({ error: error.message });
-  if (!data) return res.status(404).json({ error: "Automation not found" });
+  if (!data) return res.status(req.expectedAutomationRevision?409:404).json({ error: "Automation not found, changed, or must be paused before deletion" });
   await audit(req.user!, "automation.deleted", req.params.id, {}, req);
   res.json({ ok: true, id: req.params.id });
-});
+}
+router.delete("/automations/:id", requirePermission("devices.control"), deleteResidentAutomationRoute);
 
-router.post("/automations/:id/test", requirePermission("devices.control"), async (req, res) => {
+export async function testResidentAutomationRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
   const { data: automation, error } = await scoped(supabaseAdmin.from("consumer_automations").select("*").eq("id", req.params.id), req).maybeSingle();
   if (error || !automation) return res.status(404).json({ error: "Automation not found" });
+  if(req.expectedAutomationRevision && (!activeScope(req).home_id||!activeScope(req).estate_id||automation.surface!=="consumer"||automation.updated_at!==req.expectedAutomationRevision||!req.headers?.["idempotency-key"]))return res.status(409).json({error:"Automation approval is stale or incomplete"});
   try {
     const result = await executeConsumerAutomation({ automation, actor: req.user!, req, source: "manual_test" });
     return res.json({
@@ -1673,7 +1677,8 @@ router.post("/automations/:id/test", requirePermission("devices.control"), async
     logger.error("automation_run_failed", { error: runError, automation_id: req.params.id, source: "manual_test" });
     return res.status(500).json({ error: "Automation test could not run.", code: "automation_test_failed" });
   }
-});
+}
+router.post("/automations/:id/test", requirePermission("devices.control"), testResidentAutomationRoute);
 
 router.get("/automations/:id/runs", requirePermission("devices.read"), async (req, res) => {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
