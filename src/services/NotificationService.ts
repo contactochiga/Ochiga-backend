@@ -231,10 +231,10 @@ export class NotificationService {
     const nextPayload = {
       ...(notification.payload || {}),
       notification_key: policy?.key || (notification.payload as any)?.notification_key,
-      delivery_channel: policy?.decision || "push",
+      delivery_channel: policy?.decision || "in_app",
       notification_category: policy?.category || null,
-      notification_reason: policy?.reason || null,
-      push_ready: !policy || policy.decision === "push" || policy.decision === "critical_push",
+      notification_reason: policy?.reason || "policy_unavailable",
+      push_ready: policy?.decision === "push" || policy?.decision === "critical_push",
       push_category: pushCategoryFor(notification),
     };
     if (policy) {
@@ -261,7 +261,7 @@ export class NotificationService {
     if (!error && data) {
       publishNotificationEvent(data);
       emitRealtimeNotification(userId, data);
-      if (!policy || policy.decision === "push" || policy.decision === "critical_push") {
+      if (policy?.decision === "push" || policy?.decision === "critical_push") {
         await PushNotificationService.sendToUsers([userId], {
           title: notification.title,
           body: notification.message,
@@ -318,18 +318,16 @@ export class NotificationService {
         const nextPayload = {
           ...(notification.payload || {}),
           notification_key: policy?.key || (notification.payload as any)?.notification_key,
-          delivery_channel: policy?.decision || "push",
+          delivery_channel: policy?.decision || "in_app",
           notification_category: policy?.category || null,
-          notification_reason: policy?.reason || null,
-          push_ready: !policy || policy.decision === "push" || policy.decision === "critical_push",
+          notification_reason: policy?.reason || "policy_unavailable",
+          push_ready: policy?.decision === "push" || policy?.decision === "critical_push",
           push_category: pushCategoryFor(notification),
         };
       if (policy) {
         await recordNotificationDecision({ userId, estateId: (nextPayload as any).estate_id || null, homeId: (nextPayload as any).home_id || homeId || null, key: policy.key, category: policy.category, decision: policy.decision, title: notification.title, reason: policy.reason });
         if (policy.decision === "activity_only" || policy.decision === "suppressed") continue;
         if (policy.decision === "push" || policy.decision === "critical_push") pushRows.add(userId);
-      } else {
-        pushRows.add(userId);
       }
       prepared.push(this.normalizeRow(userId, { ...notification, payload: nextPayload }));
     }
@@ -375,18 +373,16 @@ export class NotificationService {
           ...(notification.payload || {}),
           estate_id: (notification.payload as any)?.estate_id || estateId,
           notification_key: policy?.key || (notification.payload as any)?.notification_key,
-          delivery_channel: policy?.decision || "push",
+          delivery_channel: policy?.decision || "in_app",
           notification_category: policy?.category || null,
-          notification_reason: policy?.reason || null,
-          push_ready: !policy || policy.decision === "push" || policy.decision === "critical_push",
+          notification_reason: policy?.reason || "policy_unavailable",
+          push_ready: policy?.decision === "push" || policy?.decision === "critical_push",
           push_category: pushCategoryFor(notification),
         };
       if (policy) {
         await recordNotificationDecision({ userId, estateId, homeId: (nextPayload as any).home_id || null, key: policy.key, category: policy.category, decision: policy.decision, title: notification.title, reason: policy.reason });
         if (policy.decision === "activity_only" || policy.decision === "suppressed") continue;
         if (policy.decision === "push" || policy.decision === "critical_push") pushRows.add(userId);
-      } else {
-        pushRows.add(userId);
       }
       prepared.push(this.normalizeRow(userId, { ...notification, payload: nextPayload }, estateId));
     }
@@ -431,18 +427,16 @@ export class NotificationService {
         const nextPayload = {
           ...(notification.payload || {}),
           notification_key: policy?.key || (notification.payload as any)?.notification_key,
-          delivery_channel: policy?.decision || "push",
+          delivery_channel: policy?.decision || "in_app",
           notification_category: policy?.category || null,
-          notification_reason: policy?.reason || null,
-          push_ready: !policy || policy.decision === "push" || policy.decision === "critical_push",
+          notification_reason: policy?.reason || "policy_unavailable",
+          push_ready: policy?.decision === "push" || policy?.decision === "critical_push",
           push_category: pushCategoryFor(notification),
         };
       if (policy) {
         await recordNotificationDecision({ userId, estateId: (nextPayload as any).estate_id || null, homeId: (nextPayload as any).home_id || null, key: policy.key, category: policy.category, decision: policy.decision, title: notification.title, reason: policy.reason });
         if (policy.decision === "activity_only" || policy.decision === "suppressed") continue;
         if (policy.decision === "push" || policy.decision === "critical_push") pushRows.add(userId);
-      } else {
-        pushRows.add(userId);
       }
       prepared.push(this.normalizeRow(userId, { ...notification, payload: nextPayload }));
     }
@@ -487,18 +481,16 @@ export class NotificationService {
           ...(notification.payload || {}),
           estate_id: (notification.payload as any)?.estate_id || estateId,
           notification_key: policy?.key || (notification.payload as any)?.notification_key,
-          delivery_channel: policy?.decision || "push",
+          delivery_channel: policy?.decision || "in_app",
           notification_category: policy?.category || null,
-          notification_reason: policy?.reason || null,
-          push_ready: !policy || policy.decision === "push" || policy.decision === "critical_push",
+          notification_reason: policy?.reason || "policy_unavailable",
+          push_ready: policy?.decision === "push" || policy?.decision === "critical_push",
           push_category: pushCategoryFor(notification),
         };
       if (policy) {
         await recordNotificationDecision({ userId, estateId, homeId: (nextPayload as any).home_id || null, key: policy.key, category: policy.category, decision: policy.decision, title: notification.title, reason: policy.reason });
         if (policy.decision === "activity_only" || policy.decision === "suppressed") continue;
         if (policy.decision === "push" || policy.decision === "critical_push") pushRows.add(userId);
-      } else {
-        pushRows.add(userId);
       }
       prepared.push({ ...this.normalizeRow(userId, { ...notification, payload: nextPayload }, estateId) });
     }
