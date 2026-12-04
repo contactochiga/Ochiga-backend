@@ -989,7 +989,7 @@ export async function executeConsumerAutomation(input: {
 
   let results: any[];
   if(surface==="consumer" && rawActions.some((a:any)=>!a||typeof a!=="object"||Array.isArray(a)|| (a.action_type && !["device_command","registered_action"].includes(a.action_type)))) {
-    results=rawActions.map((_,index)=>({action_index:index,status:"denied",error:"Unsupported consumer action lane"}));
+    results=rawActions.map((_: unknown,index: number)=>({action_index:index,status:"denied",error:"Unsupported consumer action lane"}));
   } else if(surface==="consumer" && rawActions.some(isRegisteredActionItem)) {
     const validation=rawActions.length===1?validateConsumerNotificationAction(rawActions[0]):{ok:false as const,reason:"one_personal_notification_required"};
     const allowed=process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED==="true" && validation.ok && (source!=="manual_test" || actor.id===automation.created_by);
