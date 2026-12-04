@@ -270,7 +270,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   const label = action.target.label || workflow.target?.label || "the selected device";
   const channel = action.target.channel_code ? ` ${action.target.channel_code.replace(/^switch_/i, "Channel ")}` : "";
   const maintenance = workflow.capability_key === appointmentCapabilityKey;
-  const desired = maintenance ? (action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
+  const desired = maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
     answer: `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.`,
@@ -361,7 +361,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // so the chain is defined in exactly one place.
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
-  const answer = maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
+  const answer = maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.request.create"?"Maintenance request submitted: ":executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
     ? `${target} command completed and was confirmed.`
     : executed.status === "unobservable"
       ? `${target} command was accepted. Oyi cannot directly observe the final physical effect, so I recorded it as unobservable.`
