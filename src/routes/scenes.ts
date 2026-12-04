@@ -37,6 +37,7 @@ import {
   nextAutomationRunAt,
   validateAutomationTrigger,
 } from "../services/automationScheduleService";
+import { evaluateScheduledAutomationCondition } from "../services/scheduledAutomationConditions";
 import { authorizeDeviceCommand } from "../oyi-core/actions/DeviceCommandAuthority";
 
 const router = Router();
@@ -950,6 +951,15 @@ export async function executeConsumerAutomation(input: {
   // or workflow_action (PR 3, Office). Mixed arrays are rejected at
   // creation time (see the create/update routes below), so this check
   // is a dispatch choice, not a validation gate.
+  const conditionDecision = evaluateScheduledAutomationCondition(automation.condition, new Date(requestedAt));
+  if (!conditionDecision.ok) {
+    const skipped = { status: "skipped", completed_at: new Date().toISOString(), counts: { total: Array.isArray(automation.actions) ? automation.actions.length : 0, completed: 0, failed: 0 }, actions: [], error_code: conditionDecision.code, error_message: conditionDecision.reason };
+    const saved = await supabaseAdmin.from("consumer_automation_runs").update(skipped as any).eq("id", runId);
+    if (saved.error) throw saved.error;
+    await supabaseAdmin.from("consumer_automations").update({ last_run_at: skipped.completed_at, last_run_status: "skipped" }).eq("id", automation.id);
+    logger.info("automation_run_skipped", { automation_id: automation.id, automation_run_id: runId, reason: conditionDecision.code, surface });
+    return { ...runRow, ...skipped };
+  }
   const rawActions = Array.isArray(automation.actions) ? automation.actions : [];
   const isRegisteredActionAutomation = rawActions.length > 0 && rawActions.every(isRegisteredActionItem);
   const isWorkflowActionAutomation = rawActions.length > 0 && rawActions.every(isWorkflowActionItem);
