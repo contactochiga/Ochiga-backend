@@ -302,7 +302,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
           fact_id: "integration-status:" + context.resolvedTurn.request_id,
           domain: "devices", fact_type: "integration_status",
           scope: { estate_id: estate, home_id: home, room_id: null },
-          statement, value, previous_value: null, occurred_at: null,
+          object: null, statement, value, previous_value: null, occurred_at: null,
           observed_at: new Date().toISOString(), source_type: "database",
           source_id: null, truth_state: available ? "confirmed" : "unavailable",
           confidence: available ? 0.9 : 0, freshness: available ? "fresh" : "unavailable",
