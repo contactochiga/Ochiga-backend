@@ -245,7 +245,7 @@ export function maintenanceAppointmentInstruction(message: string) {
   const value = message.trim().replace(/^oyi[,:]?\s*/i,"").replace(/^please\s+/i,"");
   if (isExplicitMaintenanceTurn(value) && !/\b(?:appointment|visit)\b/i.test(value) && !/^(?:do not|don't|never|how|when|why|what|who|is|has|was|did|should|can i)\b/i.test(value)) {
     if (/^(?:(?:can|could) you\s+)?(?:reopen|report unresolved)\b/i.test(value) || /\b(?:issue|problem)\s+(?:still persists|is still unresolved)\b/i.test(value)) return "maintenance.review.reopen" as const;
-    if (/^(?:(?:can|could) you\s+)?(?:confirm|verify|accept)\b.*\b(?:resolved|resolution|completion|completed work|fixed)\b/i.test(value) && !/\b(?:not|unresolved|still|never)\b/i.test(value)) return "maintenance.review.verify" as const;
+    if (/^(?:(?:can|could) you\s+)?(?:confirm|verify|accept)\b.*\b(?:resolved|resolution|completion|completed (?:work|maintenance(?: request)?|repair(?: request)?|work order)|fixed)\b/i.test(value) && !/\b(?:not|unresolved|still|never)\b/i.test(value)) return "maintenance.review.verify" as const;
   }
   if (!/\b(appointment|visit|maintenance request)\b/i.test(value) || !isExplicitMaintenanceTurn(value)) return null;
   if (/^(?:do not|don't|never|how|when|why|what|who|is|has|was|did|should|can i)\b/i.test(value)) return null;
