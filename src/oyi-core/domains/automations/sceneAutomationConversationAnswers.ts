@@ -114,12 +114,17 @@ export function buildSceneAutomationReadAnswer(records: Array<Record<string, unk
     ? "I do not see any authorized scenes in the current context."
     : "I do not see any authorized automations in the current context.";
   const filtered = records.filter((record) => domain === "scenes" ? record.object_type !== "automation" : record.object_type === "automation");
-  const visible = filtered.length ? filtered : records;
+  const visible = filtered;
+  if (!visible.length) return `I do not see any authorized ${domain} in the current context.`;
   const lines = visible.slice(0, 3).map((record) => {
     const name = text(record.name || record.id) || (domain === "scenes" ? "Scene" : "Automation");
     const status = record.last_run_status ? `last run ${record.last_run_status}` : record.enabled === null ? "" : record.enabled ? "enabled" : "disabled";
     const count = Number(record.action_count || 0) ? `${Number(record.action_count)} actions` : "";
-    return [name, status, count].filter(Boolean).join(" - ");
+    const trigger = recordOf(record.trigger);
+    const condition = recordOf(record.condition);
+    const schedule = trigger.type === "schedule" ? [text(trigger.schedule_type), text(trigger.local_time || trigger.local_datetime), text(trigger.timezone)].filter(Boolean).join(" ") : "";
+    const conditionLabel = condition.type === "time_window" ? `only between ${text(condition.start)} and ${text(condition.end)} (${text(condition.timezone)})` : Object.keys(condition).length ? "configured conditions require review" : "";
+    return [name, status, count, schedule, conditionLabel].filter(Boolean).join(" - ");
   });
   return `I found ${visible.length} authorized ${domain}. ${lines.join(" ")}`.trim();
 }
