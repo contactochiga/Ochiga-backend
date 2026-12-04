@@ -39,6 +39,9 @@ import {
 } from "../services/automationScheduleService";
 import { authorizeDeviceCommand } from "../oyi-core/actions/DeviceCommandAuthority";
 
+import { evaluateScheduledAutomationCondition } from "../services/scheduledAutomationConditions";
+import { resolveConsumerAutomationAuthority } from "../services/consumerAutomationAuthority";
+
 const router = Router();
 router.use(requireAuth);
 router.use(resolveRequestContext);
@@ -950,6 +953,15 @@ export async function executeConsumerAutomation(input: {
   // or workflow_action (PR 3, Office). Mixed arrays are rejected at
   // creation time (see the create/update routes below), so this check
   // is a dispatch choice, not a validation gate.
+  const conditionDecision = surface === "consumer" ? evaluateScheduledAutomationCondition(automation.condition, new Date(requestedAt)) : {ok:true as const};
+  if (!conditionDecision.ok) {
+    const skipped = { status: "skipped", completed_at: new Date().toISOString(), counts: { total: Array.isArray(automation.actions) ? automation.actions.length : 0, completed: 0, failed: 0 }, actions: [], error_code: conditionDecision.code, error_message: conditionDecision.reason };
+    const saved = await supabaseAdmin.from("consumer_automation_runs").update(skipped as any).eq("id", runId);
+    if (saved.error) throw saved.error;
+    await supabaseAdmin.from("consumer_automations").update({ last_run_at: skipped.completed_at, last_run_status: "skipped" }).eq("id", automation.id);
+    logger.info("automation_run_skipped", { automation_id: automation.id, automation_run_id: runId, reason: conditionDecision.code, surface });
+    return { ...runRow, ...skipped };
+  }
   const rawActions = Array.isArray(automation.actions) ? automation.actions : [];
   const isRegisteredActionAutomation = rawActions.length > 0 && rawActions.every(isRegisteredActionItem);
   const isWorkflowActionAutomation = rawActions.length > 0 && rawActions.every(isWorkflowActionItem);
@@ -1334,6 +1346,7 @@ async function claimAndRunAutomation(automation: any) {
     } as any)
     .eq("id", automation.id)
     .eq("next_run_at", scheduledFor)
+    .eq("enabled", true)
     .select("*")
     .maybeSingle();
   if (!claim.data) {
@@ -1360,12 +1373,13 @@ async function claimAndRunAutomation(automation: any) {
     logger.warn("automation_run_skipped", { automation_id: automation.id, trigger_occurrence_key: occurrenceKey, reason: "creator_unavailable", surface });
     return;
   }
-  const req = {
+  let req: any = {
     user: actor,
     headers: {},
     body: { source: "automation" },
     oisContext: { estate_id: automation.estate_id, home_id: automation.home_id },
   };
+  if(surface==="consumer"){try{const authority=await resolveConsumerAutomationAuthority(claim.data);actor=authority.actor;req=authority.req;}catch(error){logger.warn("automation_run_skipped",{automation_id:automation.id,reason:"creator_authority_unavailable",surface});return;}}
   await executeConsumerAutomation({
     automation: claim.data,
     actor,
@@ -1401,6 +1415,12 @@ async function claimAndRunAutomation(automation: any) {
 // (a real, pre-existing cross-surface exposure, not one this pass
 // introduces). Optional and additive: omitting ?surface= preserves the
 // exact prior behavior for any existing caller.
+router.get("/automations/capabilities", requirePermission("devices.read"), async (req, res) => {
+  const scope = activeScope(req);
+  if (!scope.home_id || !scope.estate_id || !hasWatchScope(req.user!)) return res.status(403).json({ error: "Active home context required" });
+  res.json({ version: 1, surface: "consumer", scope, triggers: [{type:"schedule",schedule_types:["daily","weekdays","once"]}], conditions: [{type:"time_window",required:["start","end","timezone"]}], actions: [{type:"device_command",requires:"devices.control",validation:"canonical_device_capability"}], unsupported: ["event_trigger","presence_condition","cross_domain_action","scene_reference"], activation: "explicit", manual_test: "executes_real_actions" });
+});
+
 router.get("/automations", requirePermission("devices.read"), async (req, res) => {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
   let query = scoped(supabaseAdmin.from("consumer_automations").select("*"), req);
@@ -1421,7 +1441,8 @@ router.post("/automations", requirePermission("devices.control"), async (req, re
   const triggerResult = validateAutomationTrigger(req.body?.trigger);
   if (!triggerResult.ok) return res.status(422).json({ error: triggerResult.error, code: triggerResult.code });
   const trigger = triggerResult.trigger;
-  const condition = req.body?.condition && typeof req.body.condition === "object" ? req.body.condition : {};
+  const condition = req.body?.condition ?? {};
+  if(surface==="consumer"){const check=evaluateScheduledAutomationCondition(condition);if(!check.ok && check.code!=="condition_not_met")return res.status(422).json({error:check.reason,code:check.code});}
   const rawActions = Array.isArray(req.body?.actions) ? req.body.actions : [];
   const requestedRegisteredActions = rawActions.length > 0 && rawActions.every(isRegisteredActionItem);
   const requestedWorkflowActions = rawActions.length > 0 && rawActions.every(isWorkflowActionItem);
@@ -1508,9 +1529,11 @@ router.patch("/automations/:id", requirePermission("devices.control"), async (re
     updates.timezone = validatedTrigger.trigger.timezone;
     updates.schedule_version = 1;
   }
-  if (req.body?.condition != null) updates.condition = req.body.condition && typeof req.body.condition === "object" ? req.body.condition : {};
+  if (req.body?.condition !== undefined) updates.condition = req.body.condition ?? {};
   const current = await scoped(supabaseAdmin.from("consumer_automations").select("*").eq("id", req.params.id), req).maybeSingle();
   if (!current.data) return res.status(404).json({ error: "Automation not found" });
+  if(updates.surface && updates.surface!==current.data.surface)return res.status(422).json({error:"Automation surface cannot be changed"});
+  if((current.data.surface||"consumer")==="consumer" && (updates.condition!==undefined||updates.enabled===true)){const check=evaluateScheduledAutomationCondition(updates.condition??current.data.condition);if(!check.ok&&check.code!=="condition_not_met")return res.status(422).json({error:check.reason,code:check.code});}
   if (req.body?.actions != null) {
     const effectiveSurface: AutomationSurface = updates.surface || current.data.surface || "consumer";
     const rawActions = Array.isArray(req.body.actions) ? req.body.actions : [];
@@ -1587,6 +1610,8 @@ router.post("/automations/:id/test", requirePermission("devices.control"), async
       counts: result.counts || { total: 0, completed: 0, failed: 0 },
       actions: result.actions || [],
       source: "manual_test",
+      error_code: result.error_code || null,
+      error_message: result.error_message || null,
     });
   } catch (runError: any) {
     logger.error("automation_run_failed", { error: runError, automation_id: req.params.id, source: "manual_test" });
