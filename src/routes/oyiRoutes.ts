@@ -98,6 +98,23 @@ router.post("/chat", requireAuth, resolveRequestContext, async (req, res) => {
   }
 });
 
+// Read-only inbox. Decisions remain in the original governed conversation.
+router.get("/approvals", requireAuth, resolveRequestContext, async (req, res) => {
+  const actorId=req.user?.id, context=req.oisContext;
+  if(!actorId||context?.actor_id!==actorId||context?.surface!=="consumer"||!context.home_id||!context.estate_id)
+    return res.status(403).json({ok:false,error:"Active authorized household required"});
+  try{
+    const {data,error}=await supabaseAdmin.from("oyi_conversation_workflows")
+      .select("workflow_id,thread_id,action_id,domain,operation,target_label,status,created_at,updated_at,expires_at")
+      .eq("actor_id",actorId).eq("surface","consumer").eq("home_id",context.home_id).eq("estate_id",context.estate_id)
+      .eq("status","awaiting_approval").not("action_id","is",null).not("thread_id","is",null)
+      .gt("expires_at",new Date().toISOString()).order("updated_at",{ascending:false}).limit(51);
+    if(error)throw error;
+    const rows=data||[];
+    return res.json({ok:true,scope:{home_id:context.home_id,estate_id:context.estate_id},approvals:rows.slice(0,50),truncated:rows.length>50});
+  }catch{return res.status(503).json({ok:false,error:"Approval inbox unavailable"});}
+});
+
 router.get("/threads", requireAuth, resolveRequestContext, async (req, res) => {
   try {
     observeCompatibilityRoute("/oyi/threads", req.oisContext?.surface);

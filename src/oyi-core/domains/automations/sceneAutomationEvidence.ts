@@ -164,7 +164,7 @@ function automationFromRow(row: Record<string, unknown>, scope: ReturnType<typeo
       name,
       enabled: Boolean(row.enabled),
       trigger: recordOf(row.trigger),
-      condition: {},
+      condition: recordOf(row.condition),
       action_count: actionCount(row.actions),
       last_run_at: row.last_run_at || null,
       last_run_status: lastStatus,
@@ -223,8 +223,10 @@ export async function loadAutomationFacts(
   if (isFacilitySurface ? !scope.estate_id : !scope.home_id) return [];
   const diagnosticBase = { capability_key: "automations.list.read", surface: input.surface, estate_id: scope.estate_id, home_id: scope.home_id };
   try {
-    let query = supabaseAdmin.from("consumer_automations").select("id,estate_id,home_id,name,trigger,actions,enabled,next_run_at,last_run_at,last_run_status,updated_at").order("updated_at", { ascending: false }).limit(50);
+    let query = supabaseAdmin.from("consumer_automations").select("id,estate_id,home_id,name,trigger,condition,actions,enabled,next_run_at,last_run_at,last_run_status,updated_at").order("updated_at", { ascending: false }).limit(50);
     query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("home_id", scope.home_id);
+    query = query.eq("surface", isFacilitySurface ? "facility" : "consumer");
+    if (scope.estate_id) query = query.eq("estate_id", scope.estate_id);
     const { data, error } = await query;
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];

@@ -237,4 +237,44 @@ check("scope, recommendation, and persistence boundaries remain explicit", () =>
   assert.match(sceneEvidence, /device_command_executions/);
 });
 
+
+const semanticParser = await import(path.join(root,"dist/oyi-core/interpretation/SemanticFrameParser.js"));
+check("explicit named scene and automation commands are governed mutations",()=>{
+  for(const [message,domain,operation] of [
+    ["Run my Good Night scene.","scenes","scene.run"],
+    ["Pause my Evening Lights automation.","automations","automation.pause"],
+    ["Resume my Morning Lights automation.","automations","automation.resume"],
+    ["Test my Morning Lights automation.","automations","automation.test"],
+    ["Delete my Morning Lights automation.","automations","automation.delete"],
+  ]){
+    const frame=semanticParser.parseSemanticFrame(message);
+    assert.equal(frame.domain,domain,message);
+    assert.equal(frame.operation,operation,message);
+    assert.equal(frame.mutationIntent,true,message);
+  }
+  for(const message of ["Show scenes.","What automations are active?","When did the Morning Lights automation last run?"]){
+    const frame=semanticParser.parseSemanticFrame(message);
+    assert.equal(frame.mutationIntent,false,message);
+  }
+});
+check("governed operations retain shared execution and scope boundaries",()=>{
+  const scene=read("src/oyi-core/capabilities/ConsumerSceneExecutionCapability.ts");
+  const lifecycle=read("src/oyi-core/capabilities/ConsumerAutomationLifecycleCapability.ts");
+  const orchestrator=read("src/oyi-core/orchestration/ConversationOrchestrator.ts");
+  for(const source of [scene,lifecycle]){
+    assert.match(source,/resolveConsumerAutomationAuthority/);
+    assert.match(source,/expected_updated_at/);
+    assert.match(source,/awaiting_approval/);
+    assert.match(source,/idempotency-key/);
+    assert.match(source,/action\.target\.home_id/);
+    assert.match(source,/action\.target\.estate_id/);
+    assert.match(source,/action\.approved_at/);
+  }
+  assert.match(orchestrator,/new ConsumerSceneExecutionAdapter\(context\)/);
+  assert.match(orchestrator,/new ConsumerAutomationLifecycleAdapter\(context\)/);
+  assert.match(lifecycle,/testResidentAutomationRoute\(req,response\)/);
+  assert.match(lifecycle,/deleteResidentAutomationRoute\(req,response\)/);
+  assert.match(scenesRoute,/deletion\.eq\("surface","consumer"\)\.eq\("updated_at",req\.expectedAutomationRevision\)\.eq\("enabled",false\)/);
+});
+
 console.log("scene-automation-domain-extraction-smoke passed");

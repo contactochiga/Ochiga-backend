@@ -96,8 +96,15 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const normalized = normalizeLanguage(rawText);
   const maintenance = !isBusinessDomain(normalized.domain) && isExplicitMaintenanceTurn(normalized.normalized_text);
   const appointmentInstruction = maintenance ? maintenanceAppointmentInstruction(normalized.raw_text) : null;
-  const operation = appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
-  const domain = maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
+  const explicitSceneRun = /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:run|activate|start)\s+(?:my\s+|the\s+)?(?:scene\s+.+?|.+?\s+scene)[.!]?$/i.test(normalized.raw_text.trim());
+  const lifecycle = normalized.raw_text.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i);
+  const createAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:create|set up|make)\s+(?:a\s+|an\s+|new\s+)?automation\b/i.test(normalized.raw_text.trim());
+  const editAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:edit|change|reschedule)\s+[^.!?]*\bautomation\b/i.test(normalized.raw_text.trim());
+  const sceneManagement = !isBusinessDomain(normalized.domain) && !editAutomation && !createAutomation && !lifecycle ? normalized.raw_text.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(create|make|edit|change|delete|remove)\s+[^.!?]*\bscene\b/i) : null;
+  const suggestAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:suggest|recommend)\s+[^.!?]*\b(?:automation|routine)\b/i.test(normalized.raw_text.trim());
+  const integrationRead = !isBusinessDomain(normalized.domain) && !normalized.mutation_intent && !/\b(?:connect|disconnect|reconnect|link|unlink|sync|configure|setup|set up|enable|disable|remove|add|turn|switch)\b/i.test(normalized.raw_text) && /\b(?:integrations?|connected systems|tuya|smart life|alexa|google assistant|apple home|oyi edge|oyi watch)\b/i.test(normalized.raw_text) && /\b(?:status|connected|linked|available|working|show|list|which|what|check|is|are)\b/i.test(normalized.raw_text);
+  const operation = integrationRead ? "integrations.status" : suggestAutomation ? "automation.suggest" : sceneManagement ? (/^(create|make)$/i.test(sceneManagement[1])?"scene.create":/^(delete|remove)$/i.test(sceneManagement[1])?"scene.delete":"scene.edit") : editAutomation ? "automation.edit" : createAutomation ? "automation.create" : lifecycle ? (/^test$/i.test(lifecycle[1]) ? "automation.test" : /^(delete|remove)$/i.test(lifecycle[1]) ? "automation.delete" : /^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
+  const domain = integrationRead ? "devices" : suggestAutomation ? "automations" : sceneManagement ? "scenes" : editAutomation ? "automations" : createAutomation ? "automations" : lifecycle ? "automations" : explicitSceneRun ? "scenes" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
@@ -112,6 +119,6 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     confidence: primaryEntity ? Math.max(0.75, primaryEntity.confidence) : 0.72,
     ambiguity: { required: false, reason: null, candidates: [] },
     corrections: normalized.corrections,
-    mutationIntent: Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
+    mutationIntent: Boolean(sceneManagement) || editAutomation || createAutomation || Boolean(lifecycle) || explicitSceneRun || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
   };
 }

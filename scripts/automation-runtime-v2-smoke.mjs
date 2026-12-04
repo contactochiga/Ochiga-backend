@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import assert from "node:assert/strict";
+import ts from "typescript";
+import vm from "node:vm";
 
 const root = process.cwd();
 const scenes = fs.readFileSync(path.join(root, "src/routes/scenes.ts"), "utf8");
@@ -50,3 +53,21 @@ if (/from\("automations"\)|from\('automations'\)/.test(scenes)) {
 }
 
 console.log("Automation Runtime V2 backend smoke passed.");
+
+const conditionSource=fs.readFileSync(path.join(root,"src/services/scheduledAutomationConditions.ts"),"utf8");
+const compiled=ts.transpileModule(conditionSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const moduleExports={};
+vm.runInNewContext(compiled,{exports:moduleExports,Intl,Date});
+const evaluate=moduleExports.evaluateScheduledAutomationCondition;
+const at=new Date("2026-12-04T11:00:00Z");
+const window={type:"time_window",start:"11:00",end:"13:00",timezone:"Africa/Lagos"};
+assert.equal(evaluate({},at).ok,true);
+assert.equal(evaluate(window,at).ok,true);
+assert.equal(evaluate({...window,end:"12:00"},at).code,"condition_not_met");
+assert.equal(evaluate({...window,start:"22:00",end:"03:00"},new Date("2026-12-04T23:00:00Z")).ok,true);
+assert.equal(evaluate({...window,timezone:"invalid"},at).code,"invalid_condition");
+assert.equal(evaluate({type:"building_occupied"},at).code,"unsupported_condition");
+assert.equal(evaluate({...window,extra:true},at).code,"unsupported_condition");
+assert.equal(evaluate([],at).code,"unsupported_condition");
+assert.ok(scenes.indexOf("const conditionDecision = evaluateScheduledAutomationCondition")<scenes.indexOf("const rawActions = Array.isArray(automation.actions)"));
+console.log("Scheduled condition evaluation regression passed.");
