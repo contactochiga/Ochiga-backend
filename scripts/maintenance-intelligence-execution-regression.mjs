@@ -20,12 +20,13 @@ assert.equal(chooseAppointmentRequest(rows,"Confirm my refrigerator maintenance 
 assert.equal(chooseAppointmentRequest(rows,"Confirm my maintenance appointment"),null);
 assert.equal(chooseAppointmentRequest(rows,prompt,"foreign"),null);
 let writes=0;
-const db={maintenance_requests:[row],home_memberships:[{id:"membership",home_id:"home",user_id:"resident",status:"active"}],estate_memberships:[{estate_id:"estate",user_id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",role:"maintenance_operator",status:"active"}],users:[{id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",account_status:"active"}]};
+const db={homes:[{id:"home",estate_id:"estate"}],rooms:[{id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",name:"Kitchen",estate_id:"estate",home_id:"home"}],maintenance_requests:[row],home_memberships:[{id:"membership",home_id:"home",user_id:"resident",status:"active"}],estate_memberships:[{estate_id:"estate",user_id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",role:"maintenance_operator",status:"active"}],users:[{id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",account_status:"active"}]};
 class Query{
  constructor(table){this.table=table;this.filters=[];this.patch=null;this.payload=null;}
  select(){return this;} eq(k,v){this.filters.push([k,v]);return this;} order(){return this;} limit(){return this;} in(k,v){this.filters.push([k,v]);return this;} is(k,v){return this.eq(k,v);}
  upsert(p){this.payload=structuredClone(p);return this;}
- update(p){this.patch=p;return this;} insert(){return Promise.resolve({data:null,error:null});}
+ update(p){this.patch=p;return this;} insert(p){if(this.table==="maintenance_requests"){this.newRow=structuredClone(p);return this;}return Promise.resolve({data:null,error:null});}
+ async single(){if(this.newRow){if(db.maintenance_requests.some(r=>r.id===this.newRow.id))return {data:null,error:{message:"duplicate key"}};db.maintenance_requests.push(this.newRow);writes++;return {data:structuredClone(this.newRow),error:null};}return this.maybeSingle();}
  async run(){if(this.payload){const list=db[this.table]||=([]);const key=this.payload.action_id?"action_id":"workflow_id";const index=list.findIndex(r=>r[key]===this.payload[key]);if(index>=0)list[index]=this.payload;else list.push(this.payload);return {data:[structuredClone(this.payload)],error:null};}const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v));if(this.patch){if(this.table==="maintenance_requests")writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data:structuredClone(data),error:null};}
  then(a,b){return this.run().then(a,b);} async maybeSingle(){const r=await this.run();return {data:r.data[0]||null,error:null};}
 }
@@ -91,5 +92,34 @@ for(const [instruction,operation,expected] of [
  assert.equal((await workflowService.advanceToTerminal(await workflowService.get(reviewDraft.metadata.workflow_id),reviewed)).status,"completed");
 }
 assert.equal(parseSemanticFrame("Is my maintenance request resolved?").mutationIntent,false);
+const createPrompt="Report a maintenance issue. The kitchen sink is leaking underneath and requires a plumber.";
+const createFrame=parseSemanticFrame(createPrompt);
+assert.equal(createFrame.operation,"maintenance.request.create");
+assert.equal(createFrame.mutationIntent,true);
+assert.equal(capability.supports(createFrame),true);
+const createContext={...context,input:{...context.input,message:createPrompt},resolvedTurn:{...context.resolvedTurn,request_id:"creation",thread_id:"creation",operation:createFrame.operation,semantic_frame:createFrame}};
+const beforeCreate=writes;
+const creation=await capability.createDraft(createContext);
+assert.equal(creation.status,"awaiting_confirmation",JSON.stringify(creation));
+assert.equal(writes,beforeCreate);
+const createAction=await actionService.get(creation.metadata.action_id);
+assert.equal(createAction.requested_state.category,"water");
+assert.equal(createAction.requested_state.room_id,"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+const createAdapter=new MaintenanceAppointmentAdapter(createContext);
+assert.equal((await createAdapter.execute(createAction)).status,"provider_rejected");
+assert.equal((await foreign.execute(createAction)).status,"provider_rejected");
+assert.equal(writes,beforeCreate);
+const approvedCreate=await actionService.approve(createAction,actor.id);
+const created=await actionService.executeWithAdapter(approvedCreate,createAdapter);
+assert.equal(created.status,"confirmed",JSON.stringify(created.safe_error||created.result));
+assert.equal(writes,beforeCreate+1);
+assert.equal(db.maintenance_requests.length,2);
+assert.equal(db.maintenance_requests[1].id,createAction.target.canonical_id);
+assert.equal(db.maintenance_requests[1].status,"open");
+assert.equal(db.maintenance_requests[1].resident_id,"resident");
+assert.equal((await createAdapter.execute(approvedCreate)).status,"provider_accepted");
+assert.equal(writes,beforeCreate+1);
+assert.equal((await workflowService.advanceToTerminal(await workflowService.get(creation.metadata.workflow_id),created)).status,"completed");
+assert.notEqual(parseSemanticFrame("Show my maintenance requests").operation,"maintenance.request.create");
 console.log("Maintenance conversational execution regression passed");
 process.exit(0);
