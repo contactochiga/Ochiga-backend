@@ -625,38 +625,47 @@ export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) 
 
 
 /** A resident may confirm their own completed request, or report that it remains unresolved. */
-export async function reviewResidentMaintenance(req: AuthReq, res: Response) {
-  try {
-    const userId=req.user?.id;
-    if(!userId) return res.status(401).json({error:"Unauthorized"});
-    const {estateId,homeId}=await resolveEstateAndHome(req,null);
-    if(!estateId||!homeId)return res.status(400).json({error:"Select a home first."});
+export async function executeResidentMaintenanceReview(input:{userId:string;estateId:string;homeId:string;requestId:string;decision:unknown;rating?:unknown;feedback?:unknown;expectedUpdatedAt?:string}) {
+    const {userId,estateId,homeId,requestId,decision,feedback}=input;
+    const rating=input.rating as number|null|undefined;
+    if(!userId||!estateId||!homeId||!requestId)return {httpStatus:400,body:{error:"Maintenance context required."}};
     const {data:membership,error:membershipError}=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
-    if(membershipError)return res.status(503).json({error:"Unable to verify home access"});
-    if(!membership)return res.status(404).json({error:"Request not found"});
-    const {decision,rating,feedback}=req.body||{};
-    if(!["resolved","unresolved"].includes(decision)|| (rating!=null&&(!Number.isInteger(rating)||rating<1||rating>5)) || (feedback!=null&&(typeof feedback!=="string"||feedback.length>2000)) || (decision==="unresolved"&&!String(feedback||"").trim()))return res.status(400).json({error:"Provide a valid decision, optional rating from 1 to 5, and a description if unresolved."});
-    const {data:row,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",req.params.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle();
-    if(error)return res.status(503).json({error:"Unable to load request"});
-    if(!row)return res.status(404).json({error:"Request not found"});
-    if(row.status==="verified"&&decision==="resolved"&&row.verified_by_resident===true)return res.json({ok:true,applied:false,status:"verified"});
-    if(!["completed","resolved"].includes(String(row.status)))return res.status(409).json({error:"Only completed requests can be reviewed. Refresh the request."});
+    if(membershipError)return {httpStatus:503,body:{error:"Unable to verify home access"}};
+    if(!membership)return {httpStatus:404,body:{error:"Request not found"}};
+    if(!["resolved","unresolved"].includes(decision)|| (rating!=null&&(!Number.isInteger(rating)||rating<1||rating>5)) || (feedback!=null&&(typeof feedback!=="string"||feedback.length>2000)) || (decision==="unresolved"&&!String(feedback||"").trim()))return {httpStatus:400,body:{error:"Provide a valid decision, optional rating from 1 to 5, and a description if unresolved."}};
+    const {data:row,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",requestId).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle();
+    if(error)return {httpStatus:503,body:{error:"Unable to load request"}};
+    if(!row)return {httpStatus:404,body:{error:"Request not found"}};
+    if(input.expectedUpdatedAt!==undefined&&row.updated_at!==input.expectedUpdatedAt)return {httpStatus:409,body:{error:"Request changed. Refresh before reviewing."}};
+    if(row.status==="verified"&&decision==="resolved"&&row.verified_by_resident===true)return {httpStatus:200,body:{ok:true,applied:false,status:"verified"}};
+    if(!["completed","resolved"].includes(String(row.status)))return {httpStatus:409,body:{error:"Only completed requests can be reviewed. Refresh the request."}};
     const now=new Date().toISOString();
     const target=decision==="resolved"?"verified":"open";
     const patch={status:target,verified_by_resident:decision==="resolved",verified_at:decision==="resolved"?now:null,resident_rating:rating??null,resident_feedback:String(feedback||"").trim()||null,updated_at:now,...(decision==="unresolved"?{completed_at:null,closed_at:null,completion_summary:null,completion_proof:[],accepted_at:null,assigned_to:null,scheduled_at:null,scheduled_end_at:null,appointment_status:null}: {})};
     const updateQuery=supabaseAdmin.from("maintenance_requests").update(patch).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("status",row.status);
     const {data:updated,error:updateError}=await (row.updated_at ? updateQuery.eq("updated_at",row.updated_at) : updateQuery.is("updated_at",null)).select("id,status").maybeSingle();
-    if(updateError)return res.status(503).json({error:"Unable to save review"});
-    if(!updated)return res.status(409).json({error:"Request changed. Refresh before reviewing."});
+    if(updateError)return {httpStatus:503,body:{error:"Unable to save review"}};
+    if(!updated)return {httpStatus:409,body:{error:"Request changed. Refresh before reviewing."}};
     const action=decision==="resolved"?"resident_verified":"resident_reported_unresolved";
     const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:row.id,estate_id:estateId,actor_id:userId,action,from_status:row.status,to_status:target,note:String(feedback||"").trim()||null,metadata:{rating:rating??null}} as any);
     if(timelineError)console.error("resident maintenance review timeline write failed",row.id);
     void publishSourceIntelligenceEvent({source:"consumer",surface:"consumer",event_type:`maintenance.${action}`,category:"maintenance",estate_id:estateId,home_id:homeId,actor_id:userId,entity_type:"maintenance_request",entity_id:row.id,entity_label:row.title||"Maintenance request",severity:decision==="resolved"?"info":"attention",title:decision==="resolved"?"Resident confirmed resolution":"Resident reported unresolved work",summary:"Resident reviewed completed maintenance.",payload:{status:target},occurred_at:now},{source_table:"maintenance_requests",source_event_id:`${row.id}:${action}:${now}`});
     try { const ops=await listEstateOpsUserIds(estateId); await notifyUsers(ops,{estate_id:estateId,home_id:homeId,title:"Maintenance review",message:decision==="resolved"?"Resident confirmed resolution.":"Resident reported that work remains unresolved.",entity_id:row.id,entity_type:"maintenance"}); } catch { console.error("resident maintenance review notification failed",row.id); }
-    return res.json({ok:true,applied:true,status:target,timeline_recorded:!timelineError});
-  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Unable to review maintenance request"});}
+    return {httpStatus:200,body:{ok:true,applied:true,status:target,timeline_recorded:!timelineError}};
+
 }
 
+export async function reviewResidentMaintenance(req: AuthReq, res: Response) {
+  try {
+    const userId=req.user?.id;
+    if(!userId)return res.status(401).json({error:"Unauthorized"});
+    const {estateId,homeId}=await resolveEstateAndHome(req,null);
+    if(!estateId||!homeId)return res.status(400).json({error:"Select a home first."});
+    const {decision,rating,feedback}=req.body||{};
+    const result=await executeResidentMaintenanceReview({userId,estateId,homeId,requestId:req.params.id,decision,rating,feedback});
+    return res.status(result.httpStatus).json(result.body);
+  }catch(e:any){return res.status(e?.statusCode===403||e?.statusCode===404?404:500).json({error:"Unable to review maintenance request"});}
+}
 
 // Resident media is stored in a private bucket, never as a client-supplied URL.
 const MAINTENANCE_MEDIA_BUCKET = "maintenance-private";
