@@ -59,12 +59,20 @@ async function createRequestDraft(context:CapabilityContext,s:{actorId:string;es
   const category=/\b(sink|plumb\w*|leak\w*|toilet|tap|water|pipe)\b/i.test(description)?"water":/\b(electric\w*|light\w*|socket|power)\b/i.test(description)?"electrical":"general";
   const priority="medium";
   const canonical={object_type:"maintenance_request",canonical_id:randomUUID(),label:title,estate_id:s.estateId,home_id:s.homeId};
-  const state={title,description,category,priority};
+  const roomMention=description.match(/\b(kitchen|bathroom|living room|master bedroom|bedroom\s*\d*|laundry room|garage)\b/i)?.[0]||null;
+  let roomId:string|null=null, roomLabel:string|null=null;
+  if(roomMention){
+    const {data:rooms,error:roomError}=await supabaseAdmin.from("rooms").select("id,name").eq("estate_id",s.estateId).eq("home_id",s.homeId);
+    if(roomError)return result("unavailable","I could not verify the room in your selected home. Please retry or use New request.");
+    const matches=(rooms||[]).filter((room:any)=>String(room.name||"").trim().toLowerCase()===roomMention.trim().toLowerCase());
+    if(matches.length===1){roomId=String(matches[0].id);roomLabel=String(matches[0].name);}
+  }
+  const state={title,description,category,priority,room_id:roomId};
   const workflow=await workflowService.create({...context.resolvedTurn,capability_key:appointmentCapabilityKey,target:canonical},"awaiting_approval",{surface:"consumer",target:canonical,expires_at:new Date(Date.now()+10*60_000).toISOString()});
   const action=await actionService.create({workflow,actorId:s.actorId,target:canonical,requestedOperation:"maintenance.request.create",requestedState:state});
   if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent action is already pending.");
   await workflowService.attachAction(workflow,action.action_id);
-  const summary=`${description} — Category: ${category}; priority: ${priority}.`;
+  const summary=`${description} — Category: ${category}; priority: ${priority}; location: ${roomLabel|| (roomMention?roomMention+" (reported, not linked to a room record)":"entire home")}.`;
   return {status:"awaiting_confirmation",answer:"Submit this new maintenance request to Facility? "+summary,actions:[{action_type:"approval",label:"Submit request",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:appointmentCapabilityKey,target_id:canonical.canonical_id,target_type:canonical.object_type,label:title,title:"Submit maintenance request",summary,command:"maintenance.request.create",confirm_label:"Submit request",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
 export class MaintenanceAppointmentAdapter implements OyiDomainActionAdapter {
@@ -74,7 +82,7 @@ export class MaintenanceAppointmentAdapter implements OyiDomainActionAdapter {
     const s=scope(this.context), state=action.requested_state as Record<string,any>;
     if(action.requested_operation==="maintenance.request.create"){
       if(!s||action.actor_id!==s.actorId||action.target.estate_id!==s.estateId||action.target.home_id!==s.homeId||action.target.object_type!=="maintenance_request"||!action.approved_at||!["approved","queued","sent"].includes(action.status)||!state||state.title!==action.target.label||!(/^[0-9a-f-]{36}$/i.test(action.target.canonical_id)))return {status:"provider_rejected",safe_error:{message:"Creation authority or action mismatch."}};
-      try{const response=await executeResidentMaintenanceCreate({userId:s.actorId,estateId:s.estateId,homeId:s.homeId,requestId:action.target.canonical_id,title:state.title,description:state.description,category:state.category,priority:state.priority});
+      try{const response=await executeResidentMaintenanceCreate({userId:s.actorId,estateId:s.estateId,homeId:s.homeId,requestId:action.target.canonical_id,title:state.title,description:state.description,category:state.category,priority:state.priority,room_id:state.room_id});
       return response.httpStatus===200&&response.body.ok?{status:"provider_accepted",result:{request_id:action.target.canonical_id}}:{status:"provider_rejected",safe_error:{message:String(response.body.error||"Request creation rejected.")}};}catch{return {status:"unobservable",safe_error:{message:"Creation result uncertain. Check Maintenance before retrying."}};}
     }
     const review=action.requested_operation==="maintenance.review.verify"||action.requested_operation==="maintenance.review.reopen";
