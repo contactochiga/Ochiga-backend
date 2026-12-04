@@ -97,8 +97,8 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const maintenance = !isBusinessDomain(normalized.domain) && isExplicitMaintenanceTurn(normalized.normalized_text);
   const appointmentInstruction = maintenance ? maintenanceAppointmentInstruction(normalized.raw_text) : null;
   const explicitSceneRun = /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:run|activate|start)\s+(?:my\s+|the\s+)?(?:scene\s+.+?|.+?\s+scene)[.!]?$/i.test(normalized.raw_text.trim());
-  const lifecycle = normalized.raw_text.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i);
-  const operation = lifecycle ? (/^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
+  const lifecycle = normalized.raw_text.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i);
+  const operation = lifecycle ? (/^test$/i.test(lifecycle[1]) ? "automation.test" : /^(delete|remove)$/i.test(lifecycle[1]) ? "automation.delete" : /^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
   const domain = lifecycle ? "automations" : explicitSceneRun ? "scenes" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
