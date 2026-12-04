@@ -676,8 +676,9 @@ router.get("/", requirePermission("devices.read"), async (req, res) => {
   res.json({ available: true, scenes: data || [] });
 });
 
-router.post("/", requirePermission("devices.control"), async (req, res) => {
+export async function createResidentSceneRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
+  if(req.governedSceneId && (!isUuid(req.governedSceneId)||!activeScope(req).home_id||!activeScope(req).estate_id))return res.status(422).json({error:"Governed scene creation requires active home and valid identity"});
   const name = String(req.body?.name || "").trim().slice(0, 80);
   const actions = cleanActions(req.body?.actions);
   logger.info("scene_create_request_received", {
@@ -698,6 +699,7 @@ router.post("/", requirePermission("devices.control"), async (req, res) => {
     return res.status(Number(err?.statusCode || 422)).json(payload);
   }
   const row = {
+    ...(req.governedSceneId?{id:req.governedSceneId}:{}),
     ...activeScope(req),
     created_by: req.user!.id,
     name,
@@ -716,10 +718,10 @@ router.post("/", requirePermission("devices.control"), async (req, res) => {
     action_count: canonicalActions.length,
   });
   res.status(201).json(data);
-});
+}
+router.post("/", requirePermission("devices.control"), createResidentSceneRoute);
 
-
-router.patch("/:id", requirePermission("devices.control"), async (req, res) => {
+export async function updateResidentSceneRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
   const name = req.body?.name == null ? undefined : String(req.body.name || "").trim().slice(0, 80);
   const actions = req.body?.actions == null ? undefined : cleanActions(req.body.actions);
@@ -739,20 +741,26 @@ router.patch("/:id", requirePermission("devices.control"), async (req, res) => {
       return res.status(Number(err?.statusCode || 422)).json(sceneActionErrorPayload(err));
     }
   }
-  const { data, error } = await scoped(supabaseAdmin.from("consumer_scenes").update(updates).eq("id", req.params.id).select("*") as any, req).single();
+  let mutation=scoped(supabaseAdmin.from("consumer_scenes").update(updates).eq("id", req.params.id).select("*") as any, req);
+  if(req.expectedSceneRevision){if(!activeScope(req).home_id||!activeScope(req).estate_id)return res.status(403).json({error:"Active home required"});mutation=mutation.eq("updated_at",req.expectedSceneRevision);}
+  const {data,error}=await mutation.single();
   if (error) return res.status(404).json({ error: error.message || "Scene not found" });
   await audit(req.user!, "scene.updated", data.id, { action_count: cleanActions(data.actions).length }, req);
   res.json(data);
-});
+}
+router.patch("/:id", requirePermission("devices.control"), updateResidentSceneRoute);
 
-router.delete("/:id", requirePermission("devices.control"), async (req, res) => {
+export async function deleteResidentSceneRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
-  const { data, error } = await scoped(supabaseAdmin.from("consumer_scenes").delete().eq("id", req.params.id).select("id") as any, req).maybeSingle();
+  let mutation=scoped(supabaseAdmin.from("consumer_scenes").delete().eq("id", req.params.id).select("id") as any, req);
+  if(req.expectedSceneRevision){if(!activeScope(req).home_id||!activeScope(req).estate_id)return res.status(403).json({error:"Active home required"});mutation=mutation.eq("updated_at",req.expectedSceneRevision);}
+  const {data,error}=await mutation.maybeSingle();
   if (error) return res.status(500).json({ error: error.message });
   if (!data) return res.status(404).json({ error: "Scene not found" });
   await audit(req.user!, "scene.deleted", req.params.id, {}, req);
   res.json({ ok: true, id: req.params.id });
-});
+}
+router.delete("/:id", requirePermission("devices.control"), deleteResidentSceneRoute);
 
 export async function executeResidentSceneRoute(req:any, res:any) {
   const { data: scene, error } = await scoped(supabaseAdmin.from("consumer_scenes").select("*").eq("id", req.params.id), req).maybeSingle();
