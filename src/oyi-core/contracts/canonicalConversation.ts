@@ -270,6 +270,7 @@ export type CanonicalConversationResponse = {
   // populated only when a capability's DomainResult.metadata explicitly
   // sets the key, and canonicalConversationPersistence.ts for how the
   // three states are interpreted on write.
+  automation_suggestion?: Record<string, unknown>;
   pending_action_proposal?: Record<string, unknown> | null;
   // Phase 4, PR 6. Same three-state convention as pending_action_proposal
   // above, set once a governed action proposal's VERIFY turn succeeds
