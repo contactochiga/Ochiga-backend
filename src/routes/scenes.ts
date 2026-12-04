@@ -38,6 +38,7 @@ import {
   validateAutomationTrigger,
 } from "../services/automationScheduleService";
 import { resolveConsumerAutomationAuthority } from "../services/consumerAutomationAuthority";
+import { validateConsumerNotificationAction, executeConsumerAutomationNotification } from "../services/consumerAutomationNotification";
 import { matchConsumerAutomationEvent, validateConsumerEventTrigger, CONSUMER_EVENT_CONFIGURED_TYPES } from "../services/consumerAutomationEventContract";
 import { evaluateScheduledAutomationCondition } from "../services/scheduledAutomationConditions";
 import { authorizeDeviceCommand } from "../oyi-core/actions/DeviceCommandAuthority";
@@ -987,7 +988,12 @@ export async function executeConsumerAutomation(input: {
   const isCommunicationActionAutomation = rawActions.length > 0 && rawActions.every(isCommunicationActionItem);
 
   let results: any[];
-  if (isRegisteredActionAutomation) {
+  if(surface==="consumer" && rawActions.some(isRegisteredActionItem)) {
+    const validation=rawActions.length===1?validateConsumerNotificationAction(rawActions[0]):{ok:false as const,reason:"one_personal_notification_required"};
+    const allowed=process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED==="true" && validation.ok && (source!=="manual_test" || actor.id===automation.created_by);
+    const outcome=allowed?await executeConsumerAutomationNotification({...automation,enabled:source==="manual_test"?true:automation.enabled},rawActions[0],true):{ok:false,status:"denied",reason:"consumer_notification_action_denied"};
+    results=[{action_index:0,action_type:"registered_action",registered_action_id:"notification.notify",action_label:"Personal notification",status:outcome.ok?"executed":outcome.status,requested_at:requestedAt,completed_at:new Date().toISOString(),error:outcome.ok?null:("reason" in outcome?outcome.reason:"notification_unverified")}];
+  } else if (isRegisteredActionAutomation) {
     const registeredActions = cleanRegisteredActions(automation.actions);
     const validation = validateRegisteredActions(registeredActions);
     if (!validation.ok) {
@@ -1356,7 +1362,7 @@ async function drainConsumerAutomationEvents() {
       if(fired.source_table!=="maintenance_requests"||fired.metadata?.canonical_envelope!==true||fired.metadata?.automation_origin!==false||!["maintenance.created","maintenance.completed"].includes(fired.event_type)) throw new Error("Unverified event source");
       const match=matchConsumerAutomationEvent(automation,fired);
       if(!match.ok) throw new Error(match.reason);
-      if(!Array.isArray(automation.actions)||!automation.actions.length||automation.actions.some((a:any)=>isRegisteredActionItem(a)||isWorkflowActionItem(a)||isCommunicationActionItem(a))) throw new Error("Unsupported event action lane");
+      if(!Array.isArray(automation.actions)||!automation.actions.length||automation.actions.some((a:any)=>isRegisteredActionItem(a)||isWorkflowActionItem(a)||isCommunicationActionItem(a))&&!(process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED==="true"&&automation.actions.length===1&&validateConsumerNotificationAction(automation.actions[0]).ok)) throw new Error("Unsupported event action lane");
       const authority=await resolveConsumerAutomationAuthority(automation);
       status="review_required";
       const run=await executeConsumerAutomation({automation,...authority,source:"event",event:fired,scheduledFor:fired.occurred_at,occurrenceKey:match.occurrenceKey});
@@ -1478,7 +1484,7 @@ router.get("/automations/capabilities", requirePermission("devices.read"), async
   const scope = activeScope(req);
   if (!scope.home_id || !scope.estate_id || !hasWatchScope(req.user!)) return res.status(403).json({ error: "Active home context required" });
   const eventEnabled=process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true";
-  res.json({ version: 2, surface: "consumer", scope, triggers: [{type:"schedule",schedule_types:["daily","weekdays","once"]},...(eventEnabled?[{type:"event",event_types:CONSUMER_EVENT_CONFIGURED_TYPES}]:[])], conditions: [{type:"time_window",required:["start","end","timezone"]}], actions: [{type:"device_command",requires:"devices.control",validation:"canonical_device_capability"}], unsupported: [...(eventEnabled?[]:["event_trigger"]),"presence_condition","cross_domain_action","scene_reference"], activation: "explicit", manual_test: "executes_real_actions" });
+  res.json({ version: 2, surface: "consumer", scope, triggers: [{type:"schedule",schedule_types:["daily","weekdays","once"]},...(eventEnabled?[{type:"event",event_types:CONSUMER_EVENT_CONFIGURED_TYPES}]:[])], conditions: [{type:"time_window",required:["start","end","timezone"]}], actions: [{type:"device_command",requires:"devices.control",validation:"canonical_device_capability"},...(process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED==="true"?[{type:"registered_action",action_id:"notification.notify",target:"self"}]:[])], unsupported: [...(eventEnabled?[]:["event_trigger"]),"presence_condition","cross_domain_action","scene_reference"], activation: "explicit", manual_test: "executes_real_actions" });
 });
 
 router.get("/automations", requirePermission("devices.read"), async (req, res) => {
@@ -1510,7 +1516,9 @@ export async function createResidentAutomationRoute(req:any,res:any) {
   const requestedRegisteredActions = rawActions.length > 0 && rawActions.every(isRegisteredActionItem);
   const requestedWorkflowActions = rawActions.length > 0 && rawActions.every(isWorkflowActionItem);
   const requestedCommunicationActions = rawActions.length > 0 && rawActions.every(isCommunicationActionItem);
-  if (requestedRegisteredActions && surface !== "facility") {
+  const consumerNotification=surface==="consumer"&&rawActions.some(isRegisteredActionItem);
+  if(consumerNotification&&(!activeScope(req).home_id||!activeScope(req).estate_id||process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED!=="true"||req.body?.enabled!==false||rawActions.length!==1||!validateConsumerNotificationAction(rawActions[0]).ok))return res.status(422).json({error:"Personal notification rules must be supported and saved paused."});
+  if (requestedRegisteredActions && surface !== "facility" && !consumerNotification) {
     return res.status(422).json({ error: "Registered actions (visitor/maintenance) are currently only supported on the facility surface.", code: "registered_action_surface_mismatch" });
   }
   if (requestedWorkflowActions && surface !== "office") {
@@ -1521,7 +1529,8 @@ export async function createResidentAutomationRoute(req:any,res:any) {
   }
   let finalActions: any[];
   let actionCount: number;
-  if (requestedRegisteredActions) {
+  if(consumerNotification){finalActions=[rawActions[0]];actionCount=1;}
+  else if (requestedRegisteredActions) {
     const registeredActions = cleanRegisteredActions(rawActions);
     const validation = validateRegisteredActions(registeredActions);
     if (!validation.ok) return res.status(422).json({ error: validation.error, code: validation.code });
@@ -1612,7 +1621,9 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
     const requestedRegisteredActions = rawActions.length > 0 && rawActions.every(isRegisteredActionItem);
     const requestedWorkflowActions = rawActions.length > 0 && rawActions.every(isWorkflowActionItem);
     const requestedCommunicationActions = rawActions.length > 0 && rawActions.every(isCommunicationActionItem);
-    if (requestedRegisteredActions && effectiveSurface !== "facility") {
+    const consumerNotification=effectiveSurface==="consumer"&&rawActions.some(isRegisteredActionItem);
+    if(consumerNotification&&(!activeScope(req).home_id||!activeScope(req).estate_id||process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED!=="true"||current.data.created_by!==req.user!.id||current.data.enabled!==false||updates.enabled===true||rawActions.length!==1||!validateConsumerNotificationAction(rawActions[0]).ok))return res.status(422).json({error:"Only the creator may edit a paused personal notification rule."});
+    if (requestedRegisteredActions && effectiveSurface !== "facility" && !consumerNotification) {
       return res.status(422).json({ error: "Registered actions (visitor/maintenance) are currently only supported on the facility surface.", code: "registered_action_surface_mismatch" });
     }
     if (requestedWorkflowActions && effectiveSurface !== "office") {
@@ -1621,7 +1632,8 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
     if (requestedCommunicationActions && effectiveSurface !== "office") {
       return res.status(422).json({ error: "Communication actions are currently only supported on the office surface.", code: "communication_action_surface_mismatch" });
     }
-    if (requestedRegisteredActions) {
+    if(consumerNotification){updates.actions=[rawActions[0]];}
+    else if (requestedRegisteredActions) {
       const registeredActions = cleanRegisteredActions(rawActions);
       const validation = validateRegisteredActions(registeredActions);
       if (!validation.ok) return res.status(422).json({ error: validation.error, code: validation.code });
@@ -1645,6 +1657,11 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
         return res.status(Number(err?.statusCode || 422)).json({ error: err?.message || "Automation contains an unavailable or unsafe device action", code: err?.code || "automation_action_invalid" });
       }
     }
+  }
+  const effectiveActions=updates.actions??current.data.actions;
+  if(current.data.surface==="consumer"&&Array.isArray(effectiveActions)&&effectiveActions.some(isRegisteredActionItem)&&updates.enabled===true){
+    if(process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED!=="true"||current.data.created_by!==req.user!.id||effectiveActions.length!==1||!validateConsumerNotificationAction(effectiveActions[0]).ok)return res.status(403).json({error:"Personal notification activation denied."});
+    try{await resolveConsumerAutomationAuthority(current.data);}catch{return res.status(403).json({error:"Creator authorization unavailable."});}
   }
   const effectiveTrigger=updates.trigger??current.data.trigger;
   const enabledForNext = updates.enabled == null ? current.data.enabled !== false : updates.enabled === true;
