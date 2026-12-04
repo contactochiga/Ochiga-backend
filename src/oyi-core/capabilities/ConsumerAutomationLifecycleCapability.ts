@@ -10,7 +10,7 @@ import { actionService, workflowService } from "../workflows/defaultWorkflowActi
 import { resultPresentation } from "./ReadCapabilityModules";
 import { randomUUID } from "crypto";
 import { nluToAutomation } from "../../utils/ai";
-import { buildPausedConsumerAutomationProposal } from "../../services/consumerAutomationProposal";
+import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule } from "../../services/consumerAutomationProposal";
 export const automationLifecycleCapabilityKey="automations.lifecycle.confirmed";
 export function parseAutomationLifecycle(message:string){
  const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+(.+?)|(.+?)\s+automation)[.!]?$/i);
@@ -46,7 +46,31 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
  const summary=JSON.stringify(proposal.trigger)+"; "+String(device?.name||"Selected device")+" "+JSON.stringify(proposal.actions[0].command)+". Saved paused; no devices will operate.";
  return {status:"awaiting_confirmation",answer:"Save "+proposal.name+" as a paused automation? "+summary,actions:[{action_type:"approval",label:"Save paused automation",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:automationLifecycleCapabilityKey,target_id:target.canonical_id,target_type:"automation",label:target.label,title:"Save paused automation",summary,command:"automation.create",confirm_label:"Save",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
+async function editDraft(context:CapabilityContext):Promise<DomainResult>{
+ const s=scope(context);
+ if(!s)return result("permission_restricted","Select an authorized home first.");
+ const match=String(context.input.message||"").trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:edit|change|reschedule)\s+(?:my\s+|the\s+)?(?:automation\s+(.+?)|(.+?)\s+automation)\s+to\s+(daily|every day|weekdays)\s+at\s+([01]\d|2[0-3]):([0-5]\d)[.!]?$/i);
+ if(!match)return result("answered","Specify the exact automation and new schedule, for example Change my Evening Lights automation to daily at 22:30.");
+ try{await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return result("permission_restricted","Current permission could not be verified.");}
+ const {data,error}=await supabaseAdmin.from("consumer_automations").select("id,name,enabled,updated_at,trigger").eq("surface","consumer").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(200);
+ if(error)return result("unavailable","Could not retrieve automations.");
+ const matches=(data||[]).filter(row=>String(row.name).trim().toLowerCase()===(match[1]||match[2]).trim().toLowerCase());
+ if(matches.length!==1)return result("answered","Select a unique automation by its exact name.");
+ const row=matches[0];
+ if(row.enabled!==false)return result("answered","Pause this automation before changing its schedule.");
+ if(!row.updated_at||row.trigger?.type!=="schedule"||typeof row.trigger?.timezone!=="string")return result("answered","This rule does not have a verified scheduled trigger.");
+ const trigger=canonicalConsumerSchedule({type:"schedule",schedule_type:/weekdays/i.test(match[3])?"weekdays":"daily",local_time:match[4]+":"+match[5],weekdays:[1,2,3,4,5]},row.trigger.timezone);
+ if(!trigger)return result("answered","The requested schedule is invalid.");
+ const target={object_type:"automation",canonical_id:String(row.id),label:String(row.name),home_id:s.homeId,estate_id:s.estateId};
+ const workflow=await workflowService.create({...context.resolvedTurn,capability_key:automationLifecycleCapabilityKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+600000).toISOString()});
+ const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"automation.edit",requestedState:{enabled:false,expected_updated_at:row.updated_at,trigger}});
+ if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent edit is already pending.");
+ await workflowService.attachAction(workflow,action.action_id);
+ const summary="Change "+row.name+" to "+match[3]+" at "+match[4]+":"+match[5]+" ("+row.trigger.timezone+")? The rule stays paused; existing actions and conditions remain unchanged.";
+ return {status:"awaiting_confirmation",answer:summary,actions:[{action_type:"approval",label:"Save schedule",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:automationLifecycleCapabilityKey,target_id:target.canonical_id,target_type:"automation",label:target.label,title:"Change schedule",summary,command:"automation.edit",confirm_label:"Save schedule",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
+}
 async function draft(context:CapabilityContext):Promise<DomainResult>{
+ if(context.resolvedTurn.semantic_frame.operation==="automation.edit")return editDraft(context);
  if(context.resolvedTurn.semantic_frame.operation==="automation.create")return creationDraft(context);
  const s=scope(context),parsed=parseAutomationLifecycle(String(context.input.message||""));
  if(!s)return result("permission_restricted","Select an authorized home first.");
@@ -78,10 +102,10 @@ export class ConsumerAutomationLifecycleAdapter implements OyiDomainActionAdapte
    if(!s||action.actor_id!==s.actorId||action.target.home_id!==s.homeId||action.target.estate_id!==s.estateId||action.target.object_type!=="automation"||!action.approved_at||action.status!=="sent"||state?.name!==action.target.label||state?.enabled!==false||state?.surface!=="consumer")return {status:"provider_rejected",safe_error:{message:"Creation approval mismatch."}};
    try{const authority=await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});let code=200;let body:any=null;const response={status(n:number){code=n;return this;},json(p:any){body=p;return this;}};await createResidentAutomationRoute({...authority.req,governedAutomationId:action.target.canonical_id,body:{name:state.name,surface:"consumer",enabled:false,trigger:state.trigger,condition:state.condition,actions:state.actions}},response);if(code>=400||!body)return {status:"provider_rejected",safe_error:{message:"Creation rejected; review Automation before retrying."}};return {status:"provider_accepted",result:{automation_id:body.id,updated_at:body.updated_at}};}catch{return {status:"unobservable",safe_error:{message:"Creation outcome uncertain; check Automation before retrying."}};}
   }
-  if(!s||action.actor_id!==s.actorId||action.target.home_id!==s.homeId||action.target.estate_id!==s.estateId||action.target.object_type!=="automation"||!action.approved_at||action.status!=="sent"||typeof state?.expected_updated_at!=="string"||typeof state.enabled!=="boolean"||(!["automation.test","automation.delete"].includes(action.requested_operation)&&action.requested_operation!==(state.enabled?"automation.resume":"automation.pause")))return {status:"provider_rejected",safe_error:{message:"Automation approval or scope mismatch."}};
+  if(!s||action.actor_id!==s.actorId||action.target.home_id!==s.homeId||action.target.estate_id!==s.estateId||action.target.object_type!=="automation"||!action.approved_at||action.status!=="sent"||typeof state?.expected_updated_at!=="string"||typeof state.enabled!=="boolean"||(!["automation.test","automation.delete","automation.edit"].includes(action.requested_operation)&&action.requested_operation!==(state.enabled?"automation.resume":"automation.pause")))return {status:"provider_rejected",safe_error:{message:"Automation approval or scope mismatch."}};
   let authority;try{authority=await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return {status:"provider_rejected",safe_error:{message:"Current permission could not be verified."}};}
   let httpStatus=200;let body:any=null;const response={status(code:number){httpStatus=code;return this;},json(payload:any){body=payload;return this;}};
-  try{const req={...authority.req,params:{id:action.target.canonical_id},headers:{"idempotency-key":action.action_id},body:{enabled:state.enabled},expectedAutomationRevision:state.expected_updated_at};
+  try{const req={...authority.req,params:{id:action.target.canonical_id},headers:{"idempotency-key":action.action_id},body:action.requested_operation==="automation.edit"?{enabled:false,trigger:state.trigger}:{enabled:state.enabled},expectedAutomationRevision:state.expected_updated_at};
    const operation=action.requested_operation;
    if(operation==="automation.test")await testResidentAutomationRoute(req,response);else if(operation==="automation.delete")await deleteResidentAutomationRoute(req,response);else await updateResidentAutomationRoute(req,response);
    if(httpStatus>=400||!body)return {status:"provider_rejected",safe_error:{message:"Rule update rejected. Review the current automation before retrying."}};
@@ -92,12 +116,13 @@ export class ConsumerAutomationLifecycleAdapter implements OyiDomainActionAdapte
  async verify(action:OyiAction,execution:DomainActionAdapterExecution):Promise<DomainActionAdapterExecution>{
   const s=scope(this.context),state=action.requested_state as Record<string,any>;
   if(!s||action.actor_id!==s.actorId||action.target.home_id!==s.homeId||action.target.estate_id!==s.estateId)return {status:"unobservable"};
-  const {data,error}=await supabaseAdmin.from("consumer_automations").select("id,enabled,next_run_at,updated_at").eq("id",action.target.canonical_id).eq("surface","consumer").eq("home_id",s.homeId).eq("estate_id",s.estateId).maybeSingle();
+  const {data,error}=await supabaseAdmin.from("consumer_automations").select("id,enabled,next_run_at,updated_at,trigger").eq("id",action.target.canonical_id).eq("surface","consumer").eq("home_id",s.homeId).eq("estate_id",s.estateId).maybeSingle();
   if(action.requested_operation==="automation.delete"){if(error||data||execution.result?.deleted!==true||execution.result?.automation_id!==action.target.canonical_id)return {status:"unobservable",result:execution.result};return {status:"confirmed",result:{automation_id:action.target.canonical_id,deleted:true}};}
+  if(action.requested_operation==="automation.edit" && (error||!data||JSON.stringify(canonicalConsumerSchedule(data.trigger,state.trigger?.timezone))!==JSON.stringify(state.trigger)))return {status:"unobservable",result:execution.result};
   if(error||!data||data.enabled!==state.enabled||!execution.result?.updated_at||data.updated_at!==execution.result.updated_at||(state.enabled?!data.next_run_at:!!data.next_run_at))return {status:"unobservable",result:execution.result};
   return {status:"confirmed",result:{automation_id:data.id,enabled:data.enabled,next_run_at:data.next_run_at},evidence:[{type:"automation_lifecycle_verified",enabled:data.enabled}]};
  }
 }
 export function buildConsumerAutomationLifecycleCapability():CapabilityModule{
- return {key:automationLifecycleCapabilityKey,domain:"automations",rolloutStatus:"enabled",operations:["automation.pause","automation.resume","automation.test","automation.delete","automation.create"],supported_surfaces:["consumer"],scope_requirements:[{scope:"home",required:true},{scope:"estate",required:true}],permission_requirements:["devices.control"],risk_class:"consequential_action",confirmation_policy:"explicit_confirmation",presentation_policy:{primary:"approval",expose_evidence:"summary",allow_internal_ids:false},supports:frame=>frame.domain==="automations"&&["automation.pause","automation.resume","automation.test","automation.delete","automation.create"].includes(frame.operation),resolve:async()=>({supported:true,reason:null}),collectEvidence:async()=>[],createDraft:draft};
+ return {key:automationLifecycleCapabilityKey,domain:"automations",rolloutStatus:"enabled",operations:["automation.pause","automation.resume","automation.test","automation.delete","automation.create","automation.edit"],supported_surfaces:["consumer"],scope_requirements:[{scope:"home",required:true},{scope:"estate",required:true}],permission_requirements:["devices.control"],risk_class:"consequential_action",confirmation_policy:"explicit_confirmation",presentation_policy:{primary:"approval",expose_evidence:"summary",allow_internal_ids:false},supports:frame=>frame.domain==="automations"&&["automation.pause","automation.resume","automation.test","automation.delete","automation.create","automation.edit"].includes(frame.operation),resolve:async()=>({supported:true,reason:null}),collectEvidence:async()=>[],createDraft:draft};
 }
