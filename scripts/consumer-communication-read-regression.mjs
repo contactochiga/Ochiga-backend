@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+const require=createRequire(import.meta.url);
+const {parseSemanticFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
+const {buildPhaseBReadCapabilities}=require("../dist/oyi-core/capabilities/ReadCapabilityModules.js");
+const {supabaseAdmin}=require("../dist/supabase/supabaseClient.js");
+const caps=buildPhaseBReadCapabilities();
+const messages=caps.find(c=>c.key==="messages.unread.read");
+const notifications=caps.find(c=>c.key==="notifications.inbox.read");
+assert.ok(messages && notifications);
+for(const [prompt,cap] of [["Do I have unread messages?",messages],["Show my device notifications",notifications],["List notifications for my home",notifications]]){
+ const frame=parseSemanticFrame(prompt);
+ assert.equal(frame.domain,cap.domain,prompt);
+ assert.ok(cap.supports(frame),prompt);
+}
+for(const prompt of ["Turn on my living room light","Send a message","Delete my notifications"]){
+ assert.equal(messages.supports(parseSemanticFrame(prompt)),false,prompt);
+ assert.equal(notifications.supports(parseSemanticFrame(prompt)),false,prompt);
+}
+const ctx={actor:{id:"actor"},oisContext:{actor_id:"actor",home_id:"home",estate_id:"estate"},resolvedTurn:{request_id:"test",scope:{home_id:"home",estate_id:"estate"}},input:{message:"What unread notifications do I have?"}};
+let calls=[],mode="ok";
+const original=supabaseAdmin.from;
+supabaseAdmin.from=function(table){
+ const filters={};calls.push({table,filters});
+ return {select(){return this;},eq(k,v){filters[k]=v;return this;},neq(k,v){filters["neq:"+k]=v;return this;},gt(k,v){filters["gt:"+k]=v;return this;},in(k,v){filters["in:"+k]=v;return this;},order(){return this;},
+ maybeSingle(){return Promise.resolve(mode==="denied"?{data:null}:mode==="outage"?{error:{code:"TIMEOUT"}}:{data:{id:"member",homes:{estate_id:"estate"}}});},
+ limit(){return Promise.resolve({data:table==="notifications"?[{id:"n1",title:"Visitor update",status:"unread",attention_eligible:true},{id:"n2",title:"Payment",status:"read",attention_eligible:false}]:[{thread_id:"t1",last_read_at:"2026-01-01T00:00:00Z"}]});},
+ then(resolve,reject){return Promise.resolve(table==="dm_threads"?{data:[{id:"t1"}]}:mode==="count-error"?{count:null,error:{code:"TIMEOUT"}}:{count:3}).then(resolve,reject);}
+ };
+};
+try{
+ const result=await messages.buildReadResponse(ctx,await messages.collectEvidence(ctx));
+ assert.equal(result.status,"answered");assert.match(result.answer,/3 unread message/);
+ assert.deepEqual(calls.find(c=>c.table==="dm_thread_members").filters,{user_id:"actor",estate_id:"estate",home_id:"home",is_active:true});
+ assert.equal(calls.find(c=>c.table==="dm_messages").filters["neq:sender_id"],"actor");
+ calls=[];
+ const n=await notifications.buildReadResponse(ctx,await notifications.collectEvidence(ctx));
+ assert.equal(n.status,"answered");assert.match(n.answer,/1 are unread/);assert.match(n.answer,/Visitor update/);assert.doesNotMatch(n.answer,/Payment/);
+ assert.deepEqual(calls.find(c=>c.table==="notifications").filters,{user_id:"actor",estate_id:"estate",home_id:"home"});
+ calls=[];
+ assert.deepEqual(await messages.collectEvidence({...ctx,resolvedTurn:{...ctx.resolvedTurn,scope:{home_id:"other",estate_id:"estate"}}}),[]);assert.equal(calls.length,0);
+ mode="denied";assert.deepEqual(await notifications.collectEvidence(ctx),[]);
+ mode="outage";assert.equal((await notifications.buildReadResponse(ctx,await notifications.collectEvidence(ctx))).status,"unavailable");
+ mode="count-error";assert.equal((await messages.buildReadResponse(ctx,await messages.collectEvidence(ctx))).status,"unavailable");
+}finally{supabaseAdmin.from=original;}
+console.log("PASS scoped communication evidence, routing, denial and unavailable states");
