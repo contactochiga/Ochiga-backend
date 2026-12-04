@@ -1482,12 +1482,13 @@ router.get("/automations", requirePermission("devices.read"), async (req, res) =
   res.json({ available: true, automations: data || [] });
 });
 
-router.post("/automations", requirePermission("devices.control"), async (req, res) => {
+export async function createResidentAutomationRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
   const surface: AutomationSurface = AUTOMATION_SURFACES.includes(req.body?.surface) ? req.body.surface : "consumer";
   if (!isAutomationSurfaceEnabled(surface)) {
     return res.status(403).json({ error: `The ${surface} automation surface is not yet enabled.`, code: "automation_surface_disabled" });
   }
+  if(req.governedAutomationId && (surface!=="consumer" || !activeScope(req).home_id || !activeScope(req).estate_id || req.body?.enabled!==false || !isUuid(req.governedAutomationId)))return res.status(422).json({error:"Governed creation requires an active home, valid identity and paused state"});
   const name = String(req.body?.name || "").trim().slice(0, 80);
   const triggerResult = validateAutomationTrigger(req.body?.trigger);
   if (!triggerResult.ok) return res.status(422).json({ error: triggerResult.error, code: triggerResult.code });
@@ -1540,6 +1541,7 @@ router.post("/automations", requirePermission("devices.control"), async (req, re
   if (!name || !trigger) return res.status(400).json({ error: "A name and trigger are required" });
   const nextRun = req.body?.enabled === false ? null : nextAutomationRunAt(trigger);
   const row = {
+    ...(req.governedAutomationId?{id:req.governedAutomationId}:{}),
     ...activeScope(req),
     created_by: req.user!.id,
     name,
@@ -1553,10 +1555,14 @@ router.post("/automations", requirePermission("devices.control"), async (req, re
     next_run_at: nextRun ? nextRun.toISOString() : null,
   };
   const { data, error } = await supabaseAdmin.from("consumer_automations").insert(row as any).select("*").single();
-  if (error) return res.status(500).json({ error: error.message });
+  if (error) {
+    if(req.governedAutomationId && error.code==="23505")return res.status(409).json({error:"Creation identity already used; review the existing rule before retrying"});
+    return res.status(500).json({ error: error.message });
+  }
   await audit(req.user!, "automation.created", data.id, { action_count: actionCount, surface }, req);
   res.status(201).json(data);
-});
+}
+router.post("/automations", requirePermission("devices.control"), createResidentAutomationRoute);
 
 export async function updateResidentAutomationRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
