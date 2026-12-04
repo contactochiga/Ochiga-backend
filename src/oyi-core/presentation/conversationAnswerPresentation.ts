@@ -439,8 +439,20 @@ function maintenanceRequestRows(facts: IntelligenceFact[]) {
 export function buildMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
   const rows = maintenanceRequestRows(facts);
   if (!rows.length) return "I do not see any maintenance requests for this scope.";
-  const unresolved = rows.filter((row) => !/closed|resolved|completed/i.test(row.status)).length;
-  return `${rows.length} maintenance request${rows.length === 1 ? "" : "s"} are on record${unresolved ? `, ${unresolved} still unresolved` : ""}.`;
+  const unresolved = rows.filter((row) => !["closed","resolved","completed","verified","cancelled","canceled"].includes(row.status.toLowerCase().replace(/ /g,"_"))).length;
+  const summary = `${rows.length} maintenance request${rows.length === 1 ? " is" : "s are"} on record${unresolved ? `, ${unresolved} still unresolved` : ""}.`;
+  if (rows.length !== 1) return summary;
+  const fact = facts.find(item => item.fact_type === "maintenance_request");
+  const value = recordOf(fact?.value);
+  const status = String(value.status || "").toLowerCase();
+  const title = rows[0].title;
+  if (value.verified_by_resident === true && ["verified","closed"].includes(status)) return `${summary} The resolution of “${title}” has been confirmed by the resident.`;
+  if (["completed","resolved"].includes(status)) return `${summary} The facility team has marked “${title}” as completed. Resident verification is still pending.`;
+  if (["cancelled","canceled","closed","verified"].includes(status)) return `${summary} “${title}” is ${status}.`;
+  const progress = status === "in_progress" ? "Work is in progress" : `The current status is ${rows[0].status.replace(/_/g," ")}`;
+  const contact = value.assigned_to ? " A responsible Facility contact is recorded, but the attending technician is not confirmed here." : " No Facility contact is assigned yet.";
+  const visit = value.appointment_status === "confirmed" && value.scheduled_at && value.scheduled_end_at ? ` The recorded confirmed visit is ${safeDateLabel(value.scheduled_at, "Time unavailable", "date_time")} to ${safeDateLabel(value.scheduled_end_at, "Time unavailable", "date_time")}.` : "";
+  return `${summary} ${progress} for “${title}”.${contact}${visit}`;
 }
 
 function visitorAccessRows(facts: IntelligenceFact[]) {
