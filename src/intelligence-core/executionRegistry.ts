@@ -4,7 +4,7 @@ import { publishSourceIntelligenceEvent } from "./sourceEventPublisher";
 import { transitionVisitorAccessStatus } from "../services/visitorAccessTransition";
 
 export type RegisteredExecutionAction = {
-  id: "visitor.approve" | "visitor.revoke" | "visitor.expire" | "maintenance.assign" | "maintenance.complete" | "maintenance.cancel" | "device.on" | "device.off" | "device.toggle" | "notification.notify" | "community.approve" | "community.reject" | "community.post_announcement" | "maintenance.create" | "security.create_incident" | "service.assign" | "service.complete" | "wallet.approve" | "wallet.cancel";
+  id: "visitor.approve" | "visitor.revoke" | "visitor.expire" | "maintenance.assign" | "maintenance.complete" | "maintenance.cancel" | "maintenance.verify" | "maintenance.reopen" | "device.on" | "device.off" | "device.toggle" | "notification.notify" | "community.approve" | "community.reject" | "community.post_announcement" | "maintenance.create" | "security.create_incident" | "service.assign" | "service.complete" | "wallet.approve" | "wallet.cancel";
   domain: string;
   confirmation_required: true;
   available: boolean;
@@ -18,6 +18,8 @@ export const EXECUTION_REGISTRY: RegisteredExecutionAction[] = [
   { id: "maintenance.assign", domain: "maintenance", confirmation_required: true, available: true },
   { id: "maintenance.complete", domain: "maintenance", confirmation_required: true, available: true },
   { id: "maintenance.cancel", domain: "maintenance", confirmation_required: true, available: true },
+  { id: "maintenance.verify", domain: "maintenance", confirmation_required: true, available: true },
+  { id: "maintenance.reopen", domain: "maintenance", confirmation_required: true, available: true },
   { id: "device.on", domain: "devices", confirmation_required: true, available: true },
   { id: "device.off", domain: "devices", confirmation_required: true, available: true },
   { id: "device.toggle", domain: "devices", confirmation_required: true, available: true },
@@ -106,6 +108,19 @@ export async function executeRegisteredAction(input: { action_id: string; actor:
       void publishSourceIntelligenceEvent({ source: operationalRole(input.actor) ? "facility" : "consumer", surface: operationalRole(input.actor) ? "facility" : "consumer", event_type: `visitor_access.${status}`, category: "visitor", estate_id: updated.estate_id, home_id: updated.home_id, actor_id: input.actor.id, entity_type: "visitor_access", entity_id: updated.id, entity_label: updated.visitor_name || "Visitor", severity: status === "denied" ? "attention" : "info", title: `Visitor access ${status}`, summary: `${updated.visitor_name || "Visitor"} access is ${status}.`, payload: { status }, automation_origin: input.source === "automation" }, { source_table: "visitor_access", source_event_id: `${updated.id}:visitor_access.${status}` });
     }
     return { ok: true, status: "executed", result: updated };
+  }
+  if (action.id==="maintenance.verify"||action.id==="maintenance.reopen") {
+    if(input.source==="automation")return {ok:false,status:"denied",reason:"resident_confirmation_required"};
+    const {hasPermission}=await import("../core/foundation");
+    if(!input.actor.estate_id||!input.actor.home_id||!hasPermission(input.actor,"support.read"))return {ok:false,status:"denied",reason:"maintenance_operation_not_permitted"};
+    const expected=input.command?.expected_updated_at;
+    if(typeof expected!=="string"||!expected)return {ok:false,status:"validation_required",reason:"maintenance_snapshot_required"};
+    const {executeResidentMaintenanceReview}=await import("../controllers/maintenance.controller");
+    try {
+      const result=await executeResidentMaintenanceReview({userId:input.actor.id,estateId:String(input.actor.estate_id),homeId:String(input.actor.home_id),requestId:String(input.entity_id),decision:action.id==="maintenance.verify"?"resolved":"unresolved",feedback:input.command?.feedback,rating:input.command?.rating,expectedUpdatedAt:expected});
+      if(result.httpStatus!==200)return {ok:false,status:result.httpStatus===409?"conflict":result.httpStatus===404?"denied":"failed",reason:result.body.error||"maintenance_review_failed"};
+      return {ok:true,status:"executed",result:result.body};
+    }catch{return safeFailure("maintenance_review_failed");}
   }
   if (["maintenance.complete", "maintenance.cancel", "maintenance.assign"].includes(action.id)) {
     const estateId=String(input.actor.estate_id||"");
