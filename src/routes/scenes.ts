@@ -988,7 +988,9 @@ export async function executeConsumerAutomation(input: {
   const isCommunicationActionAutomation = rawActions.length > 0 && rawActions.every(isCommunicationActionItem);
 
   let results: any[];
-  if(surface==="consumer" && rawActions.some(isRegisteredActionItem)) {
+  if(surface==="consumer" && rawActions.some((a:any)=>!a||typeof a!=="object"||Array.isArray(a)|| (a.action_type && !["device_command","registered_action"].includes(a.action_type)))) {
+    results=rawActions.map((_,index)=>({action_index:index,status:"denied",error:"Unsupported consumer action lane"}));
+  } else if(surface==="consumer" && rawActions.some(isRegisteredActionItem)) {
     const validation=rawActions.length===1?validateConsumerNotificationAction(rawActions[0]):{ok:false as const,reason:"one_personal_notification_required"};
     const allowed=process.env.CONSUMER_NOTIFICATION_AUTOMATION_ENABLED==="true" && validation.ok && (source!=="manual_test" || actor.id===automation.created_by);
     const outcome=allowed?await executeConsumerAutomationNotification({...automation,enabled:source==="manual_test"?true:automation.enabled},rawActions[0],true):{ok:false,status:"denied",reason:"consumer_notification_action_denied"};
@@ -1366,7 +1368,7 @@ async function drainConsumerAutomationEvents() {
       const authority=await resolveConsumerAutomationAuthority(automation);
       status="review_required";
       const run=await executeConsumerAutomation({automation,...authority,source:"event",event:fired,scheduledFor:fired.occurred_at,occurrenceKey:match.occurrenceKey});
-      status=["queued","evaluating","running"].includes(run.status)?"review_required":"finished";
+      status=["queued","evaluating","running"].includes(run.status)||!Array.isArray(run.actions)||run.actions.some((a:any)=>["accepted","pending_confirmation","pending_approval","unobservable","unknown","timed_out"].includes(a.status))?"review_required":"finished";
       reason=run.error_message||run.status;
     } catch(e:any){reason=String(e?.message||"Event dispatch failed");}
     const saved=await key(supabaseAdmin.from(queue).update({status,reason,finished_at:new Date().toISOString()})).eq("status","claimed");
@@ -1445,7 +1447,7 @@ async function claimAndRunAutomation(automation: any) {
   };
   if(surface==="consumer") { try { const authority=await resolveConsumerAutomationAuthority(claim.data); actor=authority.actor; req=authority.req; } catch { logger.warn("automation_run_skipped",{automation_id:automation.id,reason:"creator_authority_unavailable",surface}); return; } }
   await executeConsumerAutomation({
-    automation: claim.data,
+    automation: triggerResult.trigger.schedule_type==="once"?{...claim.data,enabled:true}:claim.data,
     actor,
     req,
     source: "scheduled",
@@ -1529,7 +1531,8 @@ export async function createResidentAutomationRoute(req:any,res:any) {
   }
   let finalActions: any[];
   let actionCount: number;
-  if(consumerNotification){finalActions=[rawActions[0]];actionCount=1;}
+  if(surface==="consumer"&&rawActions.some((a:any)=>!a||typeof a!=="object"||Array.isArray(a)||(a.action_type&&!["device_command","registered_action"].includes(a.action_type))))return res.status(422).json({error:"Unsupported consumer action lane"});
+  if(consumerNotification){const checked=validateConsumerNotificationAction(rawActions[0]);if(!checked.ok)return res.status(422).json({error:checked.reason});finalActions=[{action_type:"registered_action",action_id:"notification.notify",command:checked.command}];actionCount=1;}
   else if (requestedRegisteredActions) {
     const registeredActions = cleanRegisteredActions(rawActions);
     const validation = validateRegisteredActions(registeredActions);
@@ -1615,6 +1618,12 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
   if(req.expectedAutomationRevision && (current.data.surface!=="consumer" || current.data.updated_at!==req.expectedAutomationRevision))return res.status(409).json({error:"Automation changed. Request a fresh review."});
   if(updates.surface && updates.surface!==current.data.surface)return res.status(422).json({error:"Automation surface cannot be changed"});
   if((current.data.surface||"consumer")==="consumer" && (updates.condition!==undefined||updates.enabled===true)){const check=evaluateScheduledAutomationCondition(updates.condition??current.data.condition,new Date());if(!check.ok&&check.code!=="condition_not_met")return res.status(422).json({error:check.reason,code:check.code});}
+  const existingPersonalNotification=(current.data.surface||"consumer")==="consumer"&&Array.isArray(current.data.actions)&&current.data.actions.some(isRegisteredActionItem);
+  if(existingPersonalNotification){
+    if(current.data.created_by!==req.user!.id)return res.status(403).json({error:"Only the creator may change a personal notification rule."});
+    if(current.data.enabled!==false&&(updates.name!==undefined||updates.trigger!==undefined||updates.condition!==undefined||req.body?.actions!=null))return res.status(409).json({error:"Pause the personal notification rule before editing."});
+    try{await resolveConsumerAutomationAuthority(current.data);}catch{return res.status(403).json({error:"Creator authorization unavailable."});}
+  }
   if (req.body?.actions != null) {
     const effectiveSurface: AutomationSurface = updates.surface || current.data.surface || "consumer";
     const rawActions = Array.isArray(req.body.actions) ? req.body.actions : [];
@@ -1632,7 +1641,9 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
     if (requestedCommunicationActions && effectiveSurface !== "office") {
       return res.status(422).json({ error: "Communication actions are currently only supported on the office surface.", code: "communication_action_surface_mismatch" });
     }
-    if(consumerNotification){updates.actions=[rawActions[0]];}
+    if(effectiveSurface==="consumer"&&rawActions.some((a:any)=>!a||typeof a!=="object"||Array.isArray(a)||(a.action_type&&!["device_command","registered_action"].includes(a.action_type))))return res.status(422).json({error:"Unsupported consumer action lane"});
+    if(existingPersonalNotification&&!consumerNotification)return res.status(422).json({error:"Personal notification action cannot be silently converted to another action type."});
+    if(consumerNotification){const checked=validateConsumerNotificationAction(rawActions[0]);if(!checked.ok)return res.status(422).json({error:checked.reason});updates.actions=[{action_type:"registered_action",action_id:"notification.notify",command:checked.command}];}
     else if (requestedRegisteredActions) {
       const registeredActions = cleanRegisteredActions(rawActions);
       const validation = validateRegisteredActions(registeredActions);
@@ -1677,6 +1688,7 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
     if(updates.enabled===true&&(!triggerForNext.ok||!updates.next_run_at))return res.status(422).json({error:"A valid future schedule is required to activate this automation."});
   }
   let mutation=scoped(supabaseAdmin.from("consumer_automations").update(updates).eq("id", req.params.id).select("*") as any, req);
+  if((current.data.surface||"consumer")==="consumer")mutation=mutation.eq("updated_at",current.data.updated_at);
   if(req.expectedAutomationRevision)mutation=mutation.eq("updated_at",req.expectedAutomationRevision).eq("surface","consumer");
   const {data,error}=await mutation.single();
   if (error) return res.status(404).json({ error: error.message || "Automation not found" });
