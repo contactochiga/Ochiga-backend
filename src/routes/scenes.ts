@@ -37,6 +37,8 @@ import {
   nextAutomationRunAt,
   validateAutomationTrigger,
 } from "../services/automationScheduleService";
+import { resolveConsumerAutomationAuthority } from "../services/consumerAutomationAuthority";
+import { matchConsumerAutomationEvent } from "../services/consumerAutomationEventContract";
 import { evaluateScheduledAutomationCondition } from "../services/scheduledAutomationConditions";
 import { authorizeDeviceCommand } from "../oyi-core/actions/DeviceCommandAuthority";
 
@@ -857,7 +859,8 @@ export async function executeConsumerAutomation(input: {
   automation: any;
   actor: AuthUser;
   req: any;
-  source: "scheduled" | "manual_test";
+  source: "scheduled" | "manual_test" | "event";
+  event?: any;
   scheduledFor?: string | null;
   occurrenceKey?: string | null;
   // Wave 4B Slice 1 -- explicit, additive opt-in. Only officeExport.ts's
@@ -876,6 +879,11 @@ export async function executeConsumerAutomation(input: {
   const surface: AutomationSurface = AUTOMATION_SURFACES.includes(automation.surface) ? automation.surface : "consumer";
   if (!isAutomationSurfaceEnabled(surface)) {
     throw Object.assign(new Error(`The ${surface} automation surface is not yet enabled.`), { statusCode: 403, code: "automation_surface_disabled" });
+  }
+  if (source === "event") {
+    if (process.env.CONSUMER_EVENT_AUTOMATION_ENABLED !== "true" || !input.event) throw new Error("Consumer event execution disabled");
+    const matched=matchConsumerAutomationEvent(automation,input.event);
+    if(!matched.ok || matched.occurrenceKey!==input.occurrenceKey || !["maintenance.created","maintenance.completed"].includes(input.event.event_type)) throw new Error("Event scope or occurrence denied");
   }
   const requestedAt = new Date().toISOString();
   const runId = crypto.randomUUID();
@@ -951,7 +959,7 @@ export async function executeConsumerAutomation(input: {
   // or workflow_action (PR 3, Office). Mixed arrays are rejected at
   // creation time (see the create/update routes below), so this check
   // is a dispatch choice, not a validation gate.
-  const conditionDecision = evaluateScheduledAutomationCondition(automation.condition, new Date(requestedAt));
+  const conditionDecision = evaluateScheduledAutomationCondition(automation.condition, new Date(source === "event" ? input.event.occurred_at : requestedAt));
   if (!conditionDecision.ok) {
     const skipped = { status: "skipped", completed_at: new Date().toISOString(), counts: { total: Array.isArray(automation.actions) ? automation.actions.length : 0, completed: 0, failed: 0 }, actions: [], error_code: conditionDecision.code, error_message: conditionDecision.reason };
     const saved = await supabaseAdmin.from("consumer_automation_runs").update(skipped as any).eq("id", runId);
@@ -1286,6 +1294,7 @@ async function automationSchedulerTick() {
   automationSchedulerRunning = true;
   const started = Date.now();
   try {
+    if(process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true") await drainConsumerAutomationEvents();
     const nowIso = new Date().toISOString();
     const surfaces = enabledAutomationSurfaces();
     const { data, error } = await supabaseAdmin
@@ -1306,6 +1315,43 @@ async function automationSchedulerTick() {
     logger.error("automation_scheduler_tick_failed", { error });
   } finally {
     automationSchedulerRunning = false;
+  }
+}
+
+// A claimed occurrence is never blindly replayed after an uncertain physical dispatch.
+async function drainConsumerAutomationEvents() {
+  const queue="consumer_automation_event_queue";
+  const expired=new Date(Date.now()-300_000).toISOString();
+  await supabaseAdmin.from(queue).update({status:"review_required",reason:"Interrupted execution; reconcile ledger before retry",finished_at:new Date().toISOString()}).eq("status","claimed").lt("claimed_at",expired);
+  const {data:rows,error}=await supabaseAdmin.from(queue).select("*").eq("status","queued").order("created_at",{ascending:true}).limit(5);
+  if(error) throw error;
+  for(const row of rows||[]){
+    const key=(query:any)=>query.eq("automation_id",row.automation_id).eq("event_id",row.event_id);
+    const claim=await key(supabaseAdmin.from(queue).update({status:"claimed",claimed_at:new Date().toISOString()})).eq("status","queued").select("*").maybeSingle();
+    if(claim.error) throw claim.error;
+    if(!claim.data) continue;
+    let status="skipped",reason="";
+    try {
+      const [rule,event]=await Promise.all([
+        supabaseAdmin.from("consumer_automations").select("*").eq("id",row.automation_id).maybeSingle(),
+        supabaseAdmin.from("ochiga_intelligence_events").select("*").eq("id",row.event_id).maybeSingle()
+      ]);
+      if(rule.error||event.error) throw new Error("Event or rule lookup failed");
+      const automation=rule.data, fired=event.data;
+      if(!automation||!fired||automation.updated_at!==row.rule_updated_at||automation.estate_id!==row.estate_id||automation.home_id!==row.home_id) throw new Error("Rule changed or scope unavailable");
+      if(Date.now()-Date.parse(fired.occurred_at)>300_000||Date.parse(fired.occurred_at)>Date.now()) throw new Error("Event is stale or future dated");
+      if(fired.source_table!=="maintenance_requests"||fired.metadata?.canonical_envelope!==true||fired.metadata?.automation_origin!==false||!["maintenance.created","maintenance.completed"].includes(fired.event_type)) throw new Error("Unverified event source");
+      const match=matchConsumerAutomationEvent(automation,fired);
+      if(!match.ok) throw new Error(match.reason);
+      if(!Array.isArray(automation.actions)||!automation.actions.length||automation.actions.some((a:any)=>isRegisteredActionItem(a)||isWorkflowActionItem(a)||isCommunicationActionItem(a))) throw new Error("Unsupported event action lane");
+      const authority=await resolveConsumerAutomationAuthority(automation);
+      status="review_required";
+      const run=await executeConsumerAutomation({automation,...authority,source:"event",event:fired,scheduledFor:fired.occurred_at,occurrenceKey:match.occurrenceKey});
+      status=["queued","evaluating","running"].includes(run.status)?"review_required":"finished";
+      reason=run.error_message||run.status;
+    } catch(e:any){reason=String(e?.message||"Event dispatch failed");}
+    const saved=await key(supabaseAdmin.from(queue).update({status,reason,finished_at:new Date().toISOString()})).eq("status","claimed");
+    if(saved.error) throw saved.error;
   }
 }
 
@@ -1370,12 +1416,13 @@ async function claimAndRunAutomation(automation: any) {
     logger.warn("automation_run_skipped", { automation_id: automation.id, trigger_occurrence_key: occurrenceKey, reason: "creator_unavailable", surface });
     return;
   }
-  const req = {
+  let req: any = {
     user: actor,
     headers: {},
     body: { source: "automation" },
     oisContext: { estate_id: automation.estate_id, home_id: automation.home_id },
   };
+  if(surface==="consumer") { const authority=await resolveConsumerAutomationAuthority(claim.data); actor=authority.actor; req=authority.req; }
   await executeConsumerAutomation({
     automation: claim.data,
     actor,
