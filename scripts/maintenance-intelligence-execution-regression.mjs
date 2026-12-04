@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-process.env.OYI_WORKFLOW_MEMORY_REPOSITORY="1";
-process.env.OYI_ACTION_MEMORY_REPOSITORY="1";
+delete process.env.OYI_WORKFLOW_MEMORY_REPOSITORY;
+delete process.env.OYI_ACTION_MEMORY_REPOSITORY;
 const {parseSemanticFrame}=await import("../dist/oyi-core/interpretation/SemanticFrameParser.js");
 const {buildMaintenanceAppointmentCapability,chooseAppointmentRequest,MaintenanceAppointmentAdapter}=await import("../dist/oyi-core/capabilities/MaintenanceAppointmentCapability.js");
 const {supabaseAdmin}=await import("../dist/supabase/supabaseClient.js");
@@ -22,10 +22,11 @@ assert.equal(chooseAppointmentRequest(rows,prompt,"foreign"),null);
 let writes=0;
 const db={maintenance_requests:[row],home_memberships:[{id:"membership",home_id:"home",user_id:"resident",status:"active"}],estate_memberships:[{estate_id:"estate",user_id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",role:"maintenance_operator",status:"active"}],users:[{id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",account_status:"active"}]};
 class Query{
- constructor(table){this.table=table;this.filters=[];this.patch=null;}
+ constructor(table){this.table=table;this.filters=[];this.patch=null;this.payload=null;}
  select(){return this;} eq(k,v){this.filters.push([k,v]);return this;} order(){return this;} limit(){return this;} in(k,v){this.filters.push([k,v]);return this;} is(k,v){return this.eq(k,v);}
+ upsert(p){this.payload=structuredClone(p);return this;}
  update(p){this.patch=p;return this;} insert(){return Promise.resolve({data:null,error:null});}
- async run(){const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v));if(this.patch){writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data,error:null};}
+ async run(){if(this.payload){const list=db[this.table]||=([]);const key=this.payload.action_id?"action_id":"workflow_id";const index=list.findIndex(r=>r[key]===this.payload[key]);if(index>=0)list[index]=this.payload;else list.push(this.payload);return {data:[structuredClone(this.payload)],error:null};}const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v));if(this.patch){if(this.table==="maintenance_requests")writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data:structuredClone(data),error:null};}
  then(a,b){return this.run().then(a,b);} async maybeSingle(){const r=await this.run();return {data:r.data[0]||null,error:null};}
 }
 supabaseAdmin.from=t=>new Query(t);
@@ -39,6 +40,8 @@ assert.equal(writes,0);
 const action=await actionService.get(draft.metadata.action_id);
 assert.equal(action.requested_state.expected_updated_at,now);
 assert.equal(action.target.canonical_id,"water");
+assert.equal(action.target.estate_id,"estate");
+assert.equal(action.target.home_id,"home");
 const foreign=new MaintenanceAppointmentAdapter({...context,oisContext:{...oisContext,home_id:"foreign"}});
 assert.equal((await foreign.execute(action)).status,"provider_rejected");
 assert.equal(writes,0);
@@ -51,6 +54,7 @@ const approved=await actionService.approve(action,actor.id);
 const completed=await actionService.executeWithAdapter(approved,adapter);
 assert.equal(completed.status,"confirmed",JSON.stringify(completed.safe_error||completed.result));
 assert.equal(row.appointment_status,"confirmed");
+assert.equal((await actionService.get(action.action_id)).target.home_id,"home");
 assert.equal(writes,1);
 const workflow=await workflowService.get(draft.metadata.workflow_id);
 assert.equal((await workflowService.advanceToTerminal(workflow,completed)).status,"completed");

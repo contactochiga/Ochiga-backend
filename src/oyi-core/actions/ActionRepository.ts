@@ -47,11 +47,16 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function targetFromRow(row: Record<string, any>): CanonicalTarget {
+  const scope = asRecord(asRecord(row.executor_reference).target_scope);
   return {
     object_type: String(row.target_type || "device"),
     canonical_id: String(row.target_id || ""),
     label: row.target_label || null,
     channel_code: row.target_channel_code || null,
+    estate_id: typeof scope.estate_id === "string" ? scope.estate_id : null,
+    home_id: typeof scope.home_id === "string" ? scope.home_id : null,
+    room_id: typeof scope.room_id === "string" ? scope.room_id : null,
+    parent_id: typeof scope.parent_id === "string" ? scope.parent_id : null,
   };
 }
 
@@ -111,9 +116,12 @@ function actionRow(action: OyiAction) {
     provider_accepted_at: action.provider_accepted_at,
     verification_started_at: action.verification_started_at,
     completed_at: action.completed_at,
-    executor_reference: action.executor_reference || {
+    executor_reference: {
       execution_id: action.execution_id,
       verification_id: action.verification_id,
+      ...(action.executor_reference || {}),
+      // Server-owned scope survives repository round trips and provider updates.
+      target_scope: { estate_id: action.target.estate_id || null, home_id: action.target.home_id || null, room_id: action.target.room_id || null, parent_id: action.target.parent_id || null },
     },
     result: action.result,
     safe_error: action.safe_error,
