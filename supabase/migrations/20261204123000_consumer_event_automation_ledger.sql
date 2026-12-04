@@ -17,7 +17,8 @@ create table if not exists public.consumer_automation_event_queue (
   primary key(automation_id,event_id)
 );
 alter table public.consumer_automation_event_queue enable row level security;
-revoke all on public.consumer_automation_event_queue from anon, authenticated;
+revoke all on public.consumer_automation_event_queue from public, anon, authenticated;
+grant select, insert, update on public.consumer_automation_event_queue to service_role;
 create index if not exists consumer_automation_event_queue_pending_idx on public.consumer_automation_event_queue(created_at) where status='queued';
 
 -- Transactionally capture only canonical maintenance events. No historical replay.
