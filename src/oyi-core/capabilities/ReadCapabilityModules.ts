@@ -278,6 +278,87 @@ function deviceStatusSupports(frame: SemanticFrame) {
   return frame.domain === "devices" && ["inform", "inspect", "list", "summarize", "device.status"].includes(frame.operation);
 }
 
+async function communicationEvidence(context: CapabilityContext, domain: "messages" | "notifications"): Promise<OyiEvidence[]> {
+  const actor = context.actor;
+  const home = context.oisContext?.home_id;
+  const estate = context.oisContext?.estate_id;
+  const permission = domain + ".read";
+  const evidenceType = domain === "messages" ? "relationship_context" : "notification_inbox";
+  if (!actor?.id || context.oisContext?.actor_id !== actor.id || !home || !estate ||
+      context.resolvedTurn.scope.home_id !== home || context.resolvedTurn.scope.estate_id !== estate) return [];
+  const fact = (statement: string, available: boolean) => evidenceFromFact({
+    fact_id: domain + ":" + context.resolvedTurn.request_id, domain, fact_type: evidenceType,
+    scope: { estate_id: estate, home_id: home, room_id: null }, object: null, statement,
+    value: null, previous_value: null, occurred_at: null, observed_at: new Date().toISOString(),
+    source_type: "database", source_id: null, truth_state: available ? "confirmed" : "unavailable",
+    confidence: available ? 0.95 : 0, freshness: available ? "fresh" : "unavailable",
+    permissions: [permission], privacy_class: "resident_private", evidence: [],
+  } as IntelligenceFact);
+  try {
+    const membership = await supabaseAdmin.from("home_memberships").select("id,homes(estate_id)")
+      .eq("user_id", actor.id).eq("home_id", home).eq("status", "active").maybeSingle();
+    if (membership.error) throw membership.error;
+    const joined = (membership.data as any)?.homes;
+    if (!membership.data?.id || (Array.isArray(joined) ? joined[0]?.estate_id : joined?.estate_id) !== estate) return [];
+    if (domain === "messages") {
+      const members = await supabaseAdmin.from("dm_thread_members").select("thread_id,last_read_at")
+        .eq("user_id", actor.id).eq("estate_id", estate).eq("home_id", home).eq("is_active", true).limit(201);
+      if (members.error) throw members.error;
+      const rows = members.data || [];
+      if (rows.length > 200) return [fact("There are more than 200 conversations; I cannot verify a complete unread count.", false)];
+      if (!rows.length) return [fact("You have no active conversations in this home.", true)];
+      const threads = await supabaseAdmin.from("dm_threads").select("id")
+        .eq("estate_id", estate).eq("home_id", home).eq("is_archived", false).in("id", rows.map(row=>row.thread_id));
+      if (threads.error) throw threads.error;
+      const authorized = new Set((threads.data || []).map(row=>row.id));
+      let unread = 0, unreadThreads = 0;
+      const scoped = rows.filter(row=>authorized.has(row.thread_id));
+      for (let offset=0; offset<scoped.length; offset+=8) {
+        const counts = await Promise.all(scoped.slice(offset,offset+8).map(async row=>{
+          let q = supabaseAdmin.from("dm_messages").select("id",{count:"exact",head:true})
+            .eq("thread_id",row.thread_id).eq("is_hidden",false).neq("sender_id",actor.id);
+          if (row.last_read_at) q=q.gt("created_at",row.last_read_at);
+          const result=await q;
+          if(result.error || result.count === null) throw new Error("unread_count_unavailable");
+          return result.count;
+        }));
+        unread += counts.reduce((sum,count)=>sum+count,0);
+        unreadThreads += counts.filter(count=>count>0).length;
+      }
+      return [fact("You have " + unread + " unread message(s) across " + unreadThreads + " conversation(s) in this home. No messages were marked as read.",true)];
+    }
+    const result = await supabaseAdmin.from("notifications").select("id,title,status,attention_eligible,created_at")
+      .eq("user_id",actor.id).eq("estate_id",estate).eq("home_id",home)
+      .order("created_at",{ascending:false}).limit(101);
+    if(result.error) throw result.error;
+    const rows=(result.data||[]).slice(0,100);
+    const unread=rows.filter(row=>row.status !== "read" && row.status !== "acknowledged" && row.status !== "resolved" && row.status !== "seen");
+    const attention=unread.filter(row=>row.attention_eligible===true);
+    const selected=/attention/i.test(context.input.message)?attention:/unread/i.test(context.input.message)?unread:rows;
+    const details=selected.slice(0,5).map(row=>String(row.title||"Notification").replace(/[\r\n]+/g," ").slice(0,120)).join("; ");
+    return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + unread.length + " are unread and " + attention.length + " unread items are flagged for attention." + (details?" Recent matching titles: "+details+".":"") + " Account-wide notifications are not included. Nothing was marked as read.",true)];
+  } catch {
+    return [fact(domain === "messages" ? "Message counts are temporarily unavailable; I cannot verify your unread messages." : "Notifications are temporarily unavailable; I cannot verify your unread items.",false)];
+  }
+}
+
+function communicationReadModule(domain: "messages" | "notifications") {
+  return readModule({
+    key: domain === "messages" ? "messages.unread.read" : "notifications.inbox.read",
+    domain, operations: ["list","inspect","inform","summarize"], supportedSurfaces:["consumer"],
+    permissions:[domain+".read"], scopeRequirements:[...homeScope,...estateScope],
+    evidenceRequirements:[readRequirement(domain,domain==="messages"?"relationship_context":"notification_inbox")],
+    supports: frame=>frame.domain===domain && !frame.mutationIntent && ["list","inspect","inform","summarize"].includes(frame.operation)
+      && (domain==="notifications" || /\bunread\b|\bhow many\b/i.test(frame.normalizedText)),
+    collect: context=>communicationEvidence(context,domain),
+    answer: (_context,evidence)=>{
+      const fact=factsFromEvidence(evidence)[0];
+      return {status:!fact?"permission_restricted":fact.truth_state==="unavailable"?"unavailable":"answered",answer:fact?.statement||"Select an authorized home to review this information.",presentation_policy:resultPresentation("text")};
+    },
+    primary:"text",
+  });
+}
+
 export function buildPhaseBReadCapabilities(): CapabilityModule[] {
   const deviceEvidence = [readRequirement("devices", "device_availability")];
   const activityEvidence = [readRequirement("devices", "execution_history")];
@@ -830,7 +911,8 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       },
       primary: "list",
     }),
-    declaredModule({ key: "messages.unread.read", domain: "messages", operations: ["list", "inspect"], supportedSurfaces: ["consumer"], status: "implemented", permissions: ["messages.read"], evidence: [readRequirement("messages", "relationship_context")] }),
+    communicationReadModule("messages"),
+    communicationReadModule("notifications"),
     readModule({
       key: "scenes.list.read",
       domain: "scenes",
