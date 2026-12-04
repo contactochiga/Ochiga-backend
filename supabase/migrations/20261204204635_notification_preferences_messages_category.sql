@@ -1,0 +1,1 @@
+alter table public.user_notification_preferences drop constraint user_notification_preferences_category_check, add constraint user_notification_preferences_category_check check (category in ('security','visitors','maintenance','services','wallet','proximity','devices','automation','community','intelligence','messages'));
