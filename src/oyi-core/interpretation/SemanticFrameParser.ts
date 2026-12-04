@@ -99,8 +99,9 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const explicitSceneRun = /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:run|activate|start)\s+(?:my\s+|the\s+)?(?:scene\s+.+?|.+?\s+scene)[.!]?$/i.test(normalized.raw_text.trim());
   const lifecycle = normalized.raw_text.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i);
   const createAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:create|set up|make)\s+(?:a\s+|an\s+|new\s+)?automation\b/i.test(normalized.raw_text.trim());
-  const operation = createAutomation ? "automation.create" : lifecycle ? (/^test$/i.test(lifecycle[1]) ? "automation.test" : /^(delete|remove)$/i.test(lifecycle[1]) ? "automation.delete" : /^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
-  const domain = createAutomation ? "automations" : lifecycle ? "automations" : explicitSceneRun ? "scenes" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
+  const editAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:edit|change|reschedule)\s+[^.!?]*\bautomation\b/i.test(normalized.raw_text.trim());
+  const operation = editAutomation ? "automation.edit" : createAutomation ? "automation.create" : lifecycle ? (/^test$/i.test(lifecycle[1]) ? "automation.test" : /^(delete|remove)$/i.test(lifecycle[1]) ? "automation.delete" : /^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
+  const domain = editAutomation ? "automations" : createAutomation ? "automations" : lifecycle ? "automations" : explicitSceneRun ? "scenes" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
@@ -115,6 +116,6 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     confidence: primaryEntity ? Math.max(0.75, primaryEntity.confidence) : 0.72,
     ambiguity: { required: false, reason: null, candidates: [] },
     corrections: normalized.corrections,
-    mutationIntent: createAutomation || Boolean(lifecycle) || explicitSceneRun || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
+    mutationIntent: editAutomation || createAutomation || Boolean(lifecycle) || explicitSceneRun || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
   };
 }
