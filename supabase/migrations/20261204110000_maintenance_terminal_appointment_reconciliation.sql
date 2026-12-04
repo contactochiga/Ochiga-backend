@@ -22,4 +22,15 @@ alter table public.maintenance_requests add constraint maintenance_terminal_no_a
  status not in ('completed','resolved','verified','closed','cancelled','canceled')
  or (scheduled_at is null and scheduled_end_at is null and (appointment_status is null or appointment_status='cancelled'))
 );
+-- Reconstruct missing initial events from canonical stored request fields.
+insert into public.maintenance_request_timeline
+ (id,maintenance_request_id,estate_id,actor_id,action,from_status,to_status,note,metadata,created_at)
+select m.id,m.id,m.estate_id,m.resident_id,'maintenance_created',null,'open',
+ 'Initial submission history reconstructed from the stored request.',
+ jsonb_build_object('origin','resident','reconstructed',true,'source','maintenance_requests','reconstructed_at',now()),
+ m.created_at
+from public.maintenance_requests m
+where m.resident_id is not null and m.estate_id is not null and m.created_at is not null
+and not exists(select 1 from public.maintenance_request_timeline t where t.maintenance_request_id=m.id and t.action in ('maintenance_created','maintenance_created_by_facility'))
+on conflict (id) do nothing;
 commit;
