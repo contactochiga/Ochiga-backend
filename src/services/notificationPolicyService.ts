@@ -67,7 +67,8 @@ async function loadPreference(userId: string, category: NotificationCategory): P
     .eq("user_id", userId)
     .eq("category", category)
     .maybeSingle();
-  if (error || !data) return { ...fallback };
+  if (error) throw Object.assign(new Error("Notification preferences temporarily unavailable"), { statusCode: 503 });
+  if (!data) return { ...fallback };
   return {
     category,
     push_enabled: data.push_enabled !== false,
@@ -161,17 +162,18 @@ export async function recordNotificationDecision(input: { userId: string; estate
 }
 
 export async function getUserNotificationPreferences(userId: string) {
-  const { data } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from("user_notification_preferences")
     .select("category,push_enabled,in_app_enabled,critical_only,digest_mode,cooldown_minutes,quiet_hours")
     .eq("user_id", userId);
+  if (error) throw Object.assign(new Error("Notification preferences temporarily unavailable"), { statusCode: 503 });
   const map = new Map((data || []).map((row: any) => [String(row.category), row]));
   return defaultNotificationPreferences().map((pref) => ({ ...pref, ...(map.get(pref.category) || {}) }));
 }
 
 export async function upsertUserNotificationPreference(userId: string, category: NotificationCategory, patch: Partial<NotificationPreference>) {
   if (!CATEGORIES.includes(category)) throw Object.assign(new Error("Invalid notification category"), { statusCode: 400 });
-  const fallback = DEFAULTS[category];
+  const fallback = await loadPreference(userId, category);
   const row = {
     user_id: userId,
     category,
