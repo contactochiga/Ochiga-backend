@@ -166,3 +166,14 @@ await check({type:"indoor_sensor_threshold",home_id:"home-1",metric:"temperature
 await check({type:"unknown"},false);
 await check(null,false);
 console.log("Event condition safety regression passed.");
+
+const triggerModule=loadConditionModule(triggerRegistry);
+const {matchConsumerAutomationEvent:match}=loadConditionModule(read("src/services/consumerAutomationEventContract.ts"),{"../intelligence-core/triggerRegistry":triggerModule});
+const rule={estate_id:"estate-1",home_id:"home-1",enabled:true,surface:"consumer",trigger:{type:"event",event_type:"maintenance.completed"}};
+const sourceEvent={id:"event-1",estate_id:"estate-1",home_id:"home-1",event_type:"maintenance.completed",metadata:{}};
+assert.equal(match(rule,sourceEvent).occurrenceKey,"event:event-1");
+assert.equal(match(rule,sourceEvent).occurrenceKey,match(rule,sourceEvent).occurrenceKey);
+for(const patch of [{home_id:null},{home_id:"home-2"},{estate_id:"estate-2"},{id:""},{metadata:{automation_origin:true}},{event_type:"device.online"}]) assert.equal(match(rule,{...sourceEvent,...patch}).ok,false);
+assert.equal(match({...rule,enabled:false},sourceEvent).ok,false);
+assert.equal(match({...rule,surface:"facility"},sourceEvent).ok,false);
+console.log("Consumer event scope and occurrence contract regression passed.");
