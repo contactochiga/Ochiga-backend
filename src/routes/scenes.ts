@@ -38,7 +38,7 @@ import {
   validateAutomationTrigger,
 } from "../services/automationScheduleService";
 import { resolveConsumerAutomationAuthority } from "../services/consumerAutomationAuthority";
-import { matchConsumerAutomationEvent } from "../services/consumerAutomationEventContract";
+import { matchConsumerAutomationEvent, validateConsumerEventTrigger, CONSUMER_EVENT_CONFIGURED_TYPES } from "../services/consumerAutomationEventContract";
 import { evaluateScheduledAutomationCondition } from "../services/scheduledAutomationConditions";
 import { authorizeDeviceCommand } from "../oyi-core/actions/DeviceCommandAuthority";
 
@@ -1477,7 +1477,8 @@ async function claimAndRunAutomation(automation: any) {
 router.get("/automations/capabilities", requirePermission("devices.read"), async (req, res) => {
   const scope = activeScope(req);
   if (!scope.home_id || !scope.estate_id || !hasWatchScope(req.user!)) return res.status(403).json({ error: "Active home context required" });
-  res.json({ version: 1, surface: "consumer", scope, triggers: [{type:"schedule",schedule_types:["daily","weekdays","once"]}], conditions: [{type:"time_window",required:["start","end","timezone"]}], actions: [{type:"device_command",requires:"devices.control",validation:"canonical_device_capability"}], unsupported: ["event_trigger","presence_condition","cross_domain_action","scene_reference"], activation: "explicit", manual_test: "executes_real_actions" });
+  const eventEnabled=process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true";
+  res.json({ version: 2, surface: "consumer", scope, triggers: [{type:"schedule",schedule_types:["daily","weekdays","once"]},...(eventEnabled?[{type:"event",event_types:CONSUMER_EVENT_CONFIGURED_TYPES}]:[])], conditions: [{type:"time_window",required:["start","end","timezone"]}], actions: [{type:"device_command",requires:"devices.control",validation:"canonical_device_capability"}], unsupported: [...(eventEnabled?[]:["event_trigger"]),"presence_condition","cross_domain_action","scene_reference"], activation: "explicit", manual_test: "executes_real_actions" });
 });
 
 router.get("/automations", requirePermission("devices.read"), async (req, res) => {
@@ -1498,7 +1499,9 @@ export async function createResidentAutomationRoute(req:any,res:any) {
   }
   if(req.governedAutomationId && (surface!=="consumer" || !activeScope(req).home_id || !activeScope(req).estate_id || req.body?.enabled!==false || !isUuid(req.governedAutomationId)))return res.status(422).json({error:"Governed creation requires an active home, valid identity and paused state"});
   const name = String(req.body?.name || "").trim().slice(0, 80);
-  const triggerResult = validateAutomationTrigger(req.body?.trigger);
+  const isEvent = req.body?.trigger?.type==="event";
+  const triggerResult = isEvent ? validateConsumerEventTrigger(req.body.trigger,surface,req.body?.enabled!==false,activeScope(req),process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true") : validateAutomationTrigger(req.body?.trigger);
+  if(isEvent && req.body?.enabled!==false)return res.status(422).json({error:"Save an event rule paused before activating it."});
   if (!triggerResult.ok) return res.status(422).json({ error: triggerResult.error, code: triggerResult.code });
   const trigger = triggerResult.trigger;
   const condition = surface==="consumer" ? req.body?.condition ?? {} : req.body?.condition && typeof req.body.condition === "object" ? req.body.condition : {};
@@ -1547,7 +1550,7 @@ export async function createResidentAutomationRoute(req:any,res:any) {
     actionCount = actions.length;
   }
   if (!name || !trigger) return res.status(400).json({ error: "A name and trigger are required" });
-  const nextRun = req.body?.enabled === false ? null : nextAutomationRunAt(trigger);
+  const nextRun = req.body?.enabled === false || trigger.type==="event" ? null : nextAutomationRunAt(trigger);
   const row = {
     ...(req.governedAutomationId?{id:req.governedAutomationId}:{}),
     ...activeScope(req),
@@ -1558,7 +1561,7 @@ export async function createResidentAutomationRoute(req:any,res:any) {
     condition,
     actions: finalActions,
     enabled: req.body?.enabled !== false,
-    timezone: trigger.timezone,
+    timezone: trigger.type==="event"?null:trigger.timezone,
     schedule_version: 1,
     next_run_at: nextRun ? nextRun.toISOString() : null,
   };
@@ -1586,12 +1589,15 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
     updates.name = name;
   }
   if (req.body?.enabled != null) updates.enabled = req.body.enabled === true;
-  let validatedTrigger: ReturnType<typeof validateAutomationTrigger> | null = null;
+  let validatedTrigger: ReturnType<typeof validateAutomationTrigger> | ReturnType<typeof validateConsumerEventTrigger> | null = null;
   if (req.body?.trigger != null) {
-    validatedTrigger = validateAutomationTrigger(req.body.trigger);
+    if(req.body.trigger.type==="event"){
+      // Defer surface validation until the persisted rule has been loaded.
+      validatedTrigger=validateConsumerEventTrigger(req.body.trigger,"consumer",false,activeScope(req),process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true");
+    }else validatedTrigger = validateAutomationTrigger(req.body.trigger);
     if (!validatedTrigger.ok) return res.status(422).json({ error: validatedTrigger.error, code: validatedTrigger.code });
     updates.trigger = validatedTrigger.trigger;
-    updates.timezone = validatedTrigger.trigger.timezone;
+    updates.timezone = validatedTrigger.trigger.type==="event"?null:validatedTrigger.trigger.timezone;
     updates.schedule_version = 1;
   }
   if (req.body?.condition !== undefined) updates.condition = req.body.condition ?? {};
@@ -1640,10 +1646,19 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
       }
     }
   }
-  const triggerForNext = validatedTrigger || validateAutomationTrigger(current.data.trigger);
+  const effectiveTrigger=updates.trigger??current.data.trigger;
   const enabledForNext = updates.enabled == null ? current.data.enabled !== false : updates.enabled === true;
-  updates.next_run_at = enabledForNext && triggerForNext.ok ? nextAutomationRunAt(triggerForNext.trigger)?.toISOString() || null : null;
-  if(updates.enabled===true && (!triggerForNext.ok || !updates.next_run_at))return res.status(422).json({error:"A valid future schedule is required to activate this automation."});
+  if(effectiveTrigger?.type==="event"){
+    if(current.data.surface!=="consumer"||!activeScope(req).home_id||!activeScope(req).estate_id)return res.status(403).json({error:"Event rule requires active consumer home."});
+    if(enabledForNext||updates.trigger){const check=validateConsumerEventTrigger(effectiveTrigger,current.data.surface,enabledForNext,activeScope(req),process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true");if(!check.ok)return res.status(422).json({error:check.error,code:check.code});}
+    if(updates.trigger&&enabledForNext)return res.status(422).json({error:"Pause the rule before changing its event trigger."});
+    if(enabledForNext){try{await resolveConsumerAutomationAuthority(current.data);}catch{return res.status(403).json({error:"Rule creator authorization is unavailable."});}}
+    updates.next_run_at=null;
+  }else{
+    const triggerForNext=validateAutomationTrigger(effectiveTrigger);
+    updates.next_run_at=enabledForNext&&triggerForNext.ok?nextAutomationRunAt(triggerForNext.trigger)?.toISOString()||null:null;
+    if(updates.enabled===true&&(!triggerForNext.ok||!updates.next_run_at))return res.status(422).json({error:"A valid future schedule is required to activate this automation."});
+  }
   let mutation=scoped(supabaseAdmin.from("consumer_automations").update(updates).eq("id", req.params.id).select("*") as any, req);
   if(req.expectedAutomationRevision)mutation=mutation.eq("updated_at",req.expectedAutomationRevision).eq("surface","consumer");
   const {data,error}=await mutation.single();
