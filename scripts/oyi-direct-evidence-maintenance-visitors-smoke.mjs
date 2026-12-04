@@ -66,15 +66,19 @@ check("maintenance.requests.read and visitors.pending.read are enabled with a re
   assertEnabledCapabilityHasAdapter(visitors);
 });
 
-check("still-declared domains keep the stub sentinel (regression guard for the new assertion itself)", () => {
-  // security.incidents.read was promoted to a real evidence-backed capability
-  // in the Programme 1 pass (see oyi-direct-evidence-programme1-smoke.mjs);
-  // messages.unread.read remains genuinely out of scope and still declared.
+check("promoted communication reads have real collectors and still-declared reports keep the sentinel", () => {
   const modules = buildPhaseBReadCapabilities();
-  const messages = modules.find((module) => module.key === "messages.unread.read");
-  assert.ok(messages, "messages.unread.read must still be registered");
-  assert.notEqual(messages.rolloutStatus, "enabled");
-  assert.equal(Boolean(messages.collectEvidence.__isDeclaredStub), true, "still-declared domains must keep the stub collector");
+  for (const key of ["messages.unread.read", "notifications.inbox.read"]) {
+    const module = modules.find(item => item.key === key);
+    assert.ok(module, key);
+    assert.equal(module.rolloutStatus, "enabled");
+    assert.equal(Boolean(module.collectEvidence.__isDeclaredStub), false);
+    assertEnabledCapabilityHasAdapter(module);
+  }
+  const reports = modules.find(module => module.key === "reports.period_summary.read");
+  assert.ok(reports);
+  assert.notEqual(reports.rolloutStatus, "enabled");
+  assert.equal(Boolean(reports.collectEvidence.__isDeclaredStub), true);
 });
 
 check("assertEnabledCapabilityHasAdapter rejects an enabled capability that still uses the declared-module stub", () => {
