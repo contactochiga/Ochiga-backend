@@ -58,5 +58,38 @@ assert.equal((await actionService.get(action.action_id)).target.home_id,"home");
 assert.equal(writes,1);
 const workflow=await workflowService.get(draft.metadata.workflow_id);
 assert.equal((await workflowService.advanceToTerminal(workflow,completed)).status,"completed");
+
+for(const [instruction,operation,expected] of [
+ ["Verify completed maintenance request for toilet water","maintenance.review.verify","verified"],
+ ["Reopen maintenance request for toilet water because water still does not flow","maintenance.review.reopen","open"],
+]){
+ const frame=parseSemanticFrame(instruction);
+ assert.equal(frame.operation,operation);
+ assert.equal(frame.mutationIntent,true);
+ assert.equal(capability.supports(frame),true);
+ Object.assign(row,{status:"completed",verified_by_resident:false,updated_at:new Date(Date.now()-5000).toISOString(),appointment_status:"cancelled",scheduled_at:null,scheduled_end_at:null});
+ const reviewContext={...context,input:{...context.input,message:instruction},resolvedTurn:{...context.resolvedTurn,request_id:operation,thread_id:operation,operation,semantic_frame:frame}};
+ const before=writes;
+ const reviewDraft=await capability.createDraft(reviewContext);
+ assert.equal(reviewDraft.status,"awaiting_confirmation",JSON.stringify(reviewDraft));
+ assert.equal(writes,before);
+ const reviewAction=await actionService.get(reviewDraft.metadata.action_id);
+ assert.equal(reviewAction.target.canonical_id,row.id);
+ const reviewAdapter=new MaintenanceAppointmentAdapter(reviewContext);
+ assert.equal((await foreign.execute(reviewAction)).status,"provider_rejected");
+ const snapshot=row.updated_at;
+ row.updated_at=new Date().toISOString();
+ assert.equal((await reviewAdapter.execute(reviewAction)).status,"provider_rejected");
+ assert.equal(writes,before);
+ row.updated_at=snapshot;
+ const reviewed=await actionService.executeWithAdapter(await actionService.approve(reviewAction,actor.id),reviewAdapter);
+ assert.equal(reviewed.status,"confirmed",JSON.stringify(reviewed.safe_error||reviewed.result));
+ assert.equal(row.status,expected);
+ assert.equal(row.verified_by_resident,expected==="verified");
+ assert.equal(writes,before+1);
+ assert.equal(db.maintenance_requests.length,1);
+ assert.equal((await workflowService.advanceToTerminal(await workflowService.get(reviewDraft.metadata.workflow_id),reviewed)).status,"completed");
+}
+assert.equal(parseSemanticFrame("Is my maintenance request resolved?").mutationIntent,false);
 console.log("Maintenance conversational execution regression passed");
 process.exit(0);
