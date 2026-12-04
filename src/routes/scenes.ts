@@ -754,9 +754,12 @@ router.delete("/:id", requirePermission("devices.control"), async (req, res) => 
   res.json({ ok: true, id: req.params.id });
 });
 
-router.post("/:id/run", requirePermission("devices.control"), async (req, res) => {
+export async function executeResidentSceneRoute(req:any, res:any) {
   const { data: scene, error } = await scoped(supabaseAdmin.from("consumer_scenes").select("*").eq("id", req.params.id), req).maybeSingle();
   if (error || !scene) return res.status(404).json({ error: "Scene not found" });
+  if (!hasWatchScope(req.user!) || !activeScope(req).estate_id || !activeScope(req).home_id) return res.status(403).json({error:"Active home required"});
+  if (req.expectedSceneRevision && scene.updated_at !== req.expectedSceneRevision) return res.status(409).json({error:"Scene changed. Review it again before running."});
+  if (scene.enabled === false) return res.status(409).json({error:"Scene is disabled"});
   const actions = cleanActions(scene.actions);
   const requestedAt = new Date().toISOString();
   const runId = sceneRunId(req, String(scene.id));
@@ -816,7 +819,9 @@ router.post("/:id/run", requirePermission("devices.control"), async (req, res) =
   };
   await audit(req.user!, `scene.run.${status}`, scene.id, { ...response, domain: "resident_device_private" }, req);
   res.json(response);
-});
+}
+
+router.post("/:id/run", requirePermission("devices.control"), executeResidentSceneRoute);
 
 router.get("/:id/runs", requirePermission("devices.read"), async (req, res) => {
   const { data: scene, error: sceneError } = await scoped(supabaseAdmin.from("consumer_scenes").select("id,name").eq("id", req.params.id), req).maybeSingle();
