@@ -123,7 +123,8 @@ export function nextAutomationRunAt(trigger: AutomationScheduleTrigger, from: Da
   return null;
 }
 
-export function automationOccurrenceKey(automationId: string, scheduledFor: string | Date, source: "scheduled" | "manual_test", explicit?: string | null) {
+export function automationOccurrenceKey(automationId: string, scheduledFor: string | Date, source: "scheduled" | "manual_test" | "event", explicit?: string | null) {
+  if (source === "event") { if (!explicit || !/^event:[a-zA-Z0-9_-]{1,100}$/.test(explicit)) throw new Error("Event occurrence identity required"); return explicit; }
   if (source === "manual_test") return explicit && /^[a-zA-Z0-9:_-]{8,160}$/.test(explicit) ? explicit : `manual:${cryptoRandom()}`;
   const date = scheduledFor instanceof Date ? scheduledFor : new Date(scheduledFor);
   return `schedule:${automationId}:${date.toISOString()}`;
