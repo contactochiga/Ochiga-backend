@@ -98,8 +98,16 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const appointmentInstruction = maintenance ? maintenanceAppointmentInstruction(normalized.raw_text) : null;
   const suggestAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:suggest|recommend)\s+[^.!?]*\b(?:automation|routine)\b/i.test(normalized.raw_text.trim());
   const integrationRead = !suggestAutomation && !isBusinessDomain(normalized.domain) && !normalized.mutation_intent && !/\b(?:connect|disconnect|reconnect|link|unlink|sync|configure|setup|set up|enable|disable|remove|add|turn|switch)\b/i.test(normalized.raw_text) && /\b(?:integrations?|connected systems|tuya|smart life|alexa|google assistant|apple home|oyi edge|oyi watch)\b/i.test(normalized.raw_text) && /\b(?:status|connected|linked|available|working|show|list|which|what|check|is|are)\b/i.test(normalized.raw_text);
-  const operation = integrationRead ? "integrations.status" : suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
-  const domain = integrationRead ? "devices" : suggestAutomation ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
+  // Explicit inbox reads take precedence over incidental device/room wording.
+  // Never reinterpret a compound command as a read or downgrade a mutation.
+  const inboxText = normalized.raw_text.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?/i, "");
+  const inboxRead = !isBusinessDomain(normalized.domain) && !normalized.mutation_intent &&
+    !/\b(?:and then|and\s+(?:turn|switch|send|delete|mark|unlock|open|close|enable|disable|approve)|send|delete|dismiss|acknowledge|mark|reply|turn|switch|unlock|enable|disable|approve|cancel)\b/i.test(inboxText) &&
+    /^(?:show|list|check|what|which|how many|do i have|have i received|any|summari[sz]e)\b/i.test(inboxText);
+  const inboxDomain: OyiDomain | null = inboxRead && /\bnotifications?\b/i.test(inboxText) ? "notifications" :
+    inboxRead && /\b(?:unread messages?|messages? (?:are )?unread)\b/i.test(inboxText) ? "messages" : null;
+  const operation = inboxDomain ? "list" : integrationRead ? "integrations.status" : suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
+  const domain = inboxDomain || (integrationRead ? "devices" : suggestAutomation ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
