@@ -93,10 +93,15 @@ export async function emitAuditEvent(input: Omit<AuditEventContract, "timestamp"
     metadata: signalMetadata,
   };
 
-  const { error } = await supabaseAdmin.from("audit_events").insert(row as any);
-  if (error) {
-    // Keep production actions alive even if audit migration is not applied yet.
-    console.warn("[audit] write failed:", error.message);
+  try {
+    const { error } = await supabaseAdmin.from("audit_events").insert(row as any);
+    if (error) {
+      console.warn("[audit] write failed", { code: /^[A-Z0-9_]{1,32}$/.test(String(error.code || "")) ? error.code : "AUDIT_STORE_UNAVAILABLE", action: input.action });
+      return;
+    }
+  } catch {
+    console.warn("[audit] write failed", { code: "AUDIT_STORE_UNAVAILABLE", action: input.action });
+    return;
   }
   if (isResidentDeviceAudit) return;
 	  emitSignalSafely(makeBaseSignal({
