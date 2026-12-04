@@ -135,14 +135,14 @@ export async function executeRegisteredAction(input: { action_id: string; actor:
     const now=new Date().toISOString();
     const patch:Record<string,unknown>={status,updated_at:now};
     if(status==="assigned"){patch.assigned_to=assignee;if(request.assigned_to!==assignee&&request.scheduled_at){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}}
-    if(status==="completed")patch.completed_at=now;
+    if(status==="completed"){patch.completed_at=now;if(request.scheduled_at){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}}
     if(status==="cancelled"){patch.cancelled_at=now;if(request.scheduled_at){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}}
     const q=supabaseAdmin.from("maintenance_requests").update(patch).eq("id",request.id).eq("estate_id",estateId).eq("status",request.status);
     const {data:updated,error:updateError}=await (request.updated_at?q.eq("updated_at",request.updated_at):q.is("updated_at",null)).select("*").maybeSingle();
     if(updateError)return safeFailure("maintenance_update_failed");
     if(!updated)return {ok:false,status:"conflict",reason:"maintenance_changed"};
     const eventType="maintenance."+status;
-    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:request.id,estate_id:estateId,actor_id:input.actor.id,action:eventType.replace(".","_"),from_status:request.status,to_status:status,metadata:{assigned_to:updated.assigned_to||null,appointment_status:updated.appointment_status||null}} as any);
+    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:request.id,estate_id:estateId,actor_id:input.actor.id,action:eventType.replace(".","_"),from_status:request.status,to_status:status,metadata:{assigned_to:updated.assigned_to||null,appointment_status:updated.appointment_status||null,retired_visit:status==="completed"&&request.scheduled_at?{scheduled_at:request.scheduled_at,scheduled_end_at:request.scheduled_end_at,appointment_status:request.appointment_status,reason:"work_completed"}:null}} as any);
     void publishSourceIntelligenceEvent({source:staff?"facility":"consumer",surface:staff?"facility":"consumer",event_type:eventType,category:"maintenance",estate_id:estateId,home_id:updated.home_id,actor_id:input.actor.id,entity_type:"maintenance_request",entity_id:updated.id,entity_label:updated.title||"Maintenance request",severity:"info",title:"Maintenance updated",summary:"Maintenance request is "+status+".",payload:{status,assigned_to:updated.assigned_to||null,appointment_status:updated.appointment_status||null},automation_origin:input.source==="automation",occurred_at:now},{source_table:"maintenance_requests",source_event_id:updated.id+":"+eventType+":"+now});
     return {ok:true,status:"executed",result:updated,timeline_recorded:!timelineError};
   }
