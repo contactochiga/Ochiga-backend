@@ -344,10 +344,21 @@ export async function executeResidentMaintenanceCreate(input:{userId:string;esta
       if(roomError)return {httpStatus:503,body:{error:"Unable to verify room"}};
       if(!room)return {httpStatus:404,body:{error:"Room not found in selected home"}};
     }
+    // Stable timeline identity makes request replay safe, including a retry after a missing audit write.
+    const recordCreation=async(request:any)=>{
+      const {error}=await supabaseAdmin.from("maintenance_request_timeline").upsert({
+        id:request.id,maintenance_request_id:request.id,estate_id:estateId,actor_id:userId,
+        action:"maintenance_created",from_status:null,to_status:"open",note:null,
+        metadata:{origin:"resident",category:request.category||null,priority:request.priority||null,room_id:request.room_id||null},
+        created_at:request.created_at
+      } as any,{onConflict:"id",ignoreDuplicates:true});
+      if(error)console.error("Maintenance creation timeline write failed",request.id);
+      return !error;
+    };
     const findExisting = async () => requestId ? await supabaseAdmin.from("maintenance_requests").select("*").eq("id",requestId).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle() : {data:null,error:null};
     const existing=await findExisting();
     if(existing.error)return {httpStatus:503,body:{error:"Unable to check request identity"}};
-    if(existing.data)return {httpStatus:200,body:{ok:true,request:existing.data,replayed:true}};
+    if(existing.data)return {httpStatus:200,body:{ok:true,request:existing.data,replayed:true,timeline_recorded:await recordCreation(existing.data)}};
     let request:any;
     try { request = await insertWithSchemaFallback<any>("maintenance_requests", {
       id:requestId,
@@ -362,8 +373,9 @@ export async function executeResidentMaintenanceCreate(input:{userId:string;esta
       priority: priority || "medium", // keep consistent with UI defaults
       status: "open",
       created_at: new Date().toISOString(),
-    }); } catch(error) { const recovered=await findExisting(); if(!recovered.error&&recovered.data)return {httpStatus:200,body:{ok:true,request:recovered.data,replayed:true}}; throw error; }
+    }); } catch(error) { const recovered=await findExisting(); if(!recovered.error&&recovered.data)return {httpStatus:200,body:{ok:true,request:recovered.data,replayed:true,timeline_recorded:await recordCreation(recovered.data)}}; throw error; }
 
+    const timelineRecorded=await recordCreation(request);
     void publishSourceIntelligenceEvent({
       source: "consumer",
       surface: "consumer",
@@ -427,7 +439,7 @@ export async function executeResidentMaintenanceCreate(input:{userId:string;esta
     });
 
     } catch { console.error("maintenance creation notification failed",request.id); }
-    return {httpStatus:200,body:{ok:true,message:"Maintenance request created",request}};
+    return {httpStatus:200,body:{ok:true,message:"Maintenance request created",request,timeline_recorded:timelineRecorded}};
 }
 
 export async function createMaintenance(req: AuthReq, res: Response) {
@@ -629,7 +641,7 @@ export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) 
     const { data: timeline, error: timelineError } = await supabaseAdmin.from("maintenance_request_timeline").select("id,action,from_status,to_status,created_at").eq("maintenance_request_id", row.id).eq("estate_id", estateId).order("created_at", {ascending:true}).limit(200);
     if (timelineError) return res.status(503).json({error:"Unable to load request history"});
     const safeStatus = (value: unknown) => typeof value === "string" && /^[a-z_ ]{1,40}$/i.test(value) ? value : null;
-    const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:String(event.action||"").startsWith("maintenance_appointment_")?String(event.action).slice("maintenance_".length):event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : ["resident_verified","resident_reported_unresolved"].includes(event.action) ? event.action : "status_changed", created_at:event.created_at }));
+    const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:String(event.action||"").startsWith("maintenance_appointment_")?String(event.action).slice("maintenance_".length):event.action === "maintenance_created" ? "created" : event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : ["resident_verified","resident_reported_unresolved"].includes(event.action) ? event.action : "status_changed", created_at:event.created_at }));
     let room: {id:string;name:string}|null=null;
     if(row.room_id){const result=await supabaseAdmin.from("rooms").select("id,name").eq("id",row.room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();if(result.error)return res.status(503).json({error:"Unable to load request room"});room=result.data||null;}
     const technician=await verifiedMaintenanceAssignee(estateId,row.assigned_to);
