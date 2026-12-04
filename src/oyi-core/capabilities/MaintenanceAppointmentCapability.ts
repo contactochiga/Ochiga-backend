@@ -4,14 +4,14 @@ import type { OyiAction } from "../contracts/action";
 import type { CanonicalConversationRequestContext } from "../contracts/conversation";
 import type { OyiDomainActionAdapter, DomainActionAdapterExecution } from "../actions/ActionService";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
-import { applyResidentMaintenanceAppointment } from "../../controllers/maintenance.controller";
+import { applyResidentMaintenanceAppointment, executeResidentMaintenanceReview } from "../../controllers/maintenance.controller";
 import { appointmentResponseAllowed } from "../../services/maintenanceAppointment";
 import { workflowService, actionService } from "../workflows/defaultWorkflowActionServices";
 import { resolveMaintenanceCandidate } from "../domains/maintenance/maintenanceTargetResolver";
 import { resultPresentation } from "./ReadCapabilityModules";
 
 export const appointmentCapabilityKey = "maintenance.appointment.respond";
-const operations = ["maintenance.appointment.confirm","maintenance.appointment.reschedule","maintenance.appointment.cancel","maintenance.appointment.propose"];
+const operations = ["maintenance.appointment.confirm","maintenance.appointment.reschedule","maintenance.appointment.cancel","maintenance.appointment.propose","maintenance.review.verify","maintenance.review.reopen"];
 function scope(context: CanonicalConversationRequestContext) {
   const actorId = context.actor?.id;
   const estateId = context.oisContext?.estate_id;
@@ -29,7 +29,8 @@ async function draft(context:CapabilityContext):Promise<DomainResult>{
   if(!s)return result("permission_restricted","Use your authorized resident home to respond to a maintenance appointment.");
   const operation=context.resolvedTurn.semantic_frame.operation;
   if(operation.endsWith(".cancel")||operation.endsWith(".propose"))return result("unsupported","Facility must manage appointment cancellation and replacement. You can request another time here.");
-  const decision=operation.endsWith(".confirm")?"confirm":"reschedule";
+  const review=operation.startsWith("maintenance.review.");
+  const decision=review?(operation.endsWith(".verify")?"resolved":"unresolved"):operation.endsWith(".confirm")?"confirm":"reschedule";
   const membership=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",s.homeId).eq("user_id",s.actorId).eq("status","active").maybeSingle();
   if(membership.error||!membership.data)return result("permission_restricted","I could not verify active home membership.");
   const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,title,status,appointment_status,scheduled_at,scheduled_end_at,updated_at").eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("resident_id",s.actorId).order("created_at",{ascending:false}).limit(100);
@@ -37,30 +38,43 @@ async function draft(context:CapabilityContext):Promise<DomainResult>{
   const target=context.resolvedTurn.target;
   const row=chooseAppointmentRequest(data||[],context.input.message||"",target?.object_type==="maintenance_request"?target.canonical_id:null);
   if(!row)return result("answered","Please specify the maintenance request by its title. I have not changed any appointment.");
-  if(!appointmentResponseAllowed(row.appointment_status,decision)||!row.updated_at||!row.scheduled_at||!row.scheduled_end_at||Date.parse(row.scheduled_end_at)<=Date.now()||["completed","resolved","verified","closed","cancelled","canceled"].includes(row.status))return result("answered","This request has no current appointment awaiting that response. No change was made.");
+  if(review&&(!["completed","resolved"].includes(row.status)||!row.updated_at))return result("answered","Only completed maintenance work can be reviewed. No change was made.");
+  if(!review&&(!appointmentResponseAllowed(row.appointment_status,decision)||!row.updated_at||!row.scheduled_at||!row.scheduled_end_at||Date.parse(row.scheduled_end_at)<=Date.now()||["completed","resolved","verified","closed","cancelled","canceled"].includes(row.status)))return result("answered","This request has no current appointment awaiting that response. No change was made.");
   const date=new Intl.DateTimeFormat("en-GB",{timeZone:"Africa/Lagos",day:"numeric",month:"long",year:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
-  const window=date.format(new Date(row.scheduled_at))+" – "+date.format(new Date(row.scheduled_end_at))+" (Africa/Lagos)";
+  const window=review?(decision==="resolved"?"Confirm satisfactory completion":"Reopen the existing request for further work"):date.format(new Date(row.scheduled_at))+" – "+date.format(new Date(row.scheduled_end_at))+" (Africa/Lagos)";
   const canonical={object_type:"maintenance_request",canonical_id:String(row.id),label:String(row.title),estate_id:s.estateId,home_id:s.homeId};
-  const state={decision,scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at,expected_updated_at:row.updated_at};
+  const state=review?{decision,expected_updated_at:row.updated_at,feedback:decision==="unresolved"?String(context.input.message||"").slice(0,2000):undefined}:{decision,scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at,expected_updated_at:row.updated_at};
   const workflow=await workflowService.create({...context.resolvedTurn,capability_key:appointmentCapabilityKey,target:canonical},"awaiting_approval",{surface:"consumer",target:canonical,expires_at:new Date(Date.now()+10*60_000).toISOString()});
   const action=await actionService.create({workflow,actorId:s.actorId,target:canonical,requestedOperation:operation,requestedState:state});
   if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent action is already pending. No appointment was changed.");
   await workflowService.attachAction(workflow,action.action_id);
-  return {status:"awaiting_confirmation",answer:"Please approve "+(decision==="confirm"?"confirming":"requesting a different time for")+" "+canonical.label+": "+window+". No change has been made yet.",actions:[{action_type:"approval",label:"Confirm action",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel action",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:appointmentCapabilityKey,target_id:canonical.canonical_id,target_type:canonical.object_type,label:canonical.label,title:decision==="confirm"?"Confirm appointment":"Request rescheduling",summary:window,command:operation,confirm_label:decision==="confirm"?"Confirm":"Request another time",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
+  return {status:"awaiting_confirmation",answer:review?window+" for "+canonical.label+"?": "Please approve "+(decision==="confirm"?"confirming":"requesting a different time for")+" "+canonical.label+": "+window+".",actions:[{action_type:"approval",label:"Confirm action",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel action",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:appointmentCapabilityKey,target_id:canonical.canonical_id,target_type:canonical.object_type,label:canonical.label,title:review?(decision==="resolved"?"Confirm issue resolved":"Reopen maintenance request"):decision==="confirm"?"Confirm appointment":"Request rescheduling",summary:window,command:operation,confirm_label:review?"Confirm":decision==="confirm"?"Confirm":"Request another time",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
 export class MaintenanceAppointmentAdapter implements OyiDomainActionAdapter {
   domain="maintenance";
   constructor(private context:CanonicalConversationRequestContext){}
   async execute(action:OyiAction):Promise<DomainActionAdapterExecution>{
     const s=scope(this.context), state=action.requested_state as Record<string,any>;
-    const decision=action.requested_operation==="maintenance.appointment.confirm"?"confirm":action.requested_operation==="maintenance.appointment.reschedule"?"reschedule":null;
+    const review=action.requested_operation==="maintenance.review.verify"||action.requested_operation==="maintenance.review.reopen";
+    const decision=review?(action.requested_operation.endsWith(".verify")?"resolved":"unresolved"):action.requested_operation==="maintenance.appointment.confirm"?"confirm":action.requested_operation==="maintenance.appointment.reschedule"?"reschedule":null;
     if(!s||action.actor_id!==s.actorId||action.target.estate_id!==s.estateId||action.target.home_id!==s.homeId||action.target.object_type!=="maintenance_request"||!decision||state?.decision!==decision)return {status:"provider_rejected",safe_error:{message:"Appointment authority or action mismatch."}};
+    if(review){
+      if(typeof state.expected_updated_at!=="string"||!state.expected_updated_at)return {status:"provider_rejected",safe_error:{message:"Missing review snapshot."}};
+      const response=await executeResidentMaintenanceReview({userId:s.actorId,estateId:s.estateId,homeId:s.homeId,requestId:action.target.canonical_id,decision,feedback:state.feedback,expectedUpdatedAt:state.expected_updated_at});
+      return response.httpStatus===200&&response.body.ok?{status:"provider_accepted",result:response.body}:{status:"provider_rejected",safe_error:{message:String(response.body.error||"Maintenance review rejected.")}};
+    }
     const response=await applyResidentMaintenanceAppointment({userId:s.actorId,estateId:s.estateId,homeId:s.homeId,requestId:action.target.canonical_id,body:state});
     return response.status===200&&response.body.ok?{status:"provider_accepted",result:response.body}:{status:"provider_rejected",safe_error:{message:String(response.body.error||"Appointment response rejected.")}};
   }
   async verify(action:OyiAction,execution:DomainActionAdapterExecution):Promise<DomainActionAdapterExecution>{
     const s=scope(this.context),state=action.requested_state as Record<string,any>;
     if(!s||action.actor_id!==s.actorId||action.target.estate_id!==s.estateId||action.target.home_id!==s.homeId)return {status:"unobservable"};
+    if(action.requested_operation==="maintenance.review.verify"||action.requested_operation==="maintenance.review.reopen"){
+      const expected=action.requested_operation.endsWith(".verify")?"verified":"open";
+      const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,status,verified_by_resident").eq("id",action.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("resident_id",s.actorId).maybeSingle();
+      if(error||!data||data.status!==expected||data.verified_by_resident!==(expected==="verified"))return {status:"unobservable",result:execution.result};
+      return {status:"confirmed",result:{...execution.result,status:expected},evidence:[{type:"maintenance_review_verified",status:expected}]};
+    }
     const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,appointment_status,scheduled_at,scheduled_end_at").eq("id",action.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("resident_id",s.actorId).maybeSingle();
     const expected=state.decision==="confirm"?"confirmed":"rescheduling_requested";
     if(error||!data||data.appointment_status!==expected||Date.parse(data.scheduled_at)!==Date.parse(state.scheduled_at)||Date.parse(data.scheduled_end_at)!==Date.parse(state.scheduled_end_at))return {status:"unobservable",result:execution.result};

@@ -13,6 +13,8 @@ export type SemanticOperation =
   | "approve"
   | "reject"
   | "cancel"
+  | "maintenance.review.verify"
+  | "maintenance.review.reopen"
   | "maintenance.appointment.confirm"
   | "maintenance.appointment.reschedule"
   | "maintenance.appointment.cancel"

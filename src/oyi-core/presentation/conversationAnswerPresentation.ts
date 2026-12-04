@@ -449,7 +449,7 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
   const status = cleanLabel(value.status, "unknown").replace(/_/g," ");
   const name = typeof professional.display_name === "string" ? professional.display_name.trim() : "";
   const role = typeof professional.role === "string" ? professional.role.replace(/_/g," ") : "";
-  const identity = name ? "Recorded assignee: " + residentSafeLabel(name,"Unnamed professional") + (role ? " (" + role + ")" : "") + "." : value.assigned_to ? "A professional is assigned, but their identity could not be verified." : "No professional is assigned.";
+  const identity = name ? (professional.role === "maintenance_operator" ? "Assigned maintenance operator: " + residentSafeLabel(name,"Unnamed operator") + (professional.specialization ? " (" + residentSafeLabel(professional.specialization,"Maintenance") + ")" : "") + ". Attendance has not been independently confirmed." : "Responsible Facility contact: " + residentSafeLabel(name,"Unnamed contact") + (role ? " (" + role + ")" : "") + ". The attending technician has not been confirmed.") : value.assigned_to ? "A Facility contact is assigned, but their identity could not be verified." : "No Facility contact is assigned.";
   const state = String(value.appointment_status || "");
   const start = new Date(String(value.scheduled_at || ""));
   const end = new Date(String(value.scheduled_end_at || ""));
@@ -457,7 +457,8 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
   const formatter = new Intl.DateTimeFormat("en-GB", {timeZone:"Africa/Lagos",day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
   const window = valid ? formatter.format(start) + " – " + formatter.format(end) + " (Africa/Lagos)" : "";
   let appointment = "No verified visit window is recorded.";
-  if (state === "rescheduling_requested") appointment = "Rescheduling has been requested; the previous window is no longer a confirmed upcoming visit.";
+  if (/^(completed|resolved|verified|closed|cancelled|canceled)$/i.test(status)) appointment = "There is no active visit for this completed or closed work cycle.";
+  else if (state === "rescheduling_requested") appointment = "Rescheduling has been requested; the previous window is no longer a confirmed upcoming visit.";
   else if (state === "cancelled") appointment = "The appointment was cancelled.";
   else if (valid && state === "confirmed") appointment = "Confirmed visit: " + window + ".";
   else if (valid && state === "proposed") appointment = "Proposed visit: " + window + ". Awaiting resident confirmation.";
@@ -467,7 +468,7 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
 export function buildMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
   const rows = maintenanceRequestRows(facts);
   if (!rows.length) return "I do not see any maintenance requests for this scope.";
-  const unresolved = rows.filter((row) => !/closed|resolved|completed/i.test(row.status)).length;
+  const unresolved = rows.filter((row) => !/^(closed|resolved|completed|verified|cancelled|canceled)$/i.test(row.status)).length;
   return `${rows.length} maintenance request${rows.length === 1 ? "" : "s"} are on record${unresolved ? `, ${unresolved} still unresolved` : ""}.`;
 }
 
