@@ -45,7 +45,7 @@ async function draft(context:CapabilityContext):Promise<DomainResult>{
   const date=new Intl.DateTimeFormat("en-GB",{timeZone:"Africa/Lagos",day:"numeric",month:"long",year:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
   const window=review?(decision==="resolved"?"Confirm satisfactory completion":"Reopen the existing request for further work"):date.format(new Date(row.scheduled_at))+" – "+date.format(new Date(row.scheduled_end_at))+" (Africa/Lagos)";
   const canonical={object_type:"maintenance_request",canonical_id:String(row.id),label:String(row.title),estate_id:s.estateId,home_id:s.homeId};
-  const state=review?{decision,expected_updated_at:row.updated_at,feedback:decision==="unresolved"?String(context.input.message||"").slice(0,2000):undefined}:{decision,scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at,expected_updated_at:row.updated_at};
+  const state=review?{decision,expected_updated_at:row.updated_at,feedback:String(context.input.message||"").slice(0,2000)}:{decision,scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at,expected_updated_at:row.updated_at,reason:decision==="reschedule"?String(context.input.message||"").slice(0,1000):undefined};
   const workflow=await workflowService.create({...context.resolvedTurn,capability_key:appointmentCapabilityKey,target:canonical},"awaiting_approval",{surface:"consumer",target:canonical,expires_at:new Date(Date.now()+10*60_000).toISOString()});
   const action=await actionService.create({workflow,actorId:s.actorId,target:canonical,requestedOperation:operation,requestedState:state});
   if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent action is already pending. No appointment was changed.");

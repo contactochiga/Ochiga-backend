@@ -5,6 +5,7 @@ import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { NotificationService, type NotificationType } from "../services/NotificationService";
 import { detectDuplicateMaintenanceRequest } from "../services/facilityAutomationService";
 import { randomUUID } from "crypto";
+import {hasActiveMaintenanceAuthority} from "../services/maintenanceAuthority";
 import {parseAppointmentWindow,appointmentResponseAllowed} from "../services/maintenanceAppointment";
 
 type AuthReq = Request & {
@@ -344,10 +345,21 @@ export async function executeResidentMaintenanceCreate(input:{userId:string;esta
       if(roomError)return {httpStatus:503,body:{error:"Unable to verify room"}};
       if(!room)return {httpStatus:404,body:{error:"Room not found in selected home"}};
     }
+    // Stable timeline identity makes request replay safe, including a retry after a missing audit write.
+    const recordCreation=async(request:any)=>{
+      const {error}=await supabaseAdmin.from("maintenance_request_timeline").upsert({
+        id:request.id,maintenance_request_id:request.id,estate_id:estateId,actor_id:userId,
+        action:"maintenance_created",from_status:null,to_status:"open",note:null,
+        metadata:{origin:"resident",category:request.category||null,priority:request.priority||null,room_id:request.room_id||null},
+        created_at:request.created_at
+      } as any,{onConflict:"id",ignoreDuplicates:true});
+      if(error)console.error("Maintenance creation timeline write failed",request.id);
+      return !error;
+    };
     const findExisting = async () => requestId ? await supabaseAdmin.from("maintenance_requests").select("*").eq("id",requestId).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle() : {data:null,error:null};
     const existing=await findExisting();
     if(existing.error)return {httpStatus:503,body:{error:"Unable to check request identity"}};
-    if(existing.data)return {httpStatus:200,body:{ok:true,request:existing.data,replayed:true}};
+    if(existing.data)return {httpStatus:200,body:{ok:true,request:existing.data,replayed:true,timeline_recorded:await recordCreation(existing.data)}};
     let request:any;
     try { request = await insertWithSchemaFallback<any>("maintenance_requests", {
       id:requestId,
@@ -362,8 +374,9 @@ export async function executeResidentMaintenanceCreate(input:{userId:string;esta
       priority: priority || "medium", // keep consistent with UI defaults
       status: "open",
       created_at: new Date().toISOString(),
-    }); } catch(error) { const recovered=await findExisting(); if(!recovered.error&&recovered.data)return {httpStatus:200,body:{ok:true,request:recovered.data,replayed:true}}; throw error; }
+    }); } catch(error) { const recovered=await findExisting(); if(!recovered.error&&recovered.data)return {httpStatus:200,body:{ok:true,request:recovered.data,replayed:true,timeline_recorded:await recordCreation(recovered.data)}}; throw error; }
 
+    const timelineRecorded=await recordCreation(request);
     void publishSourceIntelligenceEvent({
       source: "consumer",
       surface: "consumer",
@@ -427,7 +440,7 @@ export async function executeResidentMaintenanceCreate(input:{userId:string;esta
     });
 
     } catch { console.error("maintenance creation notification failed",request.id); }
-    return {httpStatus:200,body:{ok:true,message:"Maintenance request created",request}};
+    return {httpStatus:200,body:{ok:true,message:"Maintenance request created",request,timeline_recorded:timelineRecorded}};
 }
 
 export async function createMaintenance(req: AuthReq, res: Response) {
@@ -496,6 +509,11 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     const now=new Date().toISOString();
     const patch:Record<string,any>=compact({status,assigned_to,completion_summary,completion_proof:Array.isArray(completion_proof)?completion_proof:undefined,blocking_reason});
     const statusChanged=status!==undefined&&status!==existing.status;
+    const directCompletion=statusChanged&&["completed","resolved"].includes(status)&&!["in_progress","completed","resolved"].includes(existing.status);
+    if(directCompletion){
+      if(!await hasActiveMaintenanceAuthority(estateId,userId))return res.status(403).json({error:"Active Facility Maintenance authority required"});
+      if(!String(completion_summary||note||"").trim())return res.status(400).json({error:"Provide a completion summary or activity note for direct completion."});
+    }
     if(statusChanged){
       if(status==="accepted")patch.accepted_at=now;
       if(["completed","resolved"].includes(status))patch.completed_at=now;
@@ -519,7 +537,7 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
       patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";
     }
     if(status==="cancelled"&&statusChanged&&existing.scheduled_at){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}
-    const retiringVisit = statusChanged && ["completed","resolved","closed"].includes(status) && !!existing.scheduled_at;
+    const retiringVisit = statusChanged && ["completed","resolved","closed","cancelled"].includes(status) && !!(existing.scheduled_at||existing.scheduled_end_at);
     if(retiringVisit){patch.scheduled_at=null;patch.scheduled_end_at=null;patch.appointment_status="cancelled";}
     for(const key of Object.keys(patch)){if(JSON.stringify(patch[key])===JSON.stringify(existing[key])||(["scheduled_at","scheduled_end_at"].includes(key)&&patch[key]!=null&&Date.parse(patch[key])===Date.parse(existing[key]||"")))delete patch[key];}
     if(!Object.keys(patch).length)return res.json({message:"Already updated",request:existing,applied:false});
@@ -531,8 +549,8 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     if(!updated)return res.status(409).json({error:"Request changed. Refresh before retrying."});
     const eventType=retiringVisit?"maintenance."+status:appointmentChanged?"maintenance.appointment_"+updated.appointment_status:statusChanged?"maintenance."+status:assignmentChanged?"maintenance.assigned":"maintenance.updated";
     const changeId=randomUUID();
-    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:id,estate_id:estateId,actor_id:userId,action:eventType.replace(".","_"),from_status:existing.status,to_status:updated.status,note:note||null,metadata:{assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null,retired_visit:retiringVisit?{scheduled_at:existing.scheduled_at,scheduled_end_at:existing.scheduled_end_at,appointment_status:existing.appointment_status,reason:"work_completed"}:null,change_id:changeId}} as any);
-    const summary=retiringVisit?"Maintenance work completed. The outstanding visit is no longer required.":appointmentChanged?"Maintenance appointment "+String(updated.appointment_status).replaceAll("_"," ")+".":assignmentChanged?"Maintenance professional updated.":"Maintenance request is now "+String(updated.status).replaceAll("_"," ")+".";
+    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:id,estate_id:estateId,actor_id:userId,action:eventType.replace(".","_"),from_status:existing.status,to_status:updated.status,note:note||null,metadata:{assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null,retired_visit:retiringVisit?{scheduled_at:existing.scheduled_at,scheduled_end_at:existing.scheduled_end_at,appointment_status:existing.appointment_status,reason:status==="cancelled"?"request_cancelled":"work_completed"}:null,direct_completion:directCompletion,change_id:changeId}} as any);
+    const summary=retiringVisit?(status==="cancelled"?"Maintenance cancelled. The outstanding visit is no longer required.":"Maintenance work completed. The outstanding visit is no longer required."):appointmentChanged?"Maintenance appointment "+String(updated.appointment_status).replaceAll("_"," ")+".":assignmentChanged?"Maintenance professional updated.":"Maintenance request is now "+String(updated.status).replaceAll("_"," ")+".";
     void publishSourceIntelligenceEvent({source:"facility",surface:"facility",event_type:eventType,category:"maintenance",estate_id:estateId,home_id:updated.home_id,actor_id:userId,entity_type:"maintenance_request",entity_id:id,entity_label:updated.title||"Maintenance request",severity:"info",title:"Maintenance updated",summary,payload:{status:updated.status,assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null},occurred_at:now},{source_table:"maintenance_requests",source_event_id:id+":"+changeId});
     try{
       if(existing.resident_id)await notifyUsers([existing.resident_id],{estate_id:estateId,home_id: existing.home_id,title:"Maintenance updated",message:summary,entity_type:"maintenance",entity_id:id,membership_id:existing.membership_id||null});
@@ -629,7 +647,7 @@ export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) 
     const { data: timeline, error: timelineError } = await supabaseAdmin.from("maintenance_request_timeline").select("id,action,from_status,to_status,created_at").eq("maintenance_request_id", row.id).eq("estate_id", estateId).order("created_at", {ascending:true}).limit(200);
     if (timelineError) return res.status(503).json({error:"Unable to load request history"});
     const safeStatus = (value: unknown) => typeof value === "string" && /^[a-z_ ]{1,40}$/i.test(value) ? value : null;
-    const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:String(event.action||"").startsWith("maintenance_appointment_")?String(event.action).slice("maintenance_".length):event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : ["resident_verified","resident_reported_unresolved"].includes(event.action) ? event.action : "status_changed", created_at:event.created_at }));
+    const items = (timeline || []).map((event: any) => ({ id:event.id, from_status:safeStatus(event.from_status), to_status:safeStatus(event.to_status), action:String(event.action||"").startsWith("maintenance_appointment_")?String(event.action).slice("maintenance_".length):event.action === "maintenance_created" ? "created" : event.action === "maintenance_assigned" ? "assigned" : event.action === "maintenance_updated" ? "updated" : ["resident_verified","resident_reported_unresolved"].includes(event.action) ? event.action : "status_changed", created_at:event.created_at }));
     let room: {id:string;name:string}|null=null;
     if(row.room_id){const result=await supabaseAdmin.from("rooms").select("id,name").eq("id",row.room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();if(result.error)return res.status(503).json({error:"Unable to load request room"});room=result.data||null;}
     const technician=await verifiedMaintenanceAssignee(estateId,row.assigned_to);
@@ -663,13 +681,13 @@ export async function executeResidentMaintenanceReview(input:{userId:string;esta
     if(!["completed","resolved"].includes(String(row.status)))return {httpStatus:409,body:{error:"Only completed requests can be reviewed. Refresh the request."}};
     const now=new Date().toISOString();
     const target=decision==="resolved"?"verified":"open";
-    const patch={status:target,verified_by_resident:decision==="resolved",verified_at:decision==="resolved"?now:null,resident_rating:rating??null,resident_feedback:String(feedback||"").trim()||null,updated_at:now,...(decision==="unresolved"?{completed_at:null,closed_at:null,completion_summary:null,completion_proof:[],accepted_at:null,assigned_to:null,scheduled_at:null,scheduled_end_at:null,appointment_status:null}: {})};
+    const patch={status:target,verified_by_resident:decision==="resolved",verified_at:decision==="resolved"?now:null,resident_rating:rating??null,resident_feedback:String(feedback||"").trim()||null,updated_at:now,...(decision==="unresolved"?{completed_at:null,closed_at:null,completion_summary:null,completion_proof:[],accepted_at:null,assigned_to:null,scheduled_at:null,scheduled_end_at:null,appointment_status:null}: {scheduled_at:null,scheduled_end_at:null,appointment_status:row.scheduled_at||row.scheduled_end_at?"cancelled":row.appointment_status||null})};
     const updateQuery=supabaseAdmin.from("maintenance_requests").update(patch).eq("id",row.id).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).eq("status",row.status);
     const {data:updated,error:updateError}=await (row.updated_at ? updateQuery.eq("updated_at",row.updated_at) : updateQuery.is("updated_at",null)).select("id,status").maybeSingle();
     if(updateError)return {httpStatus:503,body:{error:"Unable to save review"}};
     if(!updated)return {httpStatus:409,body:{error:"Request changed. Refresh before reviewing."}};
     const action=decision==="resolved"?"resident_verified":"resident_reported_unresolved";
-    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:row.id,estate_id:estateId,actor_id:userId,action,from_status:row.status,to_status:target,note:String(feedback||"").trim()||null,metadata:{rating:rating??null}} as any);
+    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:row.id,estate_id:estateId,actor_id:userId,action,from_status:row.status,to_status:target,note:String(feedback||"").trim()||null,metadata:{rating:rating??null,retired_visit:row.scheduled_at||row.scheduled_end_at?{scheduled_at:row.scheduled_at,scheduled_end_at:row.scheduled_end_at,appointment_status:row.appointment_status,reason:"resident_review"}:null}} as any);
     if(timelineError)console.error("resident maintenance review timeline write failed",row.id);
     void publishSourceIntelligenceEvent({source:"consumer",surface:"consumer",event_type:`maintenance.${action}`,category:"maintenance",estate_id:estateId,home_id:homeId,actor_id:userId,entity_type:"maintenance_request",entity_id:row.id,entity_label:row.title||"Maintenance request",severity:decision==="resolved"?"info":"attention",title:decision==="resolved"?"Resident confirmed resolution":"Resident reported unresolved work",summary:"Resident reviewed completed maintenance.",payload:{status:target},occurred_at:now},{source_table:"maintenance_requests",source_event_id:`${row.id}:${action}:${now}`});
     try { const ops=await listEstateOpsUserIds(estateId); await notifyUsers(ops,{estate_id:estateId,home_id:homeId,title:"Maintenance review",message:decision==="resolved"?"Resident confirmed resolution.":"Resident reported that work remains unresolved.",entity_id:row.id,entity_type:"maintenance"}); } catch { console.error("resident maintenance review notification failed",row.id); }

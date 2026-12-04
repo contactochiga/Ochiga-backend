@@ -27,7 +27,7 @@ class Query{
  upsert(p){this.payload=structuredClone(p);return this;}
  update(p){this.patch=p;return this;} insert(p){if(this.table==="maintenance_requests"){this.newRow=structuredClone(p);return this;}return Promise.resolve({data:null,error:null});}
  async single(){if(this.newRow){if(db.maintenance_requests.some(r=>r.id===this.newRow.id))return {data:null,error:{message:"duplicate key"}};db.maintenance_requests.push(this.newRow);writes++;return {data:structuredClone(this.newRow),error:null};}return this.maybeSingle();}
- async run(){if(this.payload){const list=db[this.table]||=([]);const key=this.payload.action_id?"action_id":"workflow_id";const index=list.findIndex(r=>r[key]===this.payload[key]);if(index>=0)list[index]=this.payload;else list.push(this.payload);return {data:[structuredClone(this.payload)],error:null};}const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v));if(this.patch){if(this.table==="maintenance_requests")writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data:structuredClone(data),error:null};}
+ async run(){if(this.payload){const list=db[this.table]||=([]);const key=this.table==="maintenance_request_timeline"?"id":this.payload.action_id?"action_id":"workflow_id";const index=list.findIndex(r=>r[key]===this.payload[key]);if(index>=0)list[index]=this.payload;else list.push(this.payload);return {data:[structuredClone(this.payload)],error:null};}const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v));if(this.patch){if(this.table==="maintenance_requests")writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data:structuredClone(data),error:null};}
  then(a,b){return this.run().then(a,b);} async maybeSingle(){const r=await this.run();return {data:r.data[0]||null,error:null};}
 }
 supabaseAdmin.from=t=>new Query(t);
@@ -119,6 +119,7 @@ assert.equal(db.maintenance_requests[1].status,"open");
 assert.equal(db.maintenance_requests[1].resident_id,"resident");
 assert.equal((await createAdapter.execute(approvedCreate)).status,"provider_accepted");
 assert.equal(writes,beforeCreate+1);
+assert.equal(db.maintenance_request_timeline.filter(t=>t.maintenance_request_id===createAction.target.canonical_id&&t.action==="maintenance_created").length,1);
 assert.equal((await workflowService.advanceToTerminal(await workflowService.get(creation.metadata.workflow_id),created)).status,"completed");
 assert.notEqual(parseSemanticFrame("Show my maintenance requests").operation,"maintenance.request.create");
 console.log("Maintenance conversational execution regression passed");

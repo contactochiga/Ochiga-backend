@@ -163,6 +163,7 @@ export function capabilityDomainResultToConversationResponse(input: {
       workflow_id: input.result.metadata?.workflow_id || null,
       action_id: input.result.metadata?.action_id || null,
       workflow: workflowMetadata,
+      ...(input.result.metadata?.action && typeof input.result.metadata.action === "object" ? { action: input.result.metadata.action } : {}),
       failure_stage: typeof input.result.metadata?.failure_stage === "string" ? input.result.metadata.failure_stage : null,
       safe_error_code: typeof input.result.metadata?.safe_error_code === "string" ? input.result.metadata.safe_error_code : null,
     },
