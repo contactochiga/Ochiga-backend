@@ -530,45 +530,15 @@ export async function listThreadMessages(req: Request, res: Response) {
   });
 }
 
-export async function sendMessage(req: Request, res: Response) {
-  const user = req.user as any;
-  if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
-  if (!(await ensureMessageTables(res))) return;
-  await touchPresence(user, req);
-
-  const threadId = clean(req.params.threadId);
-  const body = clean(req.body?.body);
-  const messageType = clean(req.body?.message_type || "text").toLowerCase();
-  const metadata = typeof req.body?.metadata === "object" && req.body?.metadata ? req.body.metadata : {};
-  if (!threadId) return res.status(400).json({ error: "threadId is required" });
-  const mediaUrl = clean(metadata?.media_url);
-  const caption = clean(metadata?.caption || body);
-  if (!body && !mediaUrl) return res.status(400).json({ error: "Message body or media is required" });
-  if (body.length > 2000) return res.status(400).json({ error: "Message too long (max 2000 chars)" });
-
-  const { data: thread, error: tErr } = await getThreadById(threadId);
-  if (tErr) return res.status(500).json({ error: tErr.message });
-  if (!thread?.id) return res.status(404).json({ error: "Thread not found" });
-  try {
-    await assertThreadInActiveScope(req, user, thread);
-  } catch (error: any) {
-    return res.status(error?.statusCode || 403).json({ error: error?.message || "Unauthorized" });
-  }
-
-  const { data: member, error: mErr } = await getMember(threadId, user.id);
-  if (mErr) return res.status(500).json({ error: mErr.message });
-  if (!member?.id) return res.status(403).json({ error: "Not a member of this thread" });
-
-  if (member.muted_until && new Date(String(member.muted_until)).getTime() > Date.now()) {
-    return res.status(403).json({ error: "You are muted in this thread" });
-  }
-
+export async function persistAndDeliverDirectMessage(input: {user:any;thread:any;threadId:string;body:string;caption:string;messageType:string;metadata:Record<string,unknown>;messageId?:string}) {
+  const {user,thread,threadId,body,caption,messageType,metadata,messageId}=input;
   const { data: msg, error } = await supabaseAdmin
     .from("dm_messages")
     .insert({
+      ...(messageId ? {id:messageId} : {}),
       thread_id: threadId,
       estate_id: thread.estate_id,
-      home_id: thread.home_id || requestScope(req, user).homeId || null,
+      home_id: thread.home_id || null,
       sender_id: user.id,
       body: body || caption || null,
       message_type: ["image", "video", "file"].includes(messageType) ? messageType : "text",
@@ -577,7 +547,7 @@ export async function sendMessage(req: Request, res: Response) {
     .select("*")
     .single();
 
-  if (error) return res.status(500).json({ error: error.message });
+  if (error) throw error;
 
   await supabaseAdmin
     .from("dm_threads")
@@ -611,14 +581,7 @@ export async function sendMessage(req: Request, res: Response) {
     io?.to(`user:${uid}`).emit("dm:new", msg);
     await NotificationService.sendToUser(uid, {
       title,
-      message:
-        msg.message_type === "image"
-          ? `${senderName || "Resident"} sent an image`
-          : msg.message_type === "video"
-            ? `${senderName || "Resident"} sent a video`
-            : body.length > 90
-              ? `${body.slice(0, 90)}...`
-              : body,
+      message: `${senderName || "Resident"} sent a message`,
       type: "message",
       payload: {
         threadId,
@@ -627,7 +590,7 @@ export async function sendMessage(req: Request, res: Response) {
         message_id: msg.id,
         kind: "chat.dm",
         estate_id: thread.estate_id || null,
-        home_id: thread.home_id || requestScope(req, user).homeId || null,
+        home_id: thread.home_id || null,
       },
       routing: {
         source_type: "message",
@@ -643,7 +606,64 @@ export async function sendMessage(req: Request, res: Response) {
     });
   }
 
-  return res.json({ ok: true, message: msg });
+  return msg;
+}
+
+export async function executeGovernedDirectMessage(input:{actorId:string;estateId:string;homeId:string;threadId:string;peerId:string;body:string;messageId:string}) {
+  const {actorId,estateId,homeId,threadId,peerId,body,messageId}=input;
+  if(!body.trim()||body.length>2000||actorId===peerId)throw Object.assign(new Error("Invalid message"),{statusCode:400});
+  await assertActiveHomeMembership(actorId,estateId,homeId);
+  await assertActiveHomeMembership(peerId,estateId,homeId);
+  const [thread,member,peerMember,user]=await Promise.all([getThreadById(threadId),getMember(threadId,actorId),getMember(threadId,peerId),getUserById(actorId)]);
+  if(thread.error||member.error||peerMember.error||user.error)throw new Error("Message authority unavailable");
+  const t=thread.data,m=member.data,p=peerMember.data;
+  if(!t||t.estate_id!==estateId||t.home_id!==homeId||t.kind!=="direct"||t.is_archived||![t.user_a_id,t.user_b_id].includes(actorId)||![t.user_a_id,t.user_b_id].includes(peerId)||!m?.id||!p?.id||m.estate_id!==estateId||m.home_id!==homeId||p.estate_id!==estateId||p.home_id!==homeId||!user.data|| (m.muted_until&&Date.parse(m.muted_until)>Date.now()))throw Object.assign(new Error("Conversation no longer authorized"),{statusCode:403});
+  const existing=await supabaseAdmin.from("dm_messages").select("id,thread_id,sender_id,body,estate_id,home_id,is_hidden").eq("id",messageId).maybeSingle();
+  if(existing.error)throw existing.error;
+  if(existing.data){
+    if(existing.data.thread_id!==threadId||existing.data.sender_id!==actorId||existing.data.body!==body||existing.data.estate_id!==estateId||existing.data.home_id!==homeId||existing.data.is_hidden)throw Object.assign(new Error("Message identity mismatch"),{statusCode:409});
+    return existing.data;
+  }
+  return persistAndDeliverDirectMessage({user:user.data,thread:t,threadId,body,caption:body,messageType:"text",metadata:{},messageId});
+}
+
+export async function sendMessage(req: Request, res: Response) {
+  const user = req.user as any;
+  if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
+  if (!(await ensureMessageTables(res))) return;
+  await touchPresence(user, req);
+
+  const threadId = clean(req.params.threadId);
+  const body = clean(req.body?.body);
+  const messageType = clean(req.body?.message_type || "text").toLowerCase();
+  const metadata = typeof req.body?.metadata === "object" && req.body?.metadata ? req.body.metadata : {};
+  if (!threadId) return res.status(400).json({ error: "threadId is required" });
+  const mediaUrl = clean(metadata?.media_url);
+  const caption = clean(metadata?.caption || body);
+  if (!body && !mediaUrl) return res.status(400).json({ error: "Message body or media is required" });
+  if (body.length > 2000) return res.status(400).json({ error: "Message too long (max 2000 chars)" });
+
+  const { data: thread, error: tErr } = await getThreadById(threadId);
+  if (tErr) return res.status(500).json({ error: tErr.message });
+  if (!thread?.id) return res.status(404).json({ error: "Thread not found" });
+  try {
+    await assertThreadInActiveScope(req, user, thread);
+  } catch (error: any) {
+    return res.status(error?.statusCode || 403).json({ error: error?.message || "Unauthorized" });
+  }
+
+  const { data: member, error: mErr } = await getMember(threadId, user.id);
+  if (mErr) return res.status(500).json({ error: mErr.message });
+  if (!member?.id) return res.status(403).json({ error: "Not a member of this thread" });
+
+  if (member.muted_until && new Date(String(member.muted_until)).getTime() > Date.now()) {
+    return res.status(403).json({ error: "You are muted in this thread" });
+  }
+
+  try {
+    const msg=await persistAndDeliverDirectMessage({user,thread,threadId,body,caption,messageType,metadata});
+    return res.json({ok:true,message:msg});
+  }catch(error:any){return res.status(500).json({error:error?.message||"Message send failed"});}
 }
 
 export async function uploadMessageMedia(req: Request, res: Response) {
