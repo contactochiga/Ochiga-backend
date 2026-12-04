@@ -6,6 +6,7 @@ export type SemanticOperation =
   | "integrations.status"
   | "automation.suggest"
   | "notifications.acknowledge"
+  | "messages.send"
   | "inform"
   | "summarize"
   | "list"
