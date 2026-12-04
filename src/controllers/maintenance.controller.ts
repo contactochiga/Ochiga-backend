@@ -632,7 +632,7 @@ export async function executeResidentMaintenanceReview(input:{userId:string;esta
     const {data:membership,error:membershipError}=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
     if(membershipError)return {httpStatus:503,body:{error:"Unable to verify home access"}};
     if(!membership)return {httpStatus:404,body:{error:"Request not found"}};
-    if(!["resolved","unresolved"].includes(decision)|| (rating!=null&&(!Number.isInteger(rating)||rating<1||rating>5)) || (feedback!=null&&(typeof feedback!=="string"||feedback.length>2000)) || (decision==="unresolved"&&!String(feedback||"").trim()))return {httpStatus:400,body:{error:"Provide a valid decision, optional rating from 1 to 5, and a description if unresolved."}};
+    if((decision!=="resolved"&&decision!=="unresolved")|| (rating!=null&&(!Number.isInteger(rating)||rating<1||rating>5)) || (feedback!=null&&(typeof feedback!=="string"||feedback.length>2000)) || (decision==="unresolved"&&!String(feedback||"").trim()))return {httpStatus:400,body:{error:"Provide a valid decision, optional rating from 1 to 5, and a description if unresolved."}};
     const {data:row,error}=await supabaseAdmin.from("maintenance_requests").select("*").eq("id",requestId).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle();
     if(error)return {httpStatus:503,body:{error:"Unable to load request"}};
     if(!row)return {httpStatus:404,body:{error:"Request not found"}};
