@@ -73,7 +73,8 @@ export class MessageSendAdapter implements OyiDomainActionAdapter{
   if(!s)return {status:"unobservable"};
   try{
    const row=await supabaseAdmin.from("dm_messages").select("id,body").eq("id",state.message_id).eq("thread_id",action.target.canonical_id).eq("sender_id",s.actorId).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("is_hidden",false).maybeSingle();
-   return !row.error&&row.data?.id===state.message_id&&row.data.body===state.body?{status:"confirmed",result:{message_id:row.data.id},evidence:[{type:"message_persistence_verified"}]}:{status:"unobservable"};
+   if(row.error || !row.data || row.data.id!==state.message_id || row.data.body!==state.body)return {status:"unobservable"};
+   return {status:"confirmed",result:{message_id:row.data.id},evidence:[{type:"message_persistence_verified"}]};
   }catch{return {status:"unobservable"};}
  }
 }
