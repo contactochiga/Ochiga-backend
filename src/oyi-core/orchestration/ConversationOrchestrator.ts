@@ -23,6 +23,7 @@ import { assertNoUnverifiedGenericSuccess } from "../presentation/FallbackFirewa
 import { logger } from "../../observability/logger";
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
 import { appointmentCapabilityKey, buildMaintenanceAppointmentCapability, MaintenanceAppointmentAdapter } from "../capabilities/MaintenanceAppointmentCapability";
+import { sceneExecutionCapabilityKey, buildConsumerSceneExecutionCapability, ConsumerSceneExecutionAdapter } from "../capabilities/ConsumerSceneExecutionCapability";
 import { DeviceConversationActionAdapter } from "../domains/devices/deviceActionAdapter";
 import type { OyiWorkflow } from "../contracts/workflow";
 import { assertClaimDoesNotPromoteUnavailable, type CanonicalClaimState, type CanonicalResponseClaim } from "../contracts/evidence";
@@ -129,6 +130,7 @@ export function ensureRegistered() {
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildMaintenanceAppointmentCapability());
+  capabilityRegistry.register(buildConsumerSceneExecutionCapability());
   for (const capability of buildOfficeInternalReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildOfficeActionCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildPublicCorporateReadCapabilities()) capabilityRegistry.register(capability);
@@ -270,7 +272,8 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   const label = action.target.label || workflow.target?.label || "the selected device";
   const channel = action.target.channel_code ? ` ${action.target.channel_code.replace(/^switch_/i, "Channel ")}` : "";
   const maintenance = workflow.capability_key === appointmentCapabilityKey;
-  const desired = maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
+  const scene = workflow.capability_key === sceneExecutionCapabilityKey;
+  const desired = scene ? "run scene" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
     answer: `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.`,
@@ -283,7 +286,8 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
       workflow_id: workflow.workflow_id,
       action_id: action.action_id,
       confirmations: [{
-        type: maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
+        type: scene ? "governed_action_confirmation" : maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
+        ...(scene ? {capability_key:sceneExecutionCapabilityKey,title:"Run scene",summary:`Run ${label} with ${Number((action.requested_state as any)?.action_count||0)} configured device actions?`,confirm_label:"Run scene",cancel_label:"Cancel",expires_at:workflow.expires_at}:{}),
         workflow_id: workflow.workflow_id,
         action_id: action.action_id,
         target_id: action.target.canonical_id,
@@ -301,15 +305,16 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
 async function durableWorkflowContinuationResult(context: CanonicalConversationRequestContext, workflow: OyiWorkflow, capability: CapabilityModule): Promise<DomainResult | null> {
   const actionId = String(workflow.action_id || "");
   const maintenance = capability.key === appointmentCapabilityKey;
-  if (maintenance && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending maintenance action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
-  if (maintenance && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
+  const scene = capability.key === sceneExecutionCapabilityKey;
+  if ((maintenance || scene) && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
+  if ((maintenance || scene) && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
   if (isCancellationText(context.input.message)) {
     const action = actionId ? await actionService.get(actionId) : null;
     const cancelledAction = action && action.status === "awaiting_confirmation" ? await actionService.cancel(action, context.actor?.id || null) : null;
     const cancelled = await workflowService.cancel(workflow);
     return {
       status: "answered",
-      answer: maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
+      answer: scene ? "Cancelled. No scene actions were sent." : maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
       presentation_policy: { primary: "text", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
       metadata: { workflow_id: cancelled.workflow_id, action_id: actionId || null, workflow_status: cancelled.status, ...(cancelledAction ? { action_status: cancelledAction.status, action: { action_id: cancelledAction.action_id, status: cancelledAction.status, requested_operation: cancelledAction.requested_operation, target: { label: cancelledAction.target.label } } } : {}) },
     };
@@ -343,8 +348,9 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
       metadata: { workflow_id: workflow.workflow_id, action_id: action.action_id, reason: authority.reason },
     };
   }
+  if(scene && (action.actor_id!==context.actor?.id || action.workflow_id!==workflow.workflow_id || action.target.home_id!==context.oisContext?.home_id || action.target.estate_id!==context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at)<=Date.now())) return {status:"permission_restricted",answer:"This scene approval is no longer valid. Request a fresh review.",presentation_policy:resultPresentation("text")};
   const approved = await actionService.approve(action, context.actor?.id || null);
-  const executed = await actionService.executeWithAdapter(approved, maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
+  const executed = await actionService.executeWithAdapter(approved, scene ? new ConsumerSceneExecutionAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
     estateId: authority.scope.estate_id,
     homeId: authority.scope.home_id,
     roomId: authority.scope.room_id,
@@ -361,7 +367,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // so the chain is defined in exactly one place.
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
-  const answer = maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.request.create"?"Maintenance request submitted: ":executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
+  const answer = scene ? (executed.status==="confirmed" ? `Scene ${target} completed; all device actions were verified.` : executed.status==="unobservable" ? `Scene ${target} has an uncertain or unconfirmed outcome. Check execution history before retrying.` : `Scene ${target} did not complete successfully. ${String(executed.safe_error?.message||"")}`) : maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.request.create"?"Maintenance request submitted: ":executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
     ? `${target} command completed and was confirmed.`
     : executed.status === "unobservable"
       ? `${target} command was accepted. Oyi cannot directly observe the final physical effect, so I recorded it as unobservable.`
