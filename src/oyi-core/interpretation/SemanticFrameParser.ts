@@ -97,8 +97,9 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const maintenance = !isBusinessDomain(normalized.domain) && isExplicitMaintenanceTurn(normalized.normalized_text);
   const appointmentInstruction = maintenance ? maintenanceAppointmentInstruction(normalized.raw_text) : null;
   const explicitSceneRun = /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:run|activate|start)\s+(?:my\s+|the\s+)?(?:scene\s+.+?|.+?\s+scene)[.!]?$/i.test(normalized.raw_text.trim());
-  const operation = explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
-  const domain = explicitSceneRun ? "scenes" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
+  const lifecycle = normalized.raw_text.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i);
+  const operation = lifecycle ? (/^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : explicitSceneRun ? "scene.run" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
+  const domain = lifecycle ? "automations" : explicitSceneRun ? "scenes" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation);
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
@@ -113,6 +114,6 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     confidence: primaryEntity ? Math.max(0.75, primaryEntity.confidence) : 0.72,
     ambiguity: { required: false, reason: null, candidates: [] },
     corrections: normalized.corrections,
-    mutationIntent: explicitSceneRun || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
+    mutationIntent: Boolean(lifecycle) || explicitSceneRun || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
   };
 }
