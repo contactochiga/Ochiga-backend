@@ -1411,6 +1411,13 @@ async function claimAndRunAutomation(automation: any) {
 // (a real, pre-existing cross-surface exposure, not one this pass
 // introduces). Optional and additive: omitting ?surface= preserves the
 // exact prior behavior for any existing caller.
+// Consumer capability discovery describes only the currently executable lane.
+router.get("/automations/capabilities", requirePermission("devices.read"), async (req, res) => {
+  const scope = activeScope(req);
+  if (!scope.home_id || !scope.estate_id || !hasWatchScope(req.user!)) return res.status(403).json({ error: "Active home context required" });
+  res.json({ version: 1, surface: "consumer", scope, triggers: [{type:"schedule",schedule_types:["daily","weekdays","once"]}], conditions: [{type:"time_window",required:["start","end","timezone"]}], actions: [{type:"device_command",requires:"devices.control",validation:"canonical_device_capability"}], unsupported: ["event_trigger","presence_condition","cross_domain_action","scene_reference"], activation: "explicit", manual_test: "executes_real_actions" });
+});
+
 router.get("/automations", requirePermission("devices.read"), async (req, res) => {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
   let query = scoped(supabaseAdmin.from("consumer_automations").select("*"), req);
@@ -1597,6 +1604,8 @@ router.post("/automations/:id/test", requirePermission("devices.control"), async
       counts: result.counts || { total: 0, completed: 0, failed: 0 },
       actions: result.actions || [],
       source: "manual_test",
+      error_code: result.error_code || null,
+      error_message: result.error_message || null,
     });
   } catch (runError: any) {
     logger.error("automation_run_failed", { error: runError, automation_id: req.params.id, source: "manual_test" });
