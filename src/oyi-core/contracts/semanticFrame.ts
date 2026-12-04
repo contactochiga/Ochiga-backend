@@ -20,6 +20,7 @@ export type SemanticOperation =
   | "maintenance.appointment.reschedule"
   | "maintenance.appointment.cancel"
   | "maintenance.appointment.propose"
+  | "scene.run"
   | "device.power.on"
   | "device.power.off"
   | "device.availability"
