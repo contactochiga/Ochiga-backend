@@ -50,7 +50,7 @@ async function insertWithSchemaFallback<T>(
     lastErrorMsg = msg;
 
     const missingCol = extractMissingColumnName(msg);
-    if (missingCol && ["estate_id","home_id","room_id","resident_id","membership_id","status","title"].includes(missingCol)) throw new Error("Required maintenance schema unavailable");
+    if (missingCol && ["id","estate_id","home_id","room_id","resident_id","membership_id","status","title"].includes(missingCol)) throw new Error("Required maintenance schema unavailable");
     if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol)) {
       delete payload[missingCol];
       continue;
@@ -329,25 +329,28 @@ export async function createFacilityMaintenanceOrder(input: {
  * CONSUMER: POST /maintenance
  * Creates maintenance request and notifies facility ops + requester
  */
-export async function createMaintenance(req: AuthReq, res: Response) {
-  try {
-    const userId = req.user?.id;
-    if (!userId) return res.status(401).json({ error: "Unauthorized" });
-
-    // ✅ include category since UI sends it (schema fallback will drop if missing)
-    const { home_id, room_id, title, description, priority, category } = req.body || {};
-    const { estateId, homeId, membershipId } = await resolveEstateAndHome(req, home_id);
-
-    if (!estateId || !homeId || !membershipId) return res.status(400).json({ error: "Select an authorized home" });
-    if (typeof title !== "string" || title.trim().length < 3 || title.length > 200 || (description != null && (typeof description !== "string" || description.length > 10000))) return res.status(400).json({error:"Invalid request details"});
+export async function executeResidentMaintenanceCreate(input:{userId:string;estateId:string;homeId:string;title:unknown;description?:unknown;priority?:unknown;category?:unknown;room_id?:unknown;requestId?:string}) {
+    const {userId,estateId,homeId,title,description,priority,category,room_id,requestId}=input;
+    const {data:home,error:homeError}=await supabaseAdmin.from("homes").select("id").eq("id",homeId).eq("estate_id",estateId).maybeSingle();
+    const {data:membership,error:membershipError}=await supabaseAdmin.from("home_memberships").select("id").eq("home_id",homeId).eq("user_id",userId).eq("status","active").maybeSingle();
+    if(homeError||membershipError)return {httpStatus:503,body:{error:"Unable to verify home access"}};
+    if(!home||!membership)return {httpStatus:403,body:{error:"Select an authorized home"}};
+    const membershipId=membership.id;
+    if (typeof title !== "string" || title.trim().length < 3 || title.length > 200 || (description != null && (typeof description !== "string" || description.length > 10000))) return {httpStatus:400,body:{error:"Invalid request details"}};
 
     if (room_id != null) {
-      if (typeof room_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(room_id)) return res.status(400).json({error:"Invalid room"});
+      if (typeof room_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(room_id)) return {httpStatus:400,body:{error:"Invalid room"}};
       const {data:room,error:roomError}=await supabaseAdmin.from("rooms").select("id").eq("id",room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();
-      if(roomError)return res.status(503).json({error:"Unable to verify room"});
-      if(!room)return res.status(404).json({error:"Room not found in selected home"});
+      if(roomError)return {httpStatus:503,body:{error:"Unable to verify room"}};
+      if(!room)return {httpStatus:404,body:{error:"Room not found in selected home"}};
     }
-    const request = await insertWithSchemaFallback<any>("maintenance_requests", {
+    const findExisting = async () => requestId ? await supabaseAdmin.from("maintenance_requests").select("*").eq("id",requestId).eq("estate_id",estateId).eq("home_id",homeId).eq("resident_id",userId).maybeSingle() : {data:null,error:null};
+    const existing=await findExisting();
+    if(existing.error)return {httpStatus:503,body:{error:"Unable to check request identity"}};
+    if(existing.data)return {httpStatus:200,body:{ok:true,request:existing.data,replayed:true}};
+    let request:any;
+    try { request = await insertWithSchemaFallback<any>("maintenance_requests", {
+      id:requestId,
       estate_id: estateId,
       home_id: homeId,
       room_id: room_id || undefined,
@@ -359,7 +362,7 @@ export async function createMaintenance(req: AuthReq, res: Response) {
       priority: priority || "medium", // keep consistent with UI defaults
       status: "open",
       created_at: new Date().toISOString(),
-    });
+    }); } catch(error) { const recovered=await findExisting(); if(!recovered.error&&recovered.data)return {httpStatus:200,body:{ok:true,request:recovered.data,replayed:true}}; throw error; }
 
     void publishSourceIntelligenceEvent({
       source: "consumer",
@@ -386,6 +389,7 @@ export async function createMaintenance(req: AuthReq, res: Response) {
     // blocks the response.
     void detectDuplicateMaintenanceRequest({ id: request.id, estate_id: estateId, home_id: homeId || null, category: request.category || category || null, title: request.title || title || null, created_at: request.created_at });
 
+    try {
     const opsUserIds = await listEstateOpsUserIds(estateId);
 
     if (opsUserIds.length) {
@@ -422,11 +426,20 @@ export async function createMaintenance(req: AuthReq, res: Response) {
       entity_id: request.id,
     });
 
-    return res.json({ message: "Maintenance request created", request });
-  } catch (e: any) {
-    console.error("createMaintenance error:", e?.message || e);
-    return res.status(400).json({ error: e.message || "Failed to create maintenance" });
-  }
+    } catch { console.error("maintenance creation notification failed",request.id); }
+    return {httpStatus:200,body:{ok:true,message:"Maintenance request created",request}};
+}
+
+export async function createMaintenance(req: AuthReq, res: Response) {
+  try {
+    const userId=req.user?.id;
+    if(!userId)return res.status(401).json({error:"Unauthorized"});
+    const {home_id,room_id,title,description,priority,category}=req.body||{};
+    const {estateId,homeId,membershipId}=await resolveEstateAndHome(req,home_id);
+    if(!estateId||!homeId||!membershipId)return res.status(400).json({error:"Select an authorized home"});
+    const result=await executeResidentMaintenanceCreate({userId,estateId,homeId,room_id,title,description,priority,category});
+    return res.status(result.httpStatus).json(result.body);
+  }catch(e:any){console.error("createMaintenance error:",e?.message||e);return res.status(400).json({error:"Failed to create maintenance"});}
 }
 
 /**
