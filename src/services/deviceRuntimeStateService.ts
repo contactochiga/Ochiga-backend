@@ -309,13 +309,31 @@ export class DeviceRuntimeStateService {
   private readonly broadcast: NonNullable<DeviceRuntimeStateDependencies["broadcast"]>;
   private readonly emitSignal: NonNullable<DeviceRuntimeStateDependencies["emitSignal"]>;
   private scheduler: NodeJS.Timeout | null = null;
+  private persistenceBackoffUntil = 0;
+  private persistenceFailureStreak = 0;
+  private persistenceProbeInFlight = false;
+  private notePersistenceFailure() {
+    this.persistenceFailureStreak = Math.min(this.persistenceFailureStreak + 1, 5);
+    this.persistenceBackoffUntil = Math.max(this.persistenceBackoffUntil,
+      this.now() + Math.min(300_000, 15_000 * 2 ** (this.persistenceFailureStreak - 1)));
+  }
 
   constructor(dependencies: DeviceRuntimeStateDependencies = {}, concurrency = 5) {
     this.now = dependencies.now || Date.now;
     this.resolveDeviceRecord = dependencies.resolveDevice || defaultResolveDevice;
     this.loadSnapshotRows = dependencies.loadSnapshots || defaultLoadSnapshots;
     this.readProvider = dependencies.readProviderState || defaultReadProviderState;
-    this.persist = dependencies.persistSnapshot || defaultPersistSnapshot;
+    const persistSnapshot = dependencies.persistSnapshot || defaultPersistSnapshot;
+    this.persist = async (entry) => {
+      try {
+        await persistSnapshot(entry);
+        this.persistenceFailureStreak = 0;
+        this.persistenceBackoffUntil = 0;
+      } catch (error) {
+        this.notePersistenceFailure();
+        throw error;
+      }
+    };
     this.broadcast = dependencies.broadcast || defaultBroadcast;
     this.emitSignal = dependencies.emitSignal || (async (input) => {
       const { emitOperationalDeviceSignal } = await import("./deviceOperationalSignalService");
@@ -1140,6 +1158,7 @@ export class DeviceRuntimeStateService {
 
   private refreshActiveEntries() {
     const now = this.now();
+    if (now < this.persistenceBackoffUntil || this.persistenceProbeInFlight) return;
     let evaluated = 0;
     let suppressed = 0;
     let fresh = 0;
@@ -1185,9 +1204,12 @@ export class DeviceRuntimeStateService {
         queue: this.queue.stats(),
       });
     }
-    for (const entry of candidates) {
+    const recovering = this.persistenceFailureStreak > 0;
+    for (const entry of recovering ? candidates.slice(0, 1) : candidates) {
+      if (recovering) this.persistenceProbeInFlight = true;
       void this.refresh(entry.device, entry.dirty ? "high" : "normal", "background")
-        .catch((error) => logger.warn("device_runtime_background_refresh_failed", { error, device_id: entry.device_id }));
+        .catch(() => logger.warn("device_runtime_background_refresh_failed", { device_id: entry.device_id }))
+        .finally(() => { if (recovering) this.persistenceProbeInFlight = false; });
     }
   }
 
