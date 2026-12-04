@@ -5,6 +5,7 @@ import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { NotificationService, type NotificationType } from "../services/NotificationService";
 import { detectDuplicateMaintenanceRequest } from "../services/facilityAutomationService";
 import { randomUUID } from "crypto";
+import {hasActiveMaintenanceAuthority} from "../services/maintenanceAuthority";
 import {parseAppointmentWindow,appointmentResponseAllowed} from "../services/maintenanceAppointment";
 
 type AuthReq = Request & {
@@ -508,6 +509,11 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     const now=new Date().toISOString();
     const patch:Record<string,any>=compact({status,assigned_to,completion_summary,completion_proof:Array.isArray(completion_proof)?completion_proof:undefined,blocking_reason});
     const statusChanged=status!==undefined&&status!==existing.status;
+    const directCompletion=statusChanged&&["completed","resolved"].includes(status)&&!["in_progress","completed","resolved"].includes(existing.status);
+    if(directCompletion){
+      if(!await hasActiveMaintenanceAuthority(estateId,userId))return res.status(403).json({error:"Active Facility Maintenance authority required"});
+      if(!String(completion_summary||note||"").trim())return res.status(400).json({error:"Provide a completion summary or activity note for direct completion."});
+    }
     if(statusChanged){
       if(status==="accepted")patch.accepted_at=now;
       if(["completed","resolved"].includes(status))patch.completed_at=now;
@@ -543,8 +549,8 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     if(!updated)return res.status(409).json({error:"Request changed. Refresh before retrying."});
     const eventType=retiringVisit?"maintenance."+status:appointmentChanged?"maintenance.appointment_"+updated.appointment_status:statusChanged?"maintenance."+status:assignmentChanged?"maintenance.assigned":"maintenance.updated";
     const changeId=randomUUID();
-    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:id,estate_id:estateId,actor_id:userId,action:eventType.replace(".","_"),from_status:existing.status,to_status:updated.status,note:note||null,metadata:{assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null,retired_visit:retiringVisit?{scheduled_at:existing.scheduled_at,scheduled_end_at:existing.scheduled_end_at,appointment_status:existing.appointment_status,reason:"work_completed"}:null,change_id:changeId}} as any);
-    const summary=retiringVisit?"Maintenance work completed. The outstanding visit is no longer required.":appointmentChanged?"Maintenance appointment "+String(updated.appointment_status).replaceAll("_"," ")+".":assignmentChanged?"Maintenance professional updated.":"Maintenance request is now "+String(updated.status).replaceAll("_"," ")+".";
+    const {error:timelineError}=await supabaseAdmin.from("maintenance_request_timeline").insert({maintenance_request_id:id,estate_id:estateId,actor_id:userId,action:eventType.replace(".","_"),from_status:existing.status,to_status:updated.status,note:note||null,metadata:{assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null,retired_visit:retiringVisit?{scheduled_at:existing.scheduled_at,scheduled_end_at:existing.scheduled_end_at,appointment_status:existing.appointment_status,reason:status==="cancelled"?"request_cancelled":"work_completed"}:null,direct_completion:directCompletion,change_id:changeId}} as any);
+    const summary=retiringVisit?(status==="cancelled"?"Maintenance cancelled. The outstanding visit is no longer required.":"Maintenance work completed. The outstanding visit is no longer required."):appointmentChanged?"Maintenance appointment "+String(updated.appointment_status).replaceAll("_"," ")+".":assignmentChanged?"Maintenance professional updated.":"Maintenance request is now "+String(updated.status).replaceAll("_"," ")+".";
     void publishSourceIntelligenceEvent({source:"facility",surface:"facility",event_type:eventType,category:"maintenance",estate_id:estateId,home_id:updated.home_id,actor_id:userId,entity_type:"maintenance_request",entity_id:id,entity_label:updated.title||"Maintenance request",severity:"info",title:"Maintenance updated",summary,payload:{status:updated.status,assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null},occurred_at:now},{source_table:"maintenance_requests",source_event_id:id+":"+changeId});
     try{
       if(existing.resident_id)await notifyUsers([existing.resident_id],{estate_id:estateId,home_id: existing.home_id,title:"Maintenance updated",message:summary,entity_type:"maintenance",entity_id:id,membership_id:existing.membership_id||null});
