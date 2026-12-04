@@ -113,6 +113,9 @@ jobs:
       - name: Consumer integration read regression
         run: node scripts/consumer-integration-resilience-regression.mjs
 
+      - name: Consumer infrastructure recovery regression
+        run: node scripts/consumer-infrastructure-recovery-regression.mjs
+
       - name: Prove runtime smoke isolation
         run: node scripts/wave9-runtime-smoke-isolation-smoke.mjs
 
