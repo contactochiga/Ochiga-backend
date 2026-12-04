@@ -1555,7 +1555,7 @@ router.post("/automations", requirePermission("devices.control"), async (req, re
   res.status(201).json(data);
 });
 
-router.patch("/automations/:id", requirePermission("devices.control"), async (req, res) => {
+export async function updateResidentAutomationRoute(req:any,res:any) {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
   const updates: Record<string, any> = { updated_at: new Date().toISOString() };
   if (req.body?.surface != null) {
@@ -1580,6 +1580,9 @@ router.patch("/automations/:id", requirePermission("devices.control"), async (re
   if (req.body?.condition != null) updates.condition = req.body.condition && typeof req.body.condition === "object" ? req.body.condition : {};
   const current = await scoped(supabaseAdmin.from("consumer_automations").select("*").eq("id", req.params.id), req).maybeSingle();
   if (!current.data) return res.status(404).json({ error: "Automation not found" });
+  if(req.expectedAutomationRevision && (current.data.surface!=="consumer" || current.data.updated_at!==req.expectedAutomationRevision))return res.status(409).json({error:"Automation changed. Request a fresh review."});
+  if(updates.surface && updates.surface!==current.data.surface)return res.status(422).json({error:"Automation surface cannot be changed"});
+  if((current.data.surface||"consumer")==="consumer" && (updates.condition!==undefined||updates.enabled===true)){const check=evaluateScheduledAutomationCondition(updates.condition??current.data.condition,new Date());if(!check.ok&&check.code!=="condition_not_met")return res.status(422).json({error:check.reason,code:check.code});}
   if (req.body?.actions != null) {
     const effectiveSurface: AutomationSurface = updates.surface || current.data.surface || "consumer";
     const rawActions = Array.isArray(req.body.actions) ? req.body.actions : [];
@@ -1623,11 +1626,15 @@ router.patch("/automations/:id", requirePermission("devices.control"), async (re
   const triggerForNext = validatedTrigger || validateAutomationTrigger(current.data.trigger);
   const enabledForNext = updates.enabled == null ? current.data.enabled !== false : updates.enabled === true;
   updates.next_run_at = enabledForNext && triggerForNext.ok ? nextAutomationRunAt(triggerForNext.trigger)?.toISOString() || null : null;
-  const { data, error } = await scoped(supabaseAdmin.from("consumer_automations").update(updates).eq("id", req.params.id).select("*") as any, req).single();
+  if(updates.enabled===true && (!triggerForNext.ok || !updates.next_run_at))return res.status(422).json({error:"A valid future schedule is required to activate this automation."});
+  let mutation=scoped(supabaseAdmin.from("consumer_automations").update(updates).eq("id", req.params.id).select("*") as any, req);
+  if(req.expectedAutomationRevision)mutation=mutation.eq("updated_at",req.expectedAutomationRevision).eq("surface","consumer");
+  const {data,error}=await mutation.single();
   if (error) return res.status(404).json({ error: error.message || "Automation not found" });
   await audit(req.user!, updates.enabled === false ? "automation.paused" : "automation.updated", data.id, { enabled: data.enabled }, req);
   res.json(data);
-});
+}
+router.patch("/automations/:id", requirePermission("devices.control"), updateResidentAutomationRoute);
 
 router.delete("/automations/:id", requirePermission("devices.control"), async (req, res) => {
   if (!hasWatchScope(req.user!)) return res.status(403).json({ error: "Home or estate context required" });
