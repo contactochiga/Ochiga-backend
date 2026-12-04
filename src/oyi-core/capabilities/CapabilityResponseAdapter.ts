@@ -90,6 +90,7 @@ export function capabilityDomainResultToConversationResponse(input: {
   const sources = dedupeSources(input.evidence, input.capability);
   const firstEvidence = input.evidence[0] || null;
   const confirmationRequired = input.result.status === "awaiting_confirmation";
+  const terminalActionStatus = typeof input.result.metadata?.action_status === "string" ? input.result.metadata.action_status : input.result.metadata?.workflow_status === "cancelled" ? "cancelled" : null;
   const confirmations = Array.isArray(input.result.metadata?.confirmations) ? input.result.metadata.confirmations as Array<Record<string, unknown>> : [];
   const activeExecution = input.result.metadata?.workflow_id || input.result.metadata?.action_id
     ? {
@@ -155,8 +156,8 @@ export function capabilityDomainResultToConversationResponse(input: {
       },
     },
     execution: {
-      status: confirmationRequired ? "pending_confirmation" : "read_only",
-      current_turn_execution: false,
+      status: confirmationRequired ? "pending_confirmation" : terminalActionStatus || "read_only",
+      current_turn_execution: Boolean(terminalActionStatus && terminalActionStatus !== "cancelled"),
       capability_key: input.capability.key,
       capability_result: input.result.status,
       workflow_id: input.result.metadata?.workflow_id || null,
