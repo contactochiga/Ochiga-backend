@@ -964,7 +964,7 @@ export async function executeConsumerAutomation(input: {
   // or workflow_action (PR 3, Office). Mixed arrays are rejected at
   // creation time (see the create/update routes below), so this check
   // is a dispatch choice, not a validation gate.
-  const conditionDecision = evaluateScheduledAutomationCondition(automation.condition, new Date(source === "event" ? input.event.occurred_at : requestedAt));
+  const conditionDecision = surface === "consumer" ? evaluateScheduledAutomationCondition(automation.condition, new Date(source === "event" ? input.event.occurred_at : requestedAt)) : {ok:true as const};
   if (!conditionDecision.ok) {
     const skipped = { status: "skipped", completed_at: new Date().toISOString(), counts: { total: Array.isArray(automation.actions) ? automation.actions.length : 0, completed: 0, failed: 0 }, actions: [], error_code: conditionDecision.code, error_message: conditionDecision.reason };
     const saved = await supabaseAdmin.from("consumer_automation_runs").update(skipped as any).eq("id", runId);
@@ -1299,7 +1299,7 @@ async function automationSchedulerTick() {
   automationSchedulerRunning = true;
   const started = Date.now();
   try {
-    if(process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true") await drainConsumerAutomationEvents();
+    if(process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true") { try { await drainConsumerAutomationEvents(); } catch { logger.warn("consumer_automation_event_drain_failed",{}); } }
     const nowIso = new Date().toISOString();
     const surfaces = enabledAutomationSurfaces();
     const { data, error } = await supabaseAdmin
@@ -1395,6 +1395,8 @@ async function claimAndRunAutomation(automation: any) {
     } as any)
     .eq("id", automation.id)
     .eq("next_run_at", scheduledFor)
+    .eq("enabled", true)
+    .eq("updated_at", automation.updated_at)
     .select("*")
     .maybeSingle();
   if (!claim.data) {
@@ -1427,7 +1429,7 @@ async function claimAndRunAutomation(automation: any) {
     body: { source: "automation" },
     oisContext: { estate_id: automation.estate_id, home_id: automation.home_id },
   };
-  if(surface==="consumer") { const authority=await resolveConsumerAutomationAuthority(claim.data); actor=authority.actor; req=authority.req; }
+  if(surface==="consumer") { try { const authority=await resolveConsumerAutomationAuthority(claim.data); actor=authority.actor; req=authority.req; } catch { logger.warn("automation_run_skipped",{automation_id:automation.id,reason:"creator_authority_unavailable",surface}); return; } }
   await executeConsumerAutomation({
     automation: claim.data,
     actor,
@@ -1490,7 +1492,8 @@ router.post("/automations", requirePermission("devices.control"), async (req, re
   const triggerResult = validateAutomationTrigger(req.body?.trigger);
   if (!triggerResult.ok) return res.status(422).json({ error: triggerResult.error, code: triggerResult.code });
   const trigger = triggerResult.trigger;
-  const condition = req.body?.condition && typeof req.body.condition === "object" ? req.body.condition : {};
+  const condition = surface==="consumer" ? req.body?.condition ?? {} : req.body?.condition && typeof req.body.condition === "object" ? req.body.condition : {};
+  if(surface==="consumer"){const check=evaluateScheduledAutomationCondition(condition,new Date());if(!check.ok&&check.code!=="condition_not_met")return res.status(422).json({error:check.reason,code:check.code});}
   const rawActions = Array.isArray(req.body?.actions) ? req.body.actions : [];
   const requestedRegisteredActions = rawActions.length > 0 && rawActions.every(isRegisteredActionItem);
   const requestedWorkflowActions = rawActions.length > 0 && rawActions.every(isWorkflowActionItem);
@@ -1577,7 +1580,7 @@ export async function updateResidentAutomationRoute(req:any,res:any) {
     updates.timezone = validatedTrigger.trigger.timezone;
     updates.schedule_version = 1;
   }
-  if (req.body?.condition != null) updates.condition = req.body.condition && typeof req.body.condition === "object" ? req.body.condition : {};
+  if (req.body?.condition !== undefined) updates.condition = req.body.condition ?? {};
   const current = await scoped(supabaseAdmin.from("consumer_automations").select("*").eq("id", req.params.id), req).maybeSingle();
   if (!current.data) return res.status(404).json({ error: "Automation not found" });
   if(req.expectedAutomationRevision && (current.data.surface!=="consumer" || current.data.updated_at!==req.expectedAutomationRevision))return res.status(409).json({error:"Automation changed. Request a fresh review."});
