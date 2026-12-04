@@ -305,13 +305,13 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   if (maintenance && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
   if (isCancellationText(context.input.message)) {
     const action = actionId ? await actionService.get(actionId) : null;
-    if (action && action.status === "awaiting_confirmation") await actionService.cancel(action, context.actor?.id || null);
+    const cancelledAction = action && action.status === "awaiting_confirmation" ? await actionService.cancel(action, context.actor?.id || null) : null;
     const cancelled = await workflowService.cancel(workflow);
     return {
       status: "answered",
       answer: maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
       presentation_policy: { primary: "text", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
-      metadata: { workflow_id: cancelled.workflow_id, action_id: actionId || null, workflow_status: cancelled.status },
+      metadata: { workflow_id: cancelled.workflow_id, action_id: actionId || null, workflow_status: cancelled.status, ...(cancelledAction ? { action_status: cancelledAction.status, action: { action_id: cancelledAction.action_id, status: cancelledAction.status, requested_operation: cancelledAction.requested_operation, target: { label: cancelledAction.target.label } } } : {}) },
     };
   }
   if (!isConfirmationText(context.input.message)) return null;
@@ -370,7 +370,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     status: executed.status === "confirmed" || executed.status === "unobservable" ? "answered" : "unavailable",
     answer,
     presentation_policy: { primary: "execution", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
-    metadata: { workflow_id: terminalWorkflow.workflow_id, action_id: executed.action_id, action_status: executed.status },
+    metadata: { workflow_id: terminalWorkflow.workflow_id, workflow_status: terminalWorkflow.status, action_id: executed.action_id, action_status: executed.status, action: { action_id: executed.action_id, status: executed.status, requested_operation: executed.requested_operation, requested_state: typeof executed.requested_state === "boolean" ? executed.requested_state : null, target: { label: executed.target.label } } },
   };
 }
 
