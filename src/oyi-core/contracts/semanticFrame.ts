@@ -5,6 +5,7 @@ export type SemanticOperation =
   | "plan.review"
   | "integrations.status"
   | "automation.suggest"
+  | "notifications.acknowledge"
   | "inform"
   | "summarize"
   | "list"
