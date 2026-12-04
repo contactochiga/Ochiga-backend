@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import type { NotificationPayload } from "./NotificationService";
 
-export type NotificationCategory = "security" | "visitors" | "maintenance" | "services" | "wallet" | "proximity" | "devices" | "automation" | "community" | "intelligence";
+export type NotificationCategory = "messages" | "security" | "visitors" | "maintenance" | "services" | "wallet" | "proximity" | "devices" | "automation" | "community" | "intelligence";
 export type NotificationDecision = "activity_only" | "in_app" | "push" | "critical_push" | "digest" | "suppressed";
 
 export type NotificationPreference = {
@@ -14,9 +14,10 @@ export type NotificationPreference = {
   quiet_hours: Record<string, any>;
 };
 
-const CATEGORIES: NotificationCategory[] = ["security", "visitors", "maintenance", "services", "wallet", "proximity", "devices", "automation", "community", "intelligence"];
+const CATEGORIES: NotificationCategory[] = ["messages", "security", "visitors", "maintenance", "services", "wallet", "proximity", "devices", "automation", "community", "intelligence"];
 
 const DEFAULTS: Record<NotificationCategory, NotificationPreference> = {
+  messages: { category: "messages", push_enabled: false, in_app_enabled: true, critical_only: false, digest_mode: false, cooldown_minutes: 0, quiet_hours: {} },
   security: { category: "security", push_enabled: true, in_app_enabled: true, critical_only: false, digest_mode: false, cooldown_minutes: 5, quiet_hours: {} },
   visitors: { category: "visitors", push_enabled: true, in_app_enabled: true, critical_only: false, digest_mode: false, cooldown_minutes: 10, quiet_hours: {} },
   maintenance: { category: "maintenance", push_enabled: true, in_app_enabled: true, critical_only: false, digest_mode: false, cooldown_minutes: 30, quiet_hours: {} },
@@ -35,6 +36,7 @@ export function defaultNotificationPreferences() {
 
 export function normalizeNotificationCategory(input: any): NotificationCategory {
   const text = String(input || "").toLowerCase();
+  if (text === "messages" || text === "message" || text === "chat.dm") return "messages";
   if (/security|incident|alarm|motion|emergency|critical/.test(text)) return "security";
   if (/visitor|guest|gate|access/.test(text)) return "visitors";
   if (/maintenance|repair|ticket|support/.test(text)) return "maintenance";
@@ -47,13 +49,20 @@ export function normalizeNotificationCategory(input: any): NotificationCategory 
   return "intelligence";
 }
 
+export function categoryForNotification(notification: NotificationPayload): NotificationCategory {
+  const source = notification.routing?.source_type;
+  const kind = String(notification.payload?.kind || "");
+  if (source === "message" || notification.type === "message" || kind === "chat.dm") return "messages";
+  return normalizeNotificationCategory(`${notification.type} ${notification.title} ${notification.message} ${kind}`);
+}
+
 function severityText(notification: NotificationPayload) {
   return `${notification.type || ""} ${notification.title || ""} ${notification.message || ""} ${(notification.payload as any)?.severity || ""} ${(notification.payload as any)?.kind || ""}`.toLowerCase();
 }
 
 export function notificationKeyFor(userId: string, notification: NotificationPayload, category?: NotificationCategory) {
   const payload = notification.payload || {};
-  const cat = category || normalizeNotificationCategory(`${notification.type} ${notification.title} ${notification.message} ${(payload as any).kind}`);
+  const cat = category || categoryForNotification(notification);
   const entity = notification.entityId || (payload as any).visitor_id || (payload as any).request_id || (payload as any).device_id || (payload as any).transaction_id || (payload as any).post_id || (payload as any).home_id || "general";
   const kind = String((payload as any).kind || notification.type || cat).replace(/\s+/g, "_");
   return `${cat}:${userId}:${entity}:${kind}`.slice(0, 240);
@@ -108,14 +117,14 @@ async function recentlyDecided(userId: string, key: string, cooldownMinutes: num
 
 export async function decideNotification(userId: string, notification: NotificationPayload) {
   const payload = notification.payload || {};
-  const category = normalizeNotificationCategory(`${notification.type} ${notification.title} ${notification.message} ${(payload as any).kind}`);
+  const category = categoryForNotification(notification);
   const preference = await loadPreference(userId, category);
   const key = String((payload as any).notification_key || notificationKeyFor(userId, notification, category));
-  const critical = isCritical(notification);
+  const critical = category !== "messages" && isCritical(notification);
   let decision: NotificationDecision = "in_app";
   let reason = "default_in_app";
 
-  if (isSelfInitiatedNormal(notification)) {
+  if (category !== "messages" && isSelfInitiatedNormal(notification)) {
     decision = "activity_only";
     reason = "self_initiated_activity";
   } else if (critical) {
@@ -127,7 +136,7 @@ export async function decideNotification(userId: string, notification: Notificat
   } else if (preference.critical_only) {
     decision = preference.in_app_enabled ? "in_app" : "activity_only";
     reason = "critical_only_preference";
-  } else if (preference.push_enabled && ["visitors", "maintenance", "services", "wallet", "proximity", "security"].includes(category)) {
+  } else if (preference.push_enabled && ["messages", "visitors", "maintenance", "services", "wallet", "proximity", "security"].includes(category)) {
     decision = "push";
     reason = "attention_category";
   } else if (preference.in_app_enabled) {
