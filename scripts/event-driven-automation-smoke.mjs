@@ -9,6 +9,9 @@
 // lockdown/wallet execution) was introduced.
 import fs from "node:fs";
 import path from "node:path";
+import assert from "node:assert/strict";
+import ts from "typescript";
+import vm from "node:vm";
 
 const root = process.cwd();
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
@@ -136,3 +139,41 @@ if (failures.length) {
   process.exit(1);
 }
 console.log("Event-driven automation smoke passed.");
+
+function loadConditionModule(source, dependencies={}) {
+ const exports={};
+ const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ vm.runInNewContext(compiled,{exports,Intl,Date,require:(key)=>{if(!Object.hasOwn(dependencies,key)) throw new Error("Unexpected import "+key);return dependencies[key];}});
+ return exports;
+}
+const scheduled=loadConditionModule(read("src/services/scheduledAutomationConditions.ts"));
+const {evaluateAutomationConditions:evaluate}=loadConditionModule(conditionEvaluator,{"./scheduledAutomationConditions":scheduled});
+const event={estate_id:"estate-1",home_id:"home-1",severity:"warning",occurred_at:"2026-12-04T11:00:00Z",metadata:{payload:{temperature:35}}};
+const check=async (condition,expected,override={})=>assert.equal((await evaluate([condition],{...event,...override})).ok,expected);
+assert.equal((await evaluate([],event)).ok,true);
+await check({type:"severity_at_least",severity:"attention"},true);
+await check({type:"severity_at_least",severity:"invalid"},false);
+await check({type:"severity_at_least",severity:"info"},false,{severity:null});
+await check({type:"field_threshold",field:"temperature",op:"gte",value:30},true);
+await check({type:"field_threshold",field:"temperature",op:"gte",value:40},false);
+await check({type:"field_threshold",field:"temperature",op:"lte",value:40},false,{metadata:{payload:{temperature:null}}});
+await check({type:"field_threshold",field:"temperature",op:"invalid",value:40},false);
+await check({type:"time_window",start:"12:00",end:"13:00",timezone:"Africa/Lagos"},true);
+await check({type:"time_window",start:"11:00",end:"12:00",timezone:"Africa/Lagos"},false);
+await check({type:"time_window",start:"12:00",end:"13:00",timezone:"invalid"},false);
+await check({type:"building_occupied",building_id:"building-1",occupied:false},false);
+await check({type:"indoor_sensor_threshold",home_id:"home-1",metric:"temperature",op:"gte",value:30},false);
+await check({type:"unknown"},false);
+await check(null,false);
+console.log("Event condition safety regression passed.");
+
+const triggerModule=loadConditionModule(triggerRegistry);
+const {matchConsumerAutomationEvent:match}=loadConditionModule(read("src/services/consumerAutomationEventContract.ts"),{"../intelligence-core/triggerRegistry":triggerModule});
+const rule={estate_id:"estate-1",home_id:"home-1",enabled:true,surface:"consumer",trigger:{type:"event",event_type:"maintenance.completed"}};
+const sourceEvent={id:"event-1",estate_id:"estate-1",home_id:"home-1",event_type:"maintenance.completed",metadata:{}};
+assert.equal(match(rule,sourceEvent).occurrenceKey,"event:event-1");
+assert.equal(match(rule,sourceEvent).occurrenceKey,match(rule,sourceEvent).occurrenceKey);
+for(const patch of [{home_id:null},{home_id:"home-2"},{estate_id:"estate-2"},{id:""},{metadata:{automation_origin:true}},{event_type:"device.online"}]) assert.equal(match(rule,{...sourceEvent,...patch}).ok,false);
+assert.equal(match({...rule,enabled:false},sourceEvent).ok,false);
+assert.equal(match({...rule,surface:"facility"},sourceEvent).ok,false);
+console.log("Consumer event scope and occurrence contract regression passed.");
