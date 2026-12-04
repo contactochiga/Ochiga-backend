@@ -243,6 +243,7 @@ export function isExplicitMaintenanceTurn(message: string) {
 // questions and bare workflow approvals. No generic "confirm" mutation.
 export function maintenanceAppointmentInstruction(message: string) {
   const value = message.trim().replace(/^oyi[,:]?\s*/i,"").replace(/^please\s+/i,"");
+  if (/^(?:(?:can|could) you\s+)?(?:report|create|submit|log|raise|file)\s+(?:a\s+|an\s+|new\s+|a new\s+)?(?:maintenance(?:\s+(?:issue|request|problem|fault))?|repair request|work order)\b/i.test(value)) return "maintenance.request.create" as const;
   if (isExplicitMaintenanceTurn(value) && !/\b(?:appointment|visit)\b/i.test(value) && !/^(?:do not|don't|never|how|when|why|what|who|is|has|was|did|should|can i)\b/i.test(value)) {
     if (/^(?:(?:can|could) you\s+)?(?:reopen|report unresolved)\b/i.test(value) || /\b(?:issue|problem)\s+(?:still persists|is still unresolved)\b/i.test(value)) return "maintenance.review.reopen" as const;
     if (/^(?:(?:can|could) you\s+)?(?:confirm|verify|accept)\b.*\b(?:resolved|resolution|completion|completed (?:work|maintenance(?: request)?|repair(?: request)?|work order)|fixed)\b/i.test(value) && !/\b(?:not|unresolved|still|never)\b/i.test(value)) return "maintenance.review.verify" as const;
