@@ -619,7 +619,7 @@ export async function sendMessage(req: Request, res: Response) {
             : body.length > 90
               ? `${body.slice(0, 90)}...`
               : body,
-      type: "system",
+      type: "message",
       payload: {
         threadId,
         thread_id: threadId,
