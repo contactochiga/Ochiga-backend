@@ -84,6 +84,8 @@ function runtimeAuthCacheKey(decoded: AuthUser) {
   return [claims.id, claims.role, claims.estate_id || "", claims.home_id || "", claims.iat || "", claims.session_id || ""].join(":");
 }
 
+class IdentityNotFoundError extends Error {}
+
 async function loadUserContext(decoded: AuthUser): Promise<AuthUser> {
   if (!decoded?.id) return decoded;
 
@@ -93,7 +95,8 @@ async function loadUserContext(decoded: AuthUser): Promise<AuthUser> {
     .eq("id", decoded.id)
     .maybeSingle();
 
-  if (error || !data) throw new Error("Authenticated identity unavailable");
+  if (error) throw new Error("Authenticated identity unavailable");
+  if (!data) throw new IdentityNotFoundError("Authenticated identity not found");
 
   const role = ((data as any)?.role || decoded.role) as UserRole;
   const permissionScopes = Array.isArray((data as any)?.permission_scopes)
@@ -186,7 +189,19 @@ async function verifyToken(req: Request, res: Response, allowRuntimeReadCache = 
       return null;
     }
 
-    const hydrated = await hydrateUserContext(decoded, allowRuntimeReadCache);
+    let hydrated: AuthUser;
+    try {
+      hydrated = await hydrateUserContext(decoded, allowRuntimeReadCache);
+    } catch (err) {
+      if (err instanceof IdentityNotFoundError) {
+        res.status(401).json({ error: "Authenticated identity not found" });
+      } else {
+        console.warn("Authentication authority temporarily unavailable");
+        res.setHeader("Retry-After", "5");
+        res.status(503).json({ error: "Authentication temporarily unavailable", code: "AUTH_DEPENDENCY_UNAVAILABLE" });
+      }
+      return null;
+    }
     // Do not permit a request to reuse another home’s permission snapshot.
     const source = req.method === "GET" ? req.query : req.body || {};
     const context = (source as any).context || {};
