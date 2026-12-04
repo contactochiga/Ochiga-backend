@@ -284,6 +284,67 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
   const walletEvidence = [readRequirement("wallet", "wallet_transaction")];
   return [
     readModule({
+      key: "devices.integrations.read",
+      domain: "devices",
+      operations: ["integrations.status"],
+      supportedSurfaces: ["consumer"],
+      permissions: ["devices.read"],
+      scopeRequirements: [...homeScope, ...estateScope],
+      evidenceRequirements: [readRequirement("devices", "integration_status")],
+      supports: (frame) => String(frame.operation) === "integrations.status" && !frame.mutationIntent,
+      collect: async (context) => {
+        const actor = context.actor;
+        const home = context.oisContext?.home_id;
+        const estate = context.oisContext?.estate_id;
+        if (!actor?.id || context.oisContext?.actor_id !== actor.id || !home || !estate ||
+            context.resolvedTurn.scope.home_id !== home || context.resolvedTurn.scope.estate_id !== estate) return [];
+        const fact = (statement: string, available: boolean, value: unknown) => evidenceFromFact({
+          fact_id: "integration-status:" + context.resolvedTurn.request_id,
+          domain: "devices", fact_type: "integration_status",
+          scope: { estate_id: estate, home_id: home, room_id: null },
+          statement, value, previous_value: null, occurred_at: null,
+          observed_at: new Date().toISOString(), source_type: "database",
+          source_id: null, truth_state: available ? "confirmed" : "unavailable",
+          confidence: available ? 0.9 : 0, freshness: available ? "fresh" : "unavailable",
+          permissions: ["devices.read"], privacy_class: "household_private", evidence: [],
+        } as IntelligenceFact);
+        try {
+          const membership = await supabaseAdmin.from("home_memberships").select("id,homes(estate_id)")
+            .eq("user_id", actor.id).eq("home_id", home).eq("status", "active").maybeSingle();
+          if (membership.error) throw membership.error;
+          const joined = (membership.data as any)?.homes;
+          if (!membership.data?.id || (Array.isArray(joined) ? joined[0]?.estate_id : joined?.estate_id) !== estate) return [];
+          // Do not use the legacy lazy-hydration helper here: a conversational read must not write or infer a household link from an account-wide record.
+          const rows = await supabaseAdmin.from("provider_connections")
+            .select("provider,status,last_successful_sync_at")
+            .eq("owner_user_id", actor.id).eq("home_id", home).eq("estate_id", estate)
+            .eq("home_membership_id", membership.data.id).is("disconnected_at", null).limit(100);
+          if (rows.error) throw rows.error;
+          const labels: Record<string,string> = {tuya:"Tuya / Smart Life",alexa:"Alexa",google_assistant:"Google Assistant",apple_home:"Apple Home",oyi_edge:"Oyi Edge"};
+          const details = Object.entries(labels).map(([provider,label]) => {
+            const matches = (rows.data || []).filter(row => row.provider === provider);
+            if (!matches.length) return label + ": no active home-scoped link verified";
+            if (matches.length > 1) return label + ": multiple link records; health unverified";
+            const row = matches[0];
+            const missing = provider === "tuya" && !(process.env.TUYA_ACCESS_ID && process.env.TUYA_ACCESS_SECRET);
+            const sync = row.last_successful_sync_at && Number.isFinite(Date.parse(row.last_successful_sync_at)) ? "; last successful sync " + new Date(row.last_successful_sync_at).toISOString() : "";
+            return label + ": " + (missing ? "link recorded; backend credentials missing" : row.status === "degraded" ? "link recorded; degraded" : row.status === "active" ? "link recorded; live reachability unverified" : "link recorded; status unverified") + sync;
+          });
+          return [fact(details.join(". ") + ". Watch connection requires client-side verification. Provider links do not prove devices are online.", true, null)];
+        } catch {
+          return [fact("Integration records are temporarily unavailable. I cannot verify which systems are connected.", false, null)];
+        }
+      },
+      answer: (_context, evidence) => {
+        const facts = factsFromEvidence(evidence);
+        const fact = facts[0];
+        return { status: !fact ? "permission_restricted" : fact.truth_state === "unavailable" ? "unavailable" : "answered",
+          answer: fact?.statement || "Select an authorized home to review connected systems.",
+          presentation_policy: resultPresentation("text") };
+      },
+      primary: "text",
+    }),
+    readModule({
       key: "global.capabilities.read",
       domain: "global",
       operations: ["inform", "list"],
