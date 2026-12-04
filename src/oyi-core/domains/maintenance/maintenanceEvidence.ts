@@ -18,7 +18,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 }
 
 export function isUnresolvedMaintenanceStatus(value: unknown) {
-  return !/closed|resolved|completed/i.test(text(value));
+  return !["closed", "resolved", "completed", "verified", "cancelled", "canceled"].includes(text(value).toLowerCase());
 }
 
 // Legacy context-derived accessors — retained for any presentation code that
@@ -102,6 +102,11 @@ function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<type
       assigned_to: text(row.assigned_to) || null,
       created_at: row.created_at || null,
       updated_at: row.updated_at || null,
+      scheduled_at: row.scheduled_at || null,
+      scheduled_end_at: row.scheduled_end_at || null,
+      appointment_status: row.appointment_status || null,
+      completed_at: row.completed_at || null,
+      verified_by_resident: row.verified_by_resident === true,
     },
     previous_value: null,
     occurred_at: text(row.created_at) || null,
@@ -148,7 +153,7 @@ export async function loadMaintenanceRequestFacts(
     // since maintenanceFromRow never reads it.
     let query = supabaseAdmin
       .from("maintenance_requests")
-      .select("id,estate_id,home_id,room_id,user_id,title,description,category,priority,status,assigned_to,created_at,updated_at")
+      .select("id,estate_id,home_id,room_id,user_id,title,description,category,priority,status,assigned_to,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status,completed_at,verified_by_resident")
       .order("created_at", { ascending: false })
       .limit(50);
     query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("home_id", scope.home_id);
