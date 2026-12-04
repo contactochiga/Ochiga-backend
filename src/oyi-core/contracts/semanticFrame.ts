@@ -3,6 +3,8 @@ import type { OyiDomain } from "../runtime/languageUnderstanding";
 export type SemanticOperation =
   | "memory.recall"
   | "plan.review"
+  | "integrations.status"
+  | "automation.suggest"
   | "inform"
   | "summarize"
   | "list"
