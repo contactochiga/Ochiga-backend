@@ -465,6 +465,9 @@ export async function persistCanonicalConversationTurn(input: {
       metadata: {
         truth,
         operational_object: object,
+        // Only persist the explicit governed presentation allowlist; never raw provider payloads.
+        confirmations: (Array.isArray(response.confirmations) ? response.confirmations : []).filter((item: any) => item?.type === "governed_action_confirmation").map((item: any) => Object.fromEntries(["type","workflow_id","action_id","capability_key","target_type","label","title","summary","confirm_label","cancel_label","expires_at"].filter(key => typeof item[key] === "string").map(key => [key,item[key]]))),
+        display_mode: response.display_mode,
         canonical_response_authoritative: true,
         single_authoritative_response: true,
         response_id: canonicalResponseId,
