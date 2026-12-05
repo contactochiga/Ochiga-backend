@@ -54,7 +54,13 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
      const devices=data.filter(d=>String(d.room_id)===String(matched[0].id));
      const trigger=canonicalConsumerSchedule({type:"schedule",schedule_type:"daily",local_time:roomLighting.local_time,timezone:zone},zone);
      if(!trigger)return result("answered","The schedule or timezone is invalid. Nothing was saved.");
-     const canonical=await resolveRoomLightingActions(authority.req,devices,roomLighting.desired);
+     let canonical;
+     try { canonical=await resolveRoomLightingActions(authority.req,devices,roomLighting.desired); }
+     catch {
+       const candidates=data.filter(d=>normalize(d.name).includes(normalize(roomLighting.room)) && /\b(?:switch|lights?|gang|lamp|bulb)\b/i.test(String(d.name||"").replace(/(\d)gang/gi,"$1 gang")));
+       const names=candidates.slice(0,8).map(d=>String(d.name)+" ("+(rooms.data.find(r=>String(r.id)===String(d.room_id))?.name||"unassigned room")+")").join("; ");
+       return result("answered","I have your schedule: every day at "+roomLighting.local_time+" ("+zone+"). I cannot verify the lighting channels assigned to "+matched[0].name+"."+ (names?" Possible switches: "+names+".":"")+" Open Automation > Create automation and select the exact lighting channels, or correct their room assignments and lighting labels in Devices. No automation was saved and no device was operated.");
+     }
      proposal={name:(String(matched[0].name)+" lights "+(roomLighting.desired?"on":"off")+" "+roomLighting.local_time).slice(0,80),surface:"consumer" as const,enabled:false,trigger,condition:{},actions:canonical.map(a=>({device_id:a.device_id,command:a.command}))};
    }else{
    const parsed=await nluToAutomation(message,{devices:data.map(d=>({id:d.id,name:d.name})),homes:[{id:s.homeId}],estates:[{id:s.estateId}]});
