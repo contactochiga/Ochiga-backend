@@ -11,8 +11,8 @@ import { resultPresentation } from "./ReadCapabilityModules";
 import { randomUUID } from "crypto";
 import { nluToAutomation } from "../../utils/ai";
 import { isTechnicalDeviceHiddenFromResidents } from "../../services/deviceInventoryVisibility";
-import { canonicalizeSceneActions } from "../../routes/scenes";
-import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule } from "../../services/consumerAutomationProposal";
+import { canonicalizeSceneActions, resolveRoomLightingActions } from "../../routes/scenes";
+import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, parseDailyRoomLighting } from "../../services/consumerAutomationProposal";
 export const automationLifecycleCapabilityKey="automations.lifecycle.confirmed";
 export function parseAutomationLifecycle(message:string){
  const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+(.+?)|(.+?)\s+automation)[.!]?$/i);
@@ -36,10 +36,23 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
  if(error||!rows?.length||rows.length>500)return result("unavailable","Could not verify the complete device inventory for this home.");
  const data=rows.filter(d=>!isTechnicalDeviceHiddenFromResidents(d));
  const message=String(context.input.message||"");
+ const roomLighting=parseDailyRoomLighting(message);
  const zone=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
  if(!zone)return result("answered","What timezone should I use for this automation? For example, Africa/Lagos. Include it with the original schedule and device request. Nothing has been saved.");
  let proposal;
  try{
+   if(roomLighting){
+     const rooms=await supabaseAdmin.from("rooms").select("id,name").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(501);
+     if(rooms.error||!rooms.data||rooms.data.length>500)return result("unavailable","Could not verify the room inventory.");
+     const normalize=(v:unknown)=>String(v||"").trim().toLowerCase().replace(/\s+/g," ");
+     const matched=rooms.data.filter(room=>normalize(room.name)===normalize(roomLighting.room));
+     if(matched.length!==1)return result("answered","I need a unique room name in this home. Nothing was saved.");
+     const devices=data.filter(d=>String(d.room_id)===String(matched[0].id));
+     const trigger=canonicalConsumerSchedule({type:"schedule",schedule_type:"daily",local_time:roomLighting.local_time,timezone:zone},zone);
+     if(!trigger)return result("answered","The schedule or timezone is invalid. Nothing was saved.");
+     const canonical=await resolveRoomLightingActions(authority.req,devices,roomLighting.desired);
+     proposal={name:(String(matched[0].name)+" lights "+(roomLighting.desired?"on":"off")+" "+roomLighting.local_time).slice(0,80),surface:"consumer" as const,enabled:false,trigger,condition:{},actions:canonical.map(a=>({device_id:a.device_id,command:a.command}))};
+   }else{
    const parsed=await nluToAutomation(message,{devices:data.map(d=>({id:d.id,name:d.name})),homes:[{id:s.homeId}],estates:[{id:s.estateId}]});
    proposal=buildPausedConsumerAutomationProposal(parsed,data,zone);
    if(!proposal)return result("answered","I need a supported schedule and an exact device power action. Nothing was saved.");
@@ -48,14 +61,14 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
    const canonical=await canonicalizeSceneActions(authority.req,proposal.actions);
    if(canonical.length!==proposal.actions.length)return result("unavailable","Could not verify all requested actions.");
    proposal={...proposal,actions:canonical.map(a=>({device_id:a.device_id,command:a.command}))};
+   }
  }catch{return result("unavailable","Could not prepare a validated automation proposal. Check the device and schedule. Nothing was saved.");}
  const target={object_type:"automation",canonical_id:randomUUID(),label:proposal.name,estate_id:s.estateId,home_id:s.homeId};
  const workflow=await workflowService.create({...context.resolvedTurn,capability_key:automationLifecycleCapabilityKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+10*60_000).toISOString()});
  const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"automation.create",requestedState:proposal});
  if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent creation is already pending.");
  await workflowService.attachAction(workflow,action.action_id);
- const device=data.find(d=>d.id===proposal.actions[0].device_id);
- const summary=JSON.stringify(proposal.trigger)+"; "+String(device?.name||"Selected device")+" "+JSON.stringify(proposal.actions[0].command)+". Saved paused; no devices will operate.";
+ const summary=JSON.stringify(proposal.trigger)+"; "+proposal.actions.map(a=>String(data.find(d=>d.id===a.device_id)?.name||"Selected device")+" "+JSON.stringify(a.command)).join("; ")+". Saved paused; no devices will operate.";
  return {status:"awaiting_confirmation",answer:"Save "+proposal.name+" as a paused automation? "+summary,actions:[{action_type:"approval",label:"Save paused automation",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:automationLifecycleCapabilityKey,target_id:target.canonical_id,target_type:"automation",label:target.label,title:"Save paused automation",summary,command:"automation.create",confirm_label:"Save",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
 async function editDeviceActionDraft(context:CapabilityContext):Promise<DomainResult>{
