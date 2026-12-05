@@ -39,3 +39,17 @@ assert.equal(selectRoomDeviceCandidate(candidates,"Living room"),null);
 assert.equal(selectRoomDeviceCandidate([...candidates,{...candidates[0],id:"duplicate"}],"3Gang Living room"),null);
 assert.equal(selectRoomDeviceCandidate(candidates,"TV"),null);
 console.log("PASS DT3 room conflict fixture, exact selection and non-lighting exclusions");
+
+const {sameConsumerSchedule,sameAutomationRevision,describeScheduledAutomation}=require("../dist/services/consumerAutomationProposal.js");
+const approved={type:"schedule",schedule_type:"daily",local_time:"21:30",timezone:"Africa/Lagos"};
+const persisted={type:"schedule",timezone:"Africa/Lagos",local_time:"21:30",schedule_type:"daily"};
+assert.equal(sameConsumerSchedule(persisted,approved),true);
+assert.equal(sameConsumerSchedule({...persisted,local_time:"21:31"},approved),false);
+assert.equal(sameConsumerSchedule({...persisted,timezone:"UTC"},approved),false);
+assert.equal(sameAutomationRevision("2026-12-05T13:12:36.636316+00:00","2026-12-05T13:12:36.636316Z"),true);
+assert.equal(sameAutomationRevision("2026-12-05T13:12:36.636316+00:00","2026-12-05T13:12:36.636317Z"),false);
+const description=describeScheduledAutomation(approved,[{device_id:"gang",command:{switch_1:false}},{device_id:"gang",command:{switch_2:false}}],inventory);
+assert.match(description,/Every day at 9:30 PM/);
+assert.match(description,/Channel 1 — Turn off/);
+assert.doesNotMatch(description,/[{}]|switch_1|false/);
+console.log("PASS JSONB order independent schedule verification and resident confirmation presentation");
