@@ -510,7 +510,7 @@ export async function resolveRoomLightingActions(req:any, devices:any[], desired
     if(sceneDeviceFamily(device,summary)!=="switch")continue;
     const channels=controllableChannels(summary);
     const lighting=(value:unknown)=>/\b(?:lights?|lighting|lamps?|bulbs?|chandelier|downlights?|spotlights?)\b/i.test(String(value||"").replace(/[_-]/g," "));
-    const named=channels.filter(channel=>lighting(channel.name));
+    const named=channels.filter((channel: {name:string;code:string})=>lighting(channel.name));
     if(named.length){
       for(const channel of named)actions.push({device_id:String(device.id),command:{[channel.code]:desired}});
     }else if(lighting(device.name)||/^(light|lighting|bulb|lamp)$/i.test(String(summary?.device_family||device.type||""))){
