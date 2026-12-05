@@ -24,6 +24,7 @@ import { logger } from "../../observability/logger";
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
 import { appointmentCapabilityKey, buildMaintenanceAppointmentCapability, MaintenanceAppointmentAdapter } from "../capabilities/MaintenanceAppointmentCapability";
 import { messageSendKey, buildMessageSendCapability, MessageSendAdapter } from "../capabilities/MessageSendCapability";
+import { automationLifecycleCapabilityKey, buildConsumerAutomationLifecycleCapability, ConsumerAutomationLifecycleAdapter } from "../capabilities/ConsumerAutomationLifecycleCapability";
 import { notificationAckKey, buildNotificationAckCapability, NotificationAckAdapter } from "../capabilities/NotificationAckCapability";
 import { DeviceConversationActionAdapter } from "../domains/devices/deviceActionAdapter";
 import type { OyiWorkflow } from "../contracts/workflow";
@@ -127,6 +128,7 @@ export function ensureRegistered() {
   if (registered) return;
   capabilityRegistry.register(buildPlanStudioCapability());
   capabilityRegistry.register(buildAutomationSuggestionCapability());
+  capabilityRegistry.register(buildConsumerAutomationLifecycleCapability());
   capabilityRegistry.register(buildMemoryRecallCapability());
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
@@ -276,7 +278,8 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   const maintenance = workflow.capability_key === appointmentCapabilityKey;
   const notification = workflow.capability_key === notificationAckKey;
   const message = workflow.capability_key === messageSendKey;
-  const desired = message ? "send the reviewed message" : notification ? "mark as read" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
+  const automation = workflow.capability_key === automationLifecycleCapabilityKey;
+  const desired = automation ? action.requested_operation.replace("automation.", "") + " automation" : message ? "send the reviewed message" : notification ? "mark as read" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
     answer: `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.`,
@@ -289,8 +292,8 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
       workflow_id: workflow.workflow_id,
       action_id: action.action_id,
       confirmations: [{
-        type: (notification || message) ? "governed_action_confirmation" : maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
-        ...(message ? {capability_key:messageSendKey,title:"Send message",summary:String((action.requested_state as any)?.body || ""),confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at} : notification ? {capability_key:notificationAckKey,title:"Mark notification as read",summary:label,confirm_label:"Mark as read",cancel_label:"Cancel",expires_at:workflow.expires_at} : {}),
+        type: (automation || notification || message) ? "governed_action_confirmation" : maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
+        ...(automation ? {capability_key:automationLifecycleCapabilityKey,title:desired,summary:label + " · " + JSON.stringify(action.requested_state),confirm_label:"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : message ? {capability_key:messageSendKey,title:"Send message",summary:String((action.requested_state as any)?.body || ""),confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at} : notification ? {capability_key:notificationAckKey,title:"Mark notification as read",summary:label,confirm_label:"Mark as read",cancel_label:"Cancel",expires_at:workflow.expires_at} : {}),
         workflow_id: workflow.workflow_id,
         action_id: action.action_id,
         target_id: action.target.canonical_id,
@@ -310,15 +313,16 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   const maintenance = capability.key === appointmentCapabilityKey;
   const notification = capability.key === notificationAckKey;
   const message = capability.key === messageSendKey;
-  if ((maintenance || notification || message) && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
-  if ((maintenance || notification || message) && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
+  const automation = capability.key === automationLifecycleCapabilityKey;
+  if ((automation || maintenance || notification || message) && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
+  if ((automation || maintenance || notification || message) && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
   if (isCancellationText(context.input.message)) {
     const action = actionId ? await actionService.get(actionId) : null;
     const cancelledAction = action && action.status === "awaiting_confirmation" ? await actionService.cancel(action, context.actor?.id || null) : null;
     const cancelled = await workflowService.cancel(workflow);
     return {
       status: "answered",
-      answer: message ? "Cancelled. No message was sent." : notification ? "Cancelled. No notification was changed." : maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
+      answer: automation ? "Cancelled. No automation was changed." : message ? "Cancelled. No message was sent." : notification ? "Cancelled. No notification was changed." : maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
       presentation_policy: { primary: "text", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
       metadata: { workflow_id: cancelled.workflow_id, action_id: actionId || null, workflow_status: cancelled.status, ...(cancelledAction ? { action_status: cancelledAction.status, action: { action_id: cancelledAction.action_id, status: cancelledAction.status, requested_operation: cancelledAction.requested_operation, target: { label: cancelledAction.target.label } } } : {}) },
     };
@@ -333,7 +337,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
       metadata: { workflow_id: workflow.workflow_id, action_id: actionId || null },
     };
   }
-  if ((notification || message) && (action.actor_id !== context.actor?.id || action.workflow_id !== workflow.workflow_id || action.capability_key !== capability.key || action.target.canonical_id !== workflow.target?.canonical_id || action.target.home_id !== context.oisContext?.home_id || action.target.estate_id !== context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at) <= Date.now())) return {status:"permission_restricted",answer:"This communication confirmation is no longer valid.",presentation_policy:resultPresentation("text")};
+  if ((automation || notification || message) && (action.actor_id !== context.actor?.id || action.workflow_id !== workflow.workflow_id || action.capability_key !== capability.key || action.target.canonical_id !== workflow.target?.canonical_id || action.target.home_id !== context.oisContext?.home_id || action.target.estate_id !== context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at) <= Date.now())) return {status:"permission_restricted",answer:"This confirmation is no longer valid.",presentation_policy:resultPresentation("text")};
   const authority = capabilityService.canUse(capability.key, {
     actor: context.actor,
     oisContext: context.oisContext,
@@ -354,7 +358,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     };
   }
   const approved = await actionService.approve(action, context.actor?.id || null);
-  const executed = await actionService.executeWithAdapter(approved, message ? new MessageSendAdapter(context) : notification ? new NotificationAckAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
+  const executed = await actionService.executeWithAdapter(approved, automation ? new ConsumerAutomationLifecycleAdapter(context) : message ? new MessageSendAdapter(context) : notification ? new NotificationAckAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
     estateId: authority.scope.estate_id,
     homeId: authority.scope.home_id,
     roomId: authority.scope.room_id,
@@ -371,7 +375,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // so the chain is defined in exactly one place.
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
-  const answer = message ? (executed.status === "confirmed" ? "Your message to " + target + " was saved to the conversation. Recipient delivery and reading are not yet verified." : executed.status === "unobservable" ? "I could not verify whether the message was saved. Check Messages before retrying." : "I could not send that message. " + String(executed.safe_error?.message || "")) : notification ? (executed.status === "confirmed" ? target + " was marked as read. The saved state was verified." : executed.status === "unobservable" ? "I could not verify the notification read state. Check Notifications before retrying." : "I could not mark that notification as read. " + String(executed.safe_error?.message || "")) : maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.request.create"?"Maintenance request submitted: ":executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
+  const answer = automation ? (executed.status === "confirmed" ? `Automation ${target}: ${executed.requested_operation.replace("automation.", "")} verified${executed.requested_operation === "automation.create" ? " (saved paused)" : ""}.` : executed.status === "unobservable" ? "The automation outcome could not be verified. Check Automation before retrying." : "The automation operation failed. " + String(executed.safe_error?.message || "")) : message ? (executed.status === "confirmed" ? "Your message to " + target + " was saved to the conversation. Recipient delivery and reading are not yet verified." : executed.status === "unobservable" ? "I could not verify whether the message was saved. Check Messages before retrying." : "I could not send that message. " + String(executed.safe_error?.message || "")) : notification ? (executed.status === "confirmed" ? target + " was marked as read. The saved state was verified." : executed.status === "unobservable" ? "I could not verify the notification read state. Check Notifications before retrying." : "I could not mark that notification as read. " + String(executed.safe_error?.message || "")) : maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.request.create"?"Maintenance request submitted: ":executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
     ? `${target} command completed and was confirmed.`
     : executed.status === "unobservable"
       ? `${target} command was accepted. Oyi cannot directly observe the final physical effect, so I recorded it as unobservable.`
