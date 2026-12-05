@@ -19,3 +19,23 @@ assert.equal(nextAutomationRunAt(trigger,new Date("2026-12-05T10:00:00Z")).toISO
 assert.equal(canonicalConsumerSchedule({...trigger,timezone:"Invalid/Zone"},"Invalid/Zone"),null);
 assert.equal(canonicalConsumerSchedule(trigger,"America/New_York"),null);
 console.log("PASS conversational schedule routing, exact parsing, immediate command separation and timezone semantics");
+
+const {findRoomDeviceCandidates,selectRoomDeviceCandidate}=require("../dist/oyi-core/runtime/roomDeviceCandidates.js");
+const rooms=[{id:"living",name:"Living Room"},{id:"master",name:"Master bedroom"}];
+const inventory=[
+ {id:"gang",name:"3Gang  Living room",category:"switch",room_id:null},
+ {id:"other",name:"Living Room switch",category:"unknown",room_id:"master"},
+ {id:"tv",name:"Smart IR TV",category:"television",room_id:"living"},
+ {id:"ac",name:"Living Room AC switch",category:"switch",room_id:"living"},
+ {id:"unrelated",name:"Bedroom Light switch",category:"switch",room_id:"master"}
+];
+const candidates=findRoomDeviceCandidates(rooms[0],inventory,rooms);
+assert.deepEqual(candidates.map(c=>c.id),["gang","other"]);
+assert.ok(candidates.every(c=>c.roomConflict));
+assert.equal(candidates[0].roomLabel,null);
+assert.equal(candidates[1].roomLabel,"Master bedroom");
+assert.equal(selectRoomDeviceCandidate(candidates,"Use 3Gang Living room").id,"gang");
+assert.equal(selectRoomDeviceCandidate(candidates,"Living room"),null);
+assert.equal(selectRoomDeviceCandidate([...candidates,{...candidates[0],id:"duplicate"}],"3Gang Living room"),null);
+assert.equal(selectRoomDeviceCandidate(candidates,"TV"),null);
+console.log("PASS DT3 room conflict fixture, exact selection and non-lighting exclusions");
