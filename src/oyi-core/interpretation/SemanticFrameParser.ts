@@ -96,6 +96,11 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const normalized = normalizeLanguage(rawText);
   const maintenance = !isBusinessDomain(normalized.domain) && isExplicitMaintenanceTurn(normalized.normalized_text);
   const appointmentInstruction = maintenance ? maintenanceAppointmentInstruction(normalized.raw_text) : null;
+  const automationRequest = normalized.raw_text.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?/i, "");
+  const createAutomation = !isBusinessDomain(normalized.domain) && /^(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*(?:automation|routine)\b/i.test(automationRequest);
+  const editAutomation = !isBusinessDomain(normalized.domain) && /^(?:edit|change|reschedule)\s+[^.!?]*\b(?:automation|routine)\b/i.test(automationRequest);
+  const lifecycle = !isBusinessDomain(normalized.domain) ? automationRequest.match(/^(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i) : null;
+  const automationOperation: SemanticOperation | null = createAutomation ? "automation.create" : editAutomation ? "automation.edit" : lifecycle ? (/^test$/i.test(lifecycle[1]) ? "automation.test" : /^(delete|remove)$/i.test(lifecycle[1]) ? "automation.delete" : /^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : null;
   const suggestAutomation = !isBusinessDomain(normalized.domain) && /^(?:oyi[,:]?\s*)?(?:please\s+)?(?:suggest|recommend)\s+[^.!?]*\b(?:automation|routine)\b/i.test(normalized.raw_text.trim());
   const integrationRead = !suggestAutomation && !isBusinessDomain(normalized.domain) && !normalized.mutation_intent && !/\b(?:connect|disconnect|reconnect|link|unlink|sync|configure|setup|set up|enable|disable|remove|add|turn|switch)\b/i.test(normalized.raw_text) && /\b(?:integrations?|connected systems|tuya|smart life|alexa|google assistant|apple home|oyi edge|oyi watch)\b/i.test(normalized.raw_text) && /\b(?:status|connected|linked|available|working|show|list|which|what|check|is|are)\b/i.test(normalized.raw_text);
   // Explicit inbox reads take precedence over incidental device/room wording.
@@ -108,8 +113,8 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     inboxRead && /\b(?:unread messages?|messages? (?:are )?unread)\b/i.test(inboxText) ? "messages" : null;
   const notificationAck = !isBusinessDomain(normalized.domain) && /^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText);
   const messageSend = /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
-  const operation = messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation));
-  const domain = messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : suggestAutomation ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
+  const operation = messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation)));
+  const domain = messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
@@ -124,6 +129,6 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     confidence: primaryEntity ? Math.max(0.75, primaryEntity.confidence) : 0.72,
     ambiguity: { required: false, reason: null, candidates: [] },
     corrections: normalized.corrections,
-    mutationIntent: messageSend || notificationAck || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
+    mutationIntent: messageSend || notificationAck || Boolean(automationOperation) || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
   };
 }
