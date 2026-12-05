@@ -53,3 +53,11 @@ assert.match(description,/Every day at 9:30 PM/);
 assert.match(description,/Channel 1 — Turn off/);
 assert.doesNotMatch(description,/[{}]|switch_1|false/);
 console.log("PASS JSONB order independent schedule verification and resident confirmation presentation");
+
+const wholeHour="Create an automation to turn on my living room lights every day at 7 PM.";
+assert.equal(parseSemanticFrame(wholeHour).operation,"automation.create");
+assert.deepEqual(parseDailyRoomLighting(wholeHour),{room:"living room",desired:true,local_time:"19:00",timezone:null});
+for(const [input,expected] of [["7pm","19:00"],["7 AM","07:00"],["12 AM","00:00"],["12 PM","12:00"],["7:00 PM","19:00"],["19:00","19:00"]])assert.equal(parseDailyRoomLighting(wholeHour.replace("7 PM",input)).local_time,expected,input);
+for(const input of ["7","19","0 PM","13 PM","7:60 PM","7 PM and turn off the AC"])assert.equal(parseDailyRoomLighting(wholeHour.replace("7 PM",input)),null,input);
+assert.equal(parseDailyRoomLighting(wholeHour.replace("7 PM","7 PM Africa/Lagos")).timezone,"Africa/Lagos");
+console.log("PASS natural whole-hour schedules, ambiguous-time rejection and timezone retention");
