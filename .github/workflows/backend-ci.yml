@@ -124,6 +124,9 @@ jobs:
       - name: Consumer communication read regression
         run: node scripts/consumer-communication-read-regression.mjs
 
+      - name: Consumer communication execution regression
+        run: node scripts/consumer-communication-execution-regression.mjs
+
       - name: Prove runtime smoke isolation
         run: node scripts/wave9-runtime-smoke-isolation-smoke.mjs
 
