@@ -10,6 +10,8 @@ import { actionService, workflowService } from "../workflows/defaultWorkflowActi
 import { resultPresentation } from "./ReadCapabilityModules";
 import { randomUUID } from "crypto";
 import { nluToAutomation } from "../../utils/ai";
+import { isTechnicalDeviceHiddenFromResidents } from "../../services/deviceInventoryVisibility";
+import { canonicalizeSceneActions } from "../../routes/scenes";
 import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule } from "../../services/consumerAutomationProposal";
 export const automationLifecycleCapabilityKey="automations.lifecycle.confirmed";
 export function parseAutomationLifecycle(message:string){
@@ -28,15 +30,25 @@ function result(status:DomainResult["status"],answer:string):DomainResult{return
 async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
  const s=scope(context);
  if(!s)return result("permission_restricted","Select an authorized home first.");
- try{await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return result("permission_restricted","Current device control permission could not be verified.");}
- const {data,error}=await supabaseAdmin.from("devices").select("id,name").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(500);
- if(error||!data?.length)return result("unavailable","No verified devices are available for this home.");
- // Timezone is explicit: never silently guess the user's intended schedule.
- const zone=String(context.input.message||"").match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
- if(!zone)return result("answered","Include the timezone for the schedule, for example Africa/Lagos.");
+ let authority;
+ try{authority=await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return result("permission_restricted","Current device control permission could not be verified.");}
+ const {data:rows,error}=await supabaseAdmin.from("devices").select("*").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(501);
+ if(error||!rows?.length||rows.length>500)return result("unavailable","Could not verify the complete device inventory for this home.");
+ const data=rows.filter(d=>!isTechnicalDeviceHiddenFromResidents(d));
+ const message=String(context.input.message||"");
+ const zone=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
+ if(!zone)return result("answered","What timezone should I use for this automation? For example, Africa/Lagos. Include it with the original schedule and device request. Nothing has been saved.");
  let proposal;
- try{proposal=buildPausedConsumerAutomationProposal(await nluToAutomation(context.input.message,{devices:data,homes:[{id:s.homeId}],estates:[{id:s.estateId}]}),data,zone);}catch{return result("unavailable","Could not prepare a validated automation proposal. Nothing was saved.");}
- if(!proposal)return result("answered","I need a supported schedule and an exact device power action. Nothing was saved.");
+ try{
+   const parsed=await nluToAutomation(message,{devices:data.map(d=>({id:d.id,name:d.name})),homes:[{id:s.homeId}],estates:[{id:s.estateId}]});
+   proposal=buildPausedConsumerAutomationProposal(parsed,data,zone);
+   if(!proposal)return result("answered","I need a supported schedule and an exact device power action. Nothing was saved.");
+   const device=data.find(d=>d.id===proposal!.actions[0].device_id);
+   if(!device||data.filter(d=>String(d.name||"").trim().toLowerCase()===String(device.name||"").trim().toLowerCase()).length!==1)return result("answered","The device name is ambiguous. Choose a unique device in Automation. Nothing was saved.");
+   const canonical=await canonicalizeSceneActions(authority.req,proposal.actions);
+   if(canonical.length!==proposal.actions.length)return result("unavailable","Could not verify all requested actions.");
+   proposal={...proposal,actions:canonical.map(a=>({device_id:a.device_id,command:a.command}))};
+ }catch{return result("unavailable","Could not prepare a validated automation proposal. Check the device and schedule. Nothing was saved.");}
  const target={object_type:"automation",canonical_id:randomUUID(),label:proposal.name,estate_id:s.estateId,home_id:s.homeId};
  const workflow=await workflowService.create({...context.resolvedTurn,capability_key:automationLifecycleCapabilityKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+10*60_000).toISOString()});
  const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"automation.create",requestedState:proposal});
