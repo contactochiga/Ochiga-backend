@@ -15,7 +15,7 @@ import { resolveExplicitLightingChannels, readLightingChannelChoices } from "../
 import { nluToAutomation } from "../../utils/ai";
 import { isTechnicalDeviceHiddenFromResidents } from "../../services/deviceInventoryVisibility";
 import { canonicalizeSceneActions, resolveRoomLightingActions } from "../../routes/scenes";
-import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, parseDailyRoomLighting } from "../../services/consumerAutomationProposal";
+import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, parseDailyRoomLighting, sameConsumerSchedule, sameAutomationRevision, describeScheduledAutomation } from "../../services/consumerAutomationProposal";
 export const automationLifecycleCapabilityKey="automations.lifecycle.confirmed";
 export function parseAutomationLifecycle(message:string){
  const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+(.+?)|(.+?)\s+automation)[.!]?$/i);
@@ -70,7 +70,7 @@ async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null
        if(!choices.length)return result("answered","No verified power channels are available for this device. Nothing was saved.");
        if(!selectedId){
          const next=await workflowService.update(pending,{unresolved_inputs:["channels"],metadata:{...pending.metadata,selected_device_id:selected.id,channel_codes:choices.map(x=>x.code)}});
-         return clarification(next,"Which channels of "+selected.label+" control the living room lights? Choose the exact channel or say All listed channels only if every listed channel controls lighting. Your daily schedule at "+roomLighting.local_time+" ("+zone+") is retained.",[...choices.map(x=>x.code+" — "+x.name),"All listed channels"]);
+         return clarification(next,"Which channels of "+selected.label+" control the living room lights? Choose the exact channel or say All listed channels only if every listed channel controls lighting. Your daily schedule at "+roomLighting.local_time+" ("+zone+") is retained. Available channels: "+choices.map(x=>x.name+" ("+x.code.replace(/^switch_/,"Channel ")+")").join(", ")+".",[...choices.map(x=>x.code+" — "+x.name),"All listed channels"]);
        }
        const answer=String(context.input.message||"").trim();
        const offeredCodes=Array.isArray(pending.metadata.channel_codes)?pending.metadata.channel_codes:[];
@@ -106,10 +106,10 @@ async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null
  const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"automation.create",requestedState:approvedProposal});
  if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent creation is already pending.");
  await workflowService.attachAction(workflow,action.action_id);
- const summary=JSON.stringify(proposal.trigger)+"; "+proposal.actions.map(a=>String(data.find(d=>d.id===a.device_id)?.name||"Selected device")+" "+JSON.stringify(a.command)).join("; ")+". Confirming activates future scheduled runs; no immediate device command will be sent.";
+ const summary=describeScheduledAutomation(proposal.trigger,proposal.actions,data);
  return {status:"awaiting_confirmation",answer:"Create and activate "+proposal.name+"? "+summary,actions:[{action_type:"approval",label:"Create & activate",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:automationLifecycleCapabilityKey,target_id:target.canonical_id,target_type:"automation",label:target.label,title:"Create & activate",summary,command:"automation.create",confirm_label:"Create & activate",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
-function clarification(workflow:OyiWorkflow,answer:string,choices:string[]):DomainResult{return {status:"draft",answer,actions:choices.map(label=>({action_type:"clarification_choice",label,value:label})),presentation_policy:{...resultPresentation("text"),primary:"clarification",allowed_supporting_blocks:["clarification"],allowed_action_types:["clarification_choice"]},metadata:{workflow_id:workflow.workflow_id,missing_input:workflow.unresolved_inputs[0]}};}
+function clarification(workflow:OyiWorkflow,answer:string,choices:string[]):DomainResult{return {status:"draft",answer,actions:choices.map(label=>({action_type:"clarification_choice",label,value:label.split(" — ")[0],workflow_id:workflow.workflow_id})),presentation_policy:{...resultPresentation("text"),primary:"clarification",allowed_supporting_blocks:["clarification"],allowed_action_types:["clarification_choice"]},metadata:{workflow_id:workflow.workflow_id,missing_input:workflow.unresolved_inputs[0]}};}
 export async function continueAutomationClarification(context:CapabilityContext,workflow:OyiWorkflow):Promise<DomainResult|null>{
  if(workflow.capability_key!==automationLifecycleCapabilityKey||workflow.status!=="awaiting_clarification")return null;
  const s=scope(context);
@@ -218,15 +218,15 @@ export class ConsumerAutomationLifecycleAdapter implements OyiDomainActionAdapte
   if(!s||action.actor_id!==s.actorId||action.target.home_id!==s.homeId||action.target.estate_id!==s.estateId)return {status:"unobservable"};
   const {data,error}=await supabaseAdmin.from("consumer_automations").select("id,name,enabled,next_run_at,updated_at,trigger,actions,condition").eq("id",action.target.canonical_id).eq("surface","consumer").eq("home_id",s.homeId).eq("estate_id",s.estateId).maybeSingle();
   if(action.requested_operation==="automation.delete"){if(error||data||execution.result?.deleted!==true||execution.result?.automation_id!==action.target.canonical_id)return {status:"unobservable",result:execution.result};return {status:"confirmed",result:{automation_id:action.target.canonical_id,deleted:true}};}
-  if(action.requested_operation==="automation.edit" && state.trigger && (error||!data||JSON.stringify(canonicalConsumerSchedule(data.trigger,state.trigger?.timezone))!==JSON.stringify(state.trigger)))return {status:"unobservable",result:execution.result};
+  if(action.requested_operation==="automation.edit" && state.trigger && (error||!data||!sameConsumerSchedule(data.trigger,state.trigger)))return {status:"unobservable",result:execution.result};
   if(action.requested_operation==="automation.edit"&&state.actions){const expected=state.actions[0],actual=data?.actions?.[0];const key=Object.keys(expected?.command||{})[0];if(error||!data||data.actions?.length!==1||!key||actual?.device_id!==expected?.device_id||actual?.command?.[key]!==expected.command[key])return {status:"unobservable",result:execution.result};}
   if(action.requested_operation==="automation.create"){
     const expected=Array.isArray(state.actions)?state.actions:[];
     const actual=Array.isArray(data?.actions)?data.actions:[];
-    if(error||!data||data.name!==state.name||execution.result?.automation_id!==action.target.canonical_id||JSON.stringify(canonicalConsumerSchedule(data.trigger,state.trigger?.timezone))!==JSON.stringify(state.trigger)||Object.keys(data.condition||{}).length!==0||!expected.length||expected.length!==actual.length||expected.some((a:any,i:number)=>a.device_id!==actual[i]?.device_id||Object.keys(a.command||{}).length!==Object.keys(actual[i]?.command||{}).length||Object.entries(a.command||{}).some(([key,value])=>actual[i]?.command?.[key]!==value)))return {status:"unobservable",result:execution.result};
+    if(error||!data||data.name!==state.name||execution.result?.automation_id!==action.target.canonical_id||!sameConsumerSchedule(data.trigger,state.trigger)||Object.keys(data.condition||{}).length!==0||!expected.length||expected.length!==actual.length||expected.some((a:any,i:number)=>a.device_id!==actual[i]?.device_id||Object.keys(a.command||{}).length!==Object.keys(actual[i]?.command||{}).length||Object.entries(a.command||{}).some(([key,value])=>actual[i]?.command?.[key]!==value)))return {status:"unobservable",result:execution.result};
   }
   if(action.requested_operation==="automation.test")return execution;
-  if(error||!data||data.enabled!==state.enabled||!execution.result?.updated_at||data.updated_at!==execution.result.updated_at||(state.enabled&&data.trigger?.type==="schedule"?!data.next_run_at:!!data.next_run_at))return {status:"unobservable",result:execution.result};
+  if(error||!data||data.enabled!==state.enabled||!execution.result?.updated_at||!sameAutomationRevision(data.updated_at,execution.result.updated_at)||(state.enabled&&data.trigger?.type==="schedule"?!data.next_run_at:!!data.next_run_at))return {status:"unobservable",result:execution.result};
   return {status:"confirmed",result:{automation_id:data.id,enabled:data.enabled,next_run_at:data.next_run_at},evidence:[{type:"automation_lifecycle_verified",enabled:data.enabled}]};
  }
 }

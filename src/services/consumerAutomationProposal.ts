@@ -53,3 +53,27 @@ export function parseDailyRoomLighting(message:string){
  else if(hour>23)return null;
  return {room:m[2].trim(),desired:m[1].toLowerCase()==="on",local_time:String(hour).padStart(2,"0")+":"+m[4],timezone:m[6]||null};
 }
+
+/** Compare canonical schedule values, not JSONB key order. */
+export function sameConsumerSchedule(actual:unknown,expected:unknown):boolean {
+ const zone=(expected as any)?.timezone;
+ if(typeof zone!=="string")return false;
+ const a=canonicalConsumerSchedule(actual,zone),b=canonicalConsumerSchedule(expected,zone);
+ if(!a||!b)return false;
+ const stable=(value:any):any=>Array.isArray(value)?value.map(stable):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])])):value;
+ return JSON.stringify(stable(a))===JSON.stringify(stable(b));
+}
+export function sameAutomationRevision(actual:unknown,expected:unknown):boolean {
+ if(typeof actual!=="string"||typeof expected!=="string")return false;
+ // Normalize ISO formatting without losing Postgres sub-millisecond precision.
+ const parts=(v:string)=>{const m=v.match(/^(.*?)(?:\.(\d+))?(Z|[+-]\d\d(?::?\d\d)?)$/);if(!m)return null;const t=Date.parse(m[1]+m[3]);return Number.isFinite(t)?[t,(m[2]||"").padEnd(9,"0")]:null;};
+ const a=parts(actual),b=parts(expected);
+ return !!a&&!!b&&a[0]===b[0]&&a[1]===b[1];
+}
+export function describeScheduledAutomation(trigger:any,actions:ReadonlyArray<{device_id:string;command:Record<string,unknown>}>,devices:ReadonlyArray<{id:string;name?:string}>):string {
+ const time=String(trigger.local_time||"");
+ const m=time.match(/^(\d{2}):(\d{2})$/);
+ const local=m?(Number(m[1])%12||12)+":"+m[2]+(Number(m[1])>=12?" PM":" AM"):time;
+ const repeat=trigger.schedule_type==="daily"?"Every day":trigger.schedule_type==="weekdays"?"Selected weekdays":"Once";
+ return repeat+" at "+local+" ("+trigger.timezone+"). "+actions.map(a=>{const [key,value]=Object.entries(a.command)[0]||[];const name=devices.find(d=>d.id===a.device_id)?.name||"Selected device";return name+(key&&/^switch_\d+$/.test(key)?" · Channel "+key.slice(7):"")+" — "+(value===true?"Turn on":"Turn off");}).join("; ")+". Activates future scheduled runs only. No device will be operated now.";
+}
