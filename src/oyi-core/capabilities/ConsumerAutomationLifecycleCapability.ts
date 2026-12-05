@@ -9,6 +9,9 @@ import { createResidentAutomationRoute, updateResidentAutomationRoute, testResid
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
 import { resultPresentation } from "./ReadCapabilityModules";
 import { randomUUID } from "crypto";
+import type { OyiWorkflow } from "../contracts/workflow";
+import { findRoomDeviceCandidates, selectRoomDeviceCandidate } from "../runtime/roomDeviceCandidates";
+import { resolveExplicitLightingChannels, readLightingChannelChoices } from "../../routes/scenes";
 import { nluToAutomation } from "../../utils/ai";
 import { isTechnicalDeviceHiddenFromResidents } from "../../services/deviceInventoryVisibility";
 import { canonicalizeSceneActions, resolveRoomLightingActions } from "../../routes/scenes";
@@ -27,7 +30,7 @@ function scope(context:CanonicalConversationRequestContext){
  return context.input.surface==="consumer"&&actorId&&context.oisContext?.actor_id===actorId&&homeId&&estateId?{actorId,homeId,estateId}:null;
 }
 function result(status:DomainResult["status"],answer:string):DomainResult{return {status,answer,presentation_policy:resultPresentation("text")};}
-async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
+async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null=null):Promise<DomainResult>{
  const s=scope(context);
  if(!s)return result("permission_restricted","Select an authorized home first.");
  let authority;
@@ -35,12 +38,12 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
  const {data:rows,error}=await supabaseAdmin.from("devices").select("*").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(501);
  if(error||!rows?.length||rows.length>500)return result("unavailable","Could not verify the complete device inventory for this home.");
  const data=rows.filter(d=>!isTechnicalDeviceHiddenFromResidents(d));
- const message=String(context.input.message||"");
+ const message=pending?String(pending.metadata.original_message||""):String(context.input.message||"");
  const roomLighting=parseDailyRoomLighting(message);
  const suppliedContext=context.input.context as Record<string,unknown>|null|undefined;
  const hint=String(suppliedContext?.timezone||"").trim();
  const explicit=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
- const zone=explicit||roomLighting?.timezone||hint;
+ const zone=explicit||roomLighting?.timezone||(pending?String(pending.metadata.timezone||""):hint);
  if(zone){try{Intl.DateTimeFormat("en-US",{timeZone:zone}).format(new Date());}catch{return result("answered","The timezone is invalid. Nothing was saved.");}}
  if(!zone)return result("answered","What timezone should I use for this automation? For example, Africa/Lagos. Include it with the original schedule and device request. Nothing has been saved.");
  let proposal;
@@ -54,7 +57,37 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
      const devices=data.filter(d=>String(d.room_id)===String(matched[0].id));
      const trigger=canonicalConsumerSchedule({type:"schedule",schedule_type:"daily",local_time:roomLighting.local_time,timezone:zone},zone);
      if(!trigger)return result("answered","The schedule or timezone is invalid. Nothing was saved.");
-     const canonical=await resolveRoomLightingActions(authority.req,devices,roomLighting.desired);
+     const candidates=findRoomDeviceCandidates(matched[0],data,rooms.data);
+     let canonical;
+     if(pending){
+       const selectedId=String(pending.metadata.selected_device_id||"");
+       const selected=selectedId?candidates.find(d=>d.id===selectedId):selectRoomDeviceCandidate(candidates,context.input.message);
+       const offered=Array.isArray(pending.metadata.candidate_ids)?pending.metadata.candidate_ids:[];
+       if(!selected||!offered.includes(selected.id))return clarification(pending,"Choose the exact device name from the offered switches. Your schedule is retained.",candidates.filter(d=>offered.includes(d.id)).map(d=>d.label));
+       const device=data.find(d=>String(d.id)===selected.id);
+       if(!device)return result("unavailable","The selected device is no longer available.");
+       const choices=await readLightingChannelChoices(device);
+       if(!choices.length)return result("answered","No verified power channels are available for this device. Nothing was saved.");
+       if(!selectedId){
+         const next=await workflowService.update(pending,{unresolved_inputs:["channels"],metadata:{...pending.metadata,selected_device_id:selected.id,channel_codes:choices.map(x=>x.code)}});
+         return clarification(next,"Which channels of "+selected.label+" control the living room lights? Choose the exact channel or say All listed channels only if every listed channel controls lighting. Your daily schedule at "+roomLighting.local_time+" ("+zone+") is retained.",[...choices.map(x=>x.code+" — "+x.name),"All listed channels"]);
+       }
+       const answer=String(context.input.message||"").trim();
+       const offeredCodes=Array.isArray(pending.metadata.channel_codes)?pending.metadata.channel_codes:[];
+       const selectedCodes=/^all listed channels[.!]?$/i.test(answer)?offeredCodes.map(String):answer.replace(/[.!]$/,"").split(/\s*(?:,| and )\s*/i).map(x=>x.trim()).map(x=>{const m=x.match(/^channel\s+(\d+)$/i);return m?"switch_"+m[1]:x;});
+       if(!selectedCodes.length||selectedCodes.some(code=>!offeredCodes.includes(code)||!choices.some(x=>x.code===code)))return clarification(pending,"Please specify only the listed channel codes, separated by commas, or All listed channels if every listed channel controls lighting.",choices.map(x=>x.code+" — "+x.name));
+       canonical=await resolveExplicitLightingChannels(authority.req,device,[...new Set(selectedCodes)],roomLighting.desired);
+     }else{
+       try{
+         if(candidates.some(d=>d.roomConflict))throw new Error("room_conflict");
+         canonical=await resolveRoomLightingActions(authority.req,devices,roomLighting.desired);
+       }catch{
+         if(!candidates.length)return result("answered","I have your daily schedule at "+roomLighting.local_time+" ("+zone+"), but found no possible lighting switches for "+matched[0].name+". Assign and label the devices in Devices. Nothing was saved.");
+         const target={object_type:"automation",canonical_id:randomUUID(),label:matched[0].name+" lights",home_id:s.homeId,estate_id:s.estateId};
+         const workflow=await workflowService.create({...context.resolvedTurn,capability_key:automationLifecycleCapabilityKey,target},"awaiting_clarification",{surface:"consumer",target,unresolved_inputs:["device"],expires_at:new Date(Date.now()+600000).toISOString(),metadata:{original_message:message,timezone:zone,candidate_ids:candidates.map(d=>d.id)}});
+         return clarification(workflow,"I have your daily schedule at "+roomLighting.local_time+" ("+zone+"). Which switch controls the lights in "+matched[0].name+"? "+candidates.map(d=>d.label+" ("+(d.roomLabel||"unassigned")+")").join("; ")+". No device was operated.",candidates.map(d=>d.label));
+       }
+     }
      proposal={name:(String(matched[0].name)+" lights "+(roomLighting.desired?"on":"off")+" "+roomLighting.local_time).slice(0,80),surface:"consumer" as const,enabled:false,trigger,condition:{},actions:canonical.map(a=>({device_id:a.device_id,command:a.command}))};
    }else{
    const parsed=await nluToAutomation(message,{devices:data.map(d=>({id:d.id,name:d.name})),homes:[{id:s.homeId}],estates:[{id:s.estateId}]});
@@ -68,13 +101,21 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
    }
  }catch{return result("unavailable","Could not prepare a validated automation proposal. Check the device and schedule. Nothing was saved.");}
  const approvedProposal={...proposal,enabled:true};
- const target={object_type:"automation",canonical_id:randomUUID(),label:proposal.name,estate_id:s.estateId,home_id:s.homeId};
- const workflow=await workflowService.create({...context.resolvedTurn,capability_key:automationLifecycleCapabilityKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+10*60_000).toISOString()});
+ const target={object_type:"automation",canonical_id:pending?.target?.canonical_id||randomUUID(),label:proposal.name,estate_id:s.estateId,home_id:s.homeId};
+ const workflow=pending?await workflowService.transition(await workflowService.transition(pending,"ready_for_review",{target,unresolved_inputs:[]}),"awaiting_approval"):await workflowService.create({...context.resolvedTurn,capability_key:automationLifecycleCapabilityKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+10*60_000).toISOString()});
  const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"automation.create",requestedState:approvedProposal});
  if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent creation is already pending.");
  await workflowService.attachAction(workflow,action.action_id);
  const summary=JSON.stringify(proposal.trigger)+"; "+proposal.actions.map(a=>String(data.find(d=>d.id===a.device_id)?.name||"Selected device")+" "+JSON.stringify(a.command)).join("; ")+". Confirming activates future scheduled runs; no immediate device command will be sent.";
  return {status:"awaiting_confirmation",answer:"Create and activate "+proposal.name+"? "+summary,actions:[{action_type:"approval",label:"Create & activate",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:automationLifecycleCapabilityKey,target_id:target.canonical_id,target_type:"automation",label:target.label,title:"Create & activate",summary,command:"automation.create",confirm_label:"Create & activate",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
+}
+function clarification(workflow:OyiWorkflow,answer:string,choices:string[]):DomainResult{return {status:"draft",answer,actions:choices.map(label=>({action_type:"clarification_choice",label,value:label})),presentation_policy:{...resultPresentation("text"),primary:"clarification",allowed_supporting_blocks:["clarification"],allowed_action_types:["clarification_choice"]},metadata:{workflow_id:workflow.workflow_id,missing_input:workflow.unresolved_inputs[0]}};}
+export async function continueAutomationClarification(context:CapabilityContext,workflow:OyiWorkflow):Promise<DomainResult|null>{
+ if(workflow.capability_key!==automationLifecycleCapabilityKey||workflow.status!=="awaiting_clarification")return null;
+ const s=scope(context);
+ if(!s||workflow.actor_id!==s.actorId||workflow.surface!=="consumer"||workflow.target?.home_id!==s.homeId||workflow.target?.estate_id!==s.estateId||!workflow.expires_at||Date.parse(workflow.expires_at)<=Date.now())return result("permission_restricted","This automation clarification is no longer valid in your active home.");
+ if(/^(?:create|set up|make|add|turn|switch|show|list|move|delete|pause|resume)\b/i.test(context.input.message.trim()))return null;
+ return creationDraft(context,workflow);
 }
 async function editDeviceActionDraft(context:CapabilityContext):Promise<DomainResult>{
  const s=scope(context);

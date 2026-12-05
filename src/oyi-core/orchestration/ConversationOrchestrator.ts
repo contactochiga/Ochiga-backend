@@ -24,7 +24,7 @@ import { logger } from "../../observability/logger";
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
 import { appointmentCapabilityKey, buildMaintenanceAppointmentCapability, MaintenanceAppointmentAdapter } from "../capabilities/MaintenanceAppointmentCapability";
 import { messageSendKey, buildMessageSendCapability, MessageSendAdapter } from "../capabilities/MessageSendCapability";
-import { automationLifecycleCapabilityKey, buildConsumerAutomationLifecycleCapability, ConsumerAutomationLifecycleAdapter } from "../capabilities/ConsumerAutomationLifecycleCapability";
+import { continueAutomationClarification, automationLifecycleCapabilityKey, buildConsumerAutomationLifecycleCapability, ConsumerAutomationLifecycleAdapter } from "../capabilities/ConsumerAutomationLifecycleCapability";
 import { notificationAckKey, buildNotificationAckCapability, NotificationAckAdapter } from "../capabilities/NotificationAckCapability";
 import { DeviceConversationActionAdapter } from "../domains/devices/deviceActionAdapter";
 import type { OyiWorkflow } from "../contracts/workflow";
@@ -3513,10 +3513,12 @@ export class ConversationOrchestrator {
       if (workflowCapability) {
         let continuation: DomainResult | null = null;
         const workflowContext = { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "durable_workflow_continuation") };
-        if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
+        if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
+          continuation = await continueAutomationClarification(workflowContext, activeWorkflow);
+        } else if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
           continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability);
         } else if (activeWorkflow.status === "awaiting_clarification") {
-          continuation = await continueDeviceActionWorkflow(workflowContext, activeWorkflow);
+          continuation = activeWorkflow.capability_key === automationLifecycleCapabilityKey ? await continueAutomationClarification(workflowContext, activeWorkflow) : await continueDeviceActionWorkflow(workflowContext, activeWorkflow);
         } else if (isContinueText(context.input.message)) {
           continuation = await pendingWorkflowStatusResult(activeWorkflow);
         }

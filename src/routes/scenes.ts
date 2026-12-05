@@ -503,6 +503,20 @@ async function frontendContractForSceneValidation(device: any) {
 }
 
 // Resolve only explicitly identified lighting channels or dedicated lighting devices.
+export async function readLightingChannelChoices(device:any):Promise<Array<{code:string;name:string}>>{
+ const {summary}=await frontendContractForSceneValidation(device);
+ if(sceneDeviceFamily(device,summary)!=="switch")return [];
+ const channels=controllableChannels(summary).filter((c:{code:string})=>/^(switch|switch_[1-9][0-9]*|power)$/.test(c.code));
+ if(channels.length)return channels;
+ const codes=[...(summary?.capability_codes||[]),...(summary?.supported_controls||[])].map(String).filter(code=>/^(switch|switch_[1-9][0-9]*|power)$/.test(code));
+ return [...new Set<string>(codes)].map(code=>({code,name:code.replace(/^switch_/,"Channel ")}));
+}
+export async function resolveExplicitLightingChannels(req:any,device:any,codes:string[],desired:boolean):Promise<CanonicalSceneAction[]>{
+ const available=await readLightingChannelChoices(device);
+ if(!codes.length||codes.length>SCENE_ACTION_LIMIT||codes.some(code=>!available.some(c=>c.code===code)))throw new Error("Lighting channel selection is no longer valid.");
+ return canonicalizeSceneActions(req,codes.map(code=>({device_id:String(device.id),command:{[code]:desired}})));
+}
+
 export async function resolveRoomLightingActions(req:any, devices:any[], desired:boolean):Promise<CanonicalSceneAction[]> {
   const actions:CleanSceneAction[]=[];
   for(const device of devices){
