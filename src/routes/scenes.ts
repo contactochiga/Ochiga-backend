@@ -502,6 +502,26 @@ async function frontendContractForSceneValidation(device: any) {
   };
 }
 
+// Resolve only explicitly identified lighting channels or dedicated lighting devices.
+export async function resolveRoomLightingActions(req:any, devices:any[], desired:boolean):Promise<CanonicalSceneAction[]> {
+  const actions:CleanSceneAction[]=[];
+  for(const device of devices){
+    const {summary}=await frontendContractForSceneValidation(device);
+    if(sceneDeviceFamily(device,summary)!=="switch")continue;
+    const channels=controllableChannels(summary);
+    const lighting=(value:unknown)=>/\b(?:lights?|lighting|lamps?|bulbs?|chandelier|downlights?|spotlights?)\b/i.test(String(value||"").replace(/[_-]/g," "));
+    const named=channels.filter(channel=>lighting(channel.name));
+    if(named.length){
+      for(const channel of named)actions.push({device_id:String(device.id),command:{[channel.code]:desired}});
+    }else if(lighting(device.name)||/^(light|lighting|bulb|lamp)$/i.test(String(summary?.device_family||device.type||""))){
+      if(channels.length>1)throw new Error("Lighting channels must be identified on multi-gang devices.");
+      actions.push({device_id:String(device.id),command:{[channels[0]?.code||"switch"]:desired}});
+    }
+  }
+  if(!actions.length||actions.length>SCENE_ACTION_LIMIT)throw new Error("No supported lighting actions or too many actions.");
+  return canonicalizeSceneActions(req,actions);
+}
+
 async function canonicalizeSceneAction(req: any, action: CleanSceneAction, index: number): Promise<CanonicalSceneAction> {
   const scope = activeScope(req);
   const [submittedKey, submittedValue] = commandEntries(action.command)[0] || [];
