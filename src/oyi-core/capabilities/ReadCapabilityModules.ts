@@ -349,6 +349,7 @@ function communicationReadModule(domain: "messages" | "notifications") {
     permissions:[domain+".read"], scopeRequirements:[...homeScope,...estateScope],
     evidenceRequirements:[readRequirement(domain,domain==="messages"?"relationship_context":"notification_inbox")],
     supports: frame=>frame.domain===domain && !frame.mutationIntent && ["list","inspect","inform","summarize"].includes(frame.operation)
+      && !/\b(?:delete|remove|clear|dismiss|acknowledge|mark|send|reply|archive|mute|unsubscribe)\b/i.test(frame.normalizedText)
       && (domain==="notifications" || /\bunread\b|\bhow many\b/i.test(frame.normalizedText)),
     collect: context=>communicationEvidence(context,domain),
     answer: (_context,evidence)=>{
