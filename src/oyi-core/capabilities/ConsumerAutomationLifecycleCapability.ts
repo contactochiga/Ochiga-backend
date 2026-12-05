@@ -37,7 +37,11 @@ async function creationDraft(context:CapabilityContext):Promise<DomainResult>{
  const data=rows.filter(d=>!isTechnicalDeviceHiddenFromResidents(d));
  const message=String(context.input.message||"");
  const roomLighting=parseDailyRoomLighting(message);
- const zone=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
+ const suppliedContext=context.input.context as Record<string,unknown>|null|undefined;
+ const hint=String(suppliedContext?.timezone||"").trim();
+ const explicit=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
+ const zone=explicit||roomLighting?.timezone||hint;
+ if(zone){try{Intl.DateTimeFormat("en-US",{timeZone:zone}).format(new Date());}catch{return result("answered","The timezone is invalid. Nothing was saved.");}}
  if(!zone)return result("answered","What timezone should I use for this automation? For example, Africa/Lagos. Include it with the original schedule and device request. Nothing has been saved.");
  let proposal;
  try{
