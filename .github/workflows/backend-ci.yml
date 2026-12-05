@@ -120,6 +120,7 @@ jobs:
         run: |
           node scripts/event-driven-automation-smoke.mjs
           node scripts/automation-runtime-v2-smoke.mjs
+          node scripts/consumer-automation-conversation-regression.mjs
 
       - name: Consumer communication read regression
         run: node scripts/consumer-communication-read-regression.mjs

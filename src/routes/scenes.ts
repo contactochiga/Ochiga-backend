@@ -502,6 +502,26 @@ async function frontendContractForSceneValidation(device: any) {
   };
 }
 
+// Resolve only explicitly identified lighting channels or dedicated lighting devices.
+export async function resolveRoomLightingActions(req:any, devices:any[], desired:boolean):Promise<CanonicalSceneAction[]> {
+  const actions:CleanSceneAction[]=[];
+  for(const device of devices){
+    const {summary}=await frontendContractForSceneValidation(device);
+    if(sceneDeviceFamily(device,summary)!=="switch")continue;
+    const channels=controllableChannels(summary);
+    const lighting=(value:unknown)=>/\b(?:lights?|lighting|lamps?|bulbs?|chandelier|downlights?|spotlights?)\b/i.test(String(value||"").replace(/[_-]/g," "));
+    const named=channels.filter((channel: {name:string;code:string})=>lighting(channel.name));
+    if(named.length){
+      for(const channel of named)actions.push({device_id:String(device.id),command:{[channel.code]:desired}});
+    }else if(lighting(device.name)||/^(light|lighting|bulb|lamp)$/i.test(String(summary?.device_family||device.type||""))){
+      if(channels.length>1)throw new Error("Lighting channels must be identified on multi-gang devices.");
+      actions.push({device_id:String(device.id),command:{[channels[0]?.code||"switch"]:desired}});
+    }
+  }
+  if(!actions.length||actions.length>SCENE_ACTION_LIMIT)throw new Error("No supported lighting actions or too many actions.");
+  return canonicalizeSceneActions(req,actions);
+}
+
 async function canonicalizeSceneAction(req: any, action: CleanSceneAction, index: number): Promise<CanonicalSceneAction> {
   const scope = activeScope(req);
   const [submittedKey, submittedValue] = commandEntries(action.command)[0] || [];
@@ -1506,7 +1526,7 @@ export async function createResidentAutomationRoute(req:any,res:any) {
   if (!isAutomationSurfaceEnabled(surface)) {
     return res.status(403).json({ error: `The ${surface} automation surface is not yet enabled.`, code: "automation_surface_disabled" });
   }
-  if(req.governedAutomationId && (surface!=="consumer" || !activeScope(req).home_id || !activeScope(req).estate_id || req.body?.enabled!==false || !isUuid(req.governedAutomationId)))return res.status(422).json({error:"Governed creation requires an active home, valid identity and paused state"});
+  if(req.governedAutomationId && (surface!=="consumer" || !activeScope(req).home_id || !activeScope(req).estate_id || typeof req.body?.enabled!=="boolean" || (req.body.enabled===true && (req.governedScheduleActivation!==true || req.body?.trigger?.type!=="schedule")) || !isUuid(req.governedAutomationId)))return res.status(422).json({error:"Governed creation requires an active home, valid identity and approved schedule activation or paused state"});
   const name = String(req.body?.name || "").trim().slice(0, 80);
   const isEvent = req.body?.trigger?.type==="event";
   const triggerResult = isEvent ? validateConsumerEventTrigger(req.body.trigger,surface,req.body?.enabled!==false,activeScope(req),process.env.CONSUMER_EVENT_AUTOMATION_ENABLED==="true") : validateAutomationTrigger(req.body?.trigger);
@@ -1564,6 +1584,8 @@ export async function createResidentAutomationRoute(req:any,res:any) {
   }
   if (!name || !trigger) return res.status(400).json({ error: "A name and trigger are required" });
   const nextRun = req.body?.enabled === false || trigger.type==="event" ? null : nextAutomationRunAt(trigger);
+  if(req.governedAutomationId && req.body?.enabled===true && (!nextRun || nextRun.getTime()<=Date.now()))return res.status(422).json({error:"The approved schedule has no future execution."});
+  if(req.governedAutomationId && req.body?.enabled===true && (rawActions.length!==finalActions.length || rawActions.some((a:any,i:number)=>a.device_id!==finalActions[i]?.device_id || Object.keys(a.command||{}).length!==1 || Object.keys(finalActions[i]?.command||{}).length!==1 || Object.entries(a.command||{}).some(([key,value])=> !/^(switch|switch_[1-9][0-9]*|power)$/.test(key) || typeof value!=="boolean" || finalActions[i]?.command?.[key]!==value))))return res.status(422).json({error:"Approved actions changed during validation. Review a new proposal."});
   const row = {
     ...(req.governedAutomationId?{id:req.governedAutomationId}:{}),
     ...activeScope(req),

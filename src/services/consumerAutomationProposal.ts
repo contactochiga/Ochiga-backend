@@ -42,3 +42,14 @@ export function buildPausedConsumerAutomationProposal(input:unknown, devices:Rea
   if(entries.length!==1||! /^(switch|switch_[1-9][0-9]*|power)$/.test(entries[0][0])||typeof entries[0][1]!=="boolean")return null;
   return {name,surface:"consumer" as const,enabled:false,trigger,condition:{},actions:[{device_id:action.device_id,command:{[entries[0][0]]:entries[0][1]}}]};
 }
+
+/** Strict deterministic parser for daily lighting requests. Unsupported language
+ * is left to clarification; never silently discard conditions or other actions. */
+export function parseDailyRoomLighting(message:string){
+ const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*(?:automation|routine)\s+to\s+(?:turn|switch)\s+(on|off)\s+(?:all\s+)?(?:my\s+|the\s+)?([a-z][a-z0-9 -]{0,60}?)\s+lights?\s+(?:every day|daily)\s+at\s+(\d{1,2}):([0-5]\d)\s*(am|pm)?(?:\s+(?:in\s+)?([A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?))?[.!]?$/i);
+ if(!m)return null;
+ let hour=Number(m[3]);const meridiem=m[5]?.toLowerCase();
+ if(meridiem){if(hour<1||hour>12)return null;hour=hour%12+(meridiem==="pm"?12:0);}
+ else if(hour>23)return null;
+ return {room:m[2].trim(),desired:m[1].toLowerCase()==="on",local_time:String(hour).padStart(2,"0")+":"+m[4],timezone:m[6]||null};
+}
