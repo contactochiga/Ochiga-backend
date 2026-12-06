@@ -11,3 +11,12 @@ for(const field of ["voice_enabled","language","temperature_unit","measurement_u
 assert.ok(sql.includes("security invoker"));
 assert.ok(sql.includes("from public,anon,authenticated"));
 console.log("System preference validation and atomic patch contracts passed");
+
+assert.deepEqual(parseSystemPreferencePatch({appearance:"light"}),{appearance:"light"});
+assert.deepEqual(parseSystemPreferencePatch({appearance:"system",voice_enabled:false}),{appearance:"system",voice_enabled:false});
+for(const appearance of [null,true,"auto",""])assert.equal(parseSystemPreferencePatch({appearance}),null);
+const appearanceSql=fs.readFileSync("supabase/migrations/20261206100000_user_appearance_preference.sql","utf8");
+for(const field of ["voice_enabled","language","temperature_unit","measurement_units","appearance"])assert.ok(appearanceSql.includes("else current_row."+field));
+assert.ok(appearanceSql.includes("security invoker"));
+assert.ok(appearanceSql.includes("from public,anon,authenticated"));
+assert.ok(appearanceSql.includes("default 'dark'"));
