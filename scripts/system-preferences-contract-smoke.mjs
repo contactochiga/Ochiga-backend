@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import fs from "node:fs";
+const require=createRequire(import.meta.url);
+const {parseSystemPreferencePatch}=require("../dist/services/systemPreferencesService.js");
+assert.deepEqual(parseSystemPreferencePatch({voice_enabled:false}),{voice_enabled:false});
+assert.deepEqual(parseSystemPreferencePatch({temperature_unit:"fahrenheit",language:"en"}),{temperature_unit:"fahrenheit",language:"en"});
+for(const value of [null,[],{}, {user_id:"another"}, {voice_enabled:"false"}, {language:null}, JSON.parse('{"__proto__":true}')])assert.equal(parseSystemPreferencePatch(value),null);
+const sql=fs.readFileSync("supabase/migrations/20261206080000_user_system_preferences.sql","utf8");
+for(const field of ["voice_enabled","language","temperature_unit","measurement_units"])assert.ok(sql.includes("else current_row."+field));
+assert.ok(sql.includes("security invoker"));
+assert.ok(sql.includes("from public,anon,authenticated"));
+console.log("System preference validation and atomic patch contracts passed");

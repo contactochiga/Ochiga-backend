@@ -131,6 +131,9 @@ jobs:
       - name: Settings workspace guidance regression
         run: node scripts/settings-workspace-guidance-smoke.mjs
 
+      - name: System preference persistence regression
+        run: node scripts/system-preferences-contract-smoke.mjs
+
       - name: Prove runtime smoke isolation
         run: node scripts/wave9-runtime-smoke-isolation-smoke.mjs
 
