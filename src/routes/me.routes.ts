@@ -1,3 +1,4 @@
+import { readSystemPreferences, writeSystemPreferences, parseSystemPreferencePatch } from "../services/systemPreferencesService";
 import express from "express";
 import { requireAuth, requirePermission, requireHomeSelectionAuth } from "../middleware/auth";
 import { auditOnSuccess } from "../middleware/audit";
@@ -851,4 +852,19 @@ router.delete("/account", requireAuth, auditOnSuccess("user.deleted", "user", "i
   }
 });
 
+
+router.get("/preferences", requireAuth, async (req,res)=>{
+ const userId=req.user?.id;
+ if(!userId)return res.status(401).json({error:"Not authenticated"});
+ try{return res.json({preferences:await readSystemPreferences(userId)});}
+ catch{return res.status(503).json({error:"System preferences unavailable"});}
+});
+router.patch("/preferences", requireAuth, async(req,res)=>{
+ const userId=req.user?.id;
+ if(!userId)return res.status(401).json({error:"Not authenticated"});
+ const patch=parseSystemPreferencePatch(req.body);
+ if(!patch)return res.status(400).json({error:"Invalid preference patch"});
+ try{return res.json({preferences:await writeSystemPreferences(userId,patch)});}
+ catch{return res.status(503).json({error:"System preferences could not be saved"});}
+});
 export default router;

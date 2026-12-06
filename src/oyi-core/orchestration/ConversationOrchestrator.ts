@@ -1,3 +1,4 @@
+import { settingsWorkspaceGuidance } from "../context/settingsWorkspace";
 import type { CanonicalConversationRequestContext, ConversationRunResult } from "../contracts/conversation";
 import type { CanonicalTruth, ConversationBuilderKey } from "../contracts/canonicalConversation";
 import type { DomainResult } from "../contracts/domainResult";
@@ -3547,6 +3548,17 @@ export class ConversationOrchestrator {
           tracer.finish({ thread_id: response.thread_id || null, response_state: response.persistence_saved === false ? "unsaved" : "returned" });
           return response;
         }
+      }
+    }
+    // Settings help is contextual guidance, not a configuration execution.
+    if (!activeWorkflow) {
+      const guidance = settingsWorkspaceGuidance(context.input.surface, recordOf(context.input.context), context.input.message);
+      if (guidance) {
+        const capability = syntheticOfficeActionCapability("consumer.settings.guidance", "global");
+        const result: DomainResult = { status: "answered", answer: guidance, presentation_policy: resultPresentation("text") };
+        const response = await respondFromOfficeActionResult(context, resolvedTurn, capability, result);
+        tracer.finish({ thread_id: response.thread_id || null, response_state: response.persistence_saved === false ? "unsaved" : "returned" });
+        return response;
       }
     }
     // Wave 11 Consumer burn-down -- a bare "Do that." / "Do that every

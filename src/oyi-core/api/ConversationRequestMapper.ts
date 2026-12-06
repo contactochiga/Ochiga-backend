@@ -1,3 +1,4 @@
+import { normalizeSettingsWorkspace } from "../context/settingsWorkspace";
 import type { AuthUser } from "../../middleware/auth";
 import type { OisContext } from "../../types/oisContext";
 import type { CanonicalConversationRequest } from "../contracts/canonicalConversation";
@@ -6,6 +7,11 @@ export function mapOyiRouteBodyToConversationRequest(body: any, oisContext: OisC
   const context = mode === "runtime"
     ? { ...(body?.request?.context || {}), ...(body?.context || {}), ...(oisContext || {}) }
     : { ...(body?.context || {}), ...(oisContext || {}) };
+  const settingsWorkspace = normalizeSettingsWorkspace(oisContext?.surface, context as Record<string, any>);
+  const conversationContext = { ...((context as any).conversation_context || {}) };
+  delete conversationContext.settings_workspace;
+  if (settingsWorkspace) conversationContext.settings_workspace = settingsWorkspace;
+  (context as any).conversation_context = conversationContext;
   const activeWorkflow = (context as any)?.active_workflow || (context as any)?.pending_workflow || {};
   return {
     ...(body || {}),
