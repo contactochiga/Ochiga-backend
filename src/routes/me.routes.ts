@@ -851,4 +851,42 @@ router.delete("/account", requireAuth, auditOnSuccess("user.deleted", "user", "i
   }
 });
 
+
+const SYSTEM_PREFERENCE_FIELDS = {
+  temperature_unit: ["celsius", "fahrenheit"],
+  measurement_units: ["metric", "imperial"],
+  language: ["device", "en"],
+  voice_enabled: [true, false],
+} as const;
+
+router.get("/preferences", requireAuth, async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+  const { data, error } = await supabaseAdmin.from("user_system_preferences")
+    .select("temperature_unit, measurement_units, language, voice_enabled").eq("user_id", userId).maybeSingle();
+  if (error) return res.status(503).json({ error: "System preferences unavailable" });
+  return res.json({ preferences: data || { temperature_unit: "celsius", measurement_units: "metric", language: "device", voice_enabled: true } });
+});
+
+router.patch("/preferences", requireAuth, async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length) {
+    return res.status(400).json({ error: "Preference fields required" });
+  }
+  const patch: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (!Object.prototype.hasOwnProperty.call(SYSTEM_PREFERENCE_FIELDS, key)) return res.status(400).json({ error: "Unsupported preference" });
+    const allowed = SYSTEM_PREFERENCE_FIELDS[key as keyof typeof SYSTEM_PREFERENCE_FIELDS] as readonly unknown[];
+    if (!allowed.includes(value)) return res.status(400).json({ error: "Invalid preference value" });
+    patch[key] = value as string | boolean;
+  }
+  const { data, error } = await supabaseAdmin.from("user_system_preferences")
+    .upsert({ user_id: userId, ...patch, updated_at: new Date().toISOString() }, { onConflict: "user_id", defaultToNull: false })
+    .select("temperature_unit, measurement_units, language, voice_enabled").single();
+  if (error) return res.status(503).json({ error: "System preferences could not be saved" });
+  return res.json({ preferences: data });
+});
+
 export default router;
