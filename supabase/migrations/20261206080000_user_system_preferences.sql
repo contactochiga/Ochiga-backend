@@ -15,7 +15,7 @@ returns jsonb
 language plpgsql
 security invoker
 set search_path = ''
-as $
+as $preferences$
 declare saved public.user_system_preferences;
 begin
   if p_user_id is null or p_patch is null or jsonb_typeof(p_patch) <> 'object' or p_patch = '{}'::jsonb then
@@ -41,7 +41,7 @@ begin
   returning * into saved;
   return jsonb_build_object('temperature_unit',saved.temperature_unit,'measurement_units',saved.measurement_units,'language',saved.language,'voice_enabled',saved.voice_enabled);
 end;
-$;
+$preferences$;
 revoke all on function public.patch_user_system_preferences(uuid,jsonb) from public,anon,authenticated;
 grant execute on function public.patch_user_system_preferences(uuid,jsonb) to service_role;
 commit;
