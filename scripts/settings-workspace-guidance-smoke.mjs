@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+const require=createRequire(import.meta.url);
+const {normalizeSettingsWorkspace,settingsWorkspaceGuidance}=require("../dist/oyi-core/context/settingsWorkspace.js");
+const ctx={conversation_context:{settings_workspace:{category:"Notifications",route:"/settings",authority:"admin"}}};
+assert.deepEqual(normalizeSettingsWorkspace("consumer",ctx),{category:"Notifications",route:"/settings",authority:"context_only"});
+assert.match(settingsWorkspaceGuidance("consumer",ctx,"What can I do here?"),/notification delivery/);
+for(const message of ["Turn off the kitchen light","Disable push notifications","What can I do here and unlock the door?","Confirm"])assert.equal(settingsWorkspaceGuidance("consumer",ctx,message),null);
+assert.equal(normalizeSettingsWorkspace("office_internal",ctx),null);
+assert.equal(normalizeSettingsWorkspace("consumer",{conversation_context:{settings_workspace:{category:"Notifications",route:"/settings/devices"}}}),null);
+assert.equal(normalizeSettingsWorkspace("consumer",{conversation_context:{settings_workspace:{category:"__proto__",route:"/settings"}}}),null);
+console.log("Settings context authority and guidance regression passed");
