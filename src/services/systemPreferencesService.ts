@@ -4,8 +4,9 @@ export const SYSTEM_PREFERENCE_FIELDS = {
   measurement_units: ["metric", "imperial"],
   language: ["device", "en"],
   voice_enabled: [true, false],
+  appearance: ["dark", "light", "system"],
 } as const;
-export const DEFAULT_SYSTEM_PREFERENCES = { temperature_unit: "celsius", measurement_units: "metric", language: "device", voice_enabled: true };
+export const DEFAULT_SYSTEM_PREFERENCES = { temperature_unit: "celsius", measurement_units: "metric", language: "device", voice_enabled: true, appearance: "dark" };
 export function parseSystemPreferencePatch(body: unknown): Record<string,string|boolean> | null {
   if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length) return null;
   const patch: Record<string,string|boolean> = {};
@@ -18,7 +19,7 @@ export function parseSystemPreferencePatch(body: unknown): Record<string,string|
 }
 export async function readSystemPreferences(actorId: string) {
   if (!actorId) throw Error("Authenticated actor required");
-  const { data,error }=await supabaseAdmin.from("user_system_preferences").select("temperature_unit, measurement_units, language, voice_enabled").eq("user_id",actorId).maybeSingle();
+  const { data,error }=await supabaseAdmin.from("user_system_preferences").select("temperature_unit, measurement_units, language, voice_enabled, appearance").eq("user_id",actorId).maybeSingle();
   if(error)throw Error("System preferences unavailable");
   return data || {...DEFAULT_SYSTEM_PREFERENCES};
 }
