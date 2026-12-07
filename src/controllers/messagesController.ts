@@ -234,7 +234,7 @@ export async function listResidents(req: Request, res: Response) {
 
   const { data, error } = await supabaseAdmin
     .from("users")
-    .select("id, username, full_name, email, role, home_id")
+    .select("id, username, full_name, email, role, home_id, avatar_url, profile_image_url")
     .eq("estate_id", estateId)
     .neq("id", user.id)
     .limit(200);
@@ -263,6 +263,7 @@ export async function listResidents(req: Request, res: Response) {
       id: String(u.id),
       username: u.username || null,
       full_name: u.full_name || null,
+      avatar_url: u.avatar_url || u.profile_image_url || null,
       role: u.role || null,
       home_id: u.home_id || null,
       is_online: Boolean(presenceMap[String(u.id)]?.is_online),
@@ -415,7 +416,7 @@ export async function listInbox(req: Request, res: Response) {
   if (peerIds.size) {
     const { data: peers, error: pErr } = await supabaseAdmin
       .from("users")
-      .select("id,username,full_name,role,home_id")
+      .select("id,username,full_name,role,home_id,avatar_url,profile_image_url")
       .in("id", Array.from(peerIds));
     if (pErr) return res.status(500).json({ error: pErr.message });
     usersById = Object.fromEntries((peers || []).map((u: any) => [String(u.id), u]));
@@ -454,6 +455,7 @@ export async function listInbox(req: Request, res: Response) {
               id: String(peer.id),
               username: peer.username || null,
               full_name: peer.full_name || null,
+              avatar_url: peer.avatar_url || peer.profile_image_url || null,
               role: peer.role || null,
               home_id: peer.home_id || null,
               is_online: Boolean(presenceMap[peerId]?.is_online),

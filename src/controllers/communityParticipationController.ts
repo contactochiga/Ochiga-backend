@@ -47,14 +47,17 @@ export async function rsvp(req:Request,res:Response){
 }
 export async function listNeighbours(req:Request,res:Response){
  const s=await scope(req,res,"community.read");if(!s)return;
- const {data,error}=await supabaseAdmin.from("community_directory_profiles").select("user_id,display_name").eq("estate_id",s.estateId).eq("visible",true).limit(200);
+ const {data,error}=await supabaseAdmin.from("community_directory_profiles").select("user_id,display_name,share_avatar").eq("estate_id",s.estateId).eq("visible",true).limit(200);
  if(error)return res.status(503).json({error:"Directory unavailable"});
  const ids=(data||[]).map(x=>x.user_id);
  const active=ids.length?await supabaseAdmin.from("estate_memberships").select("user_id,role").eq("estate_id",s.estateId).eq("status","active").in("user_id",ids):{data:[],error:null};
- const mine=await supabaseAdmin.from("community_directory_profiles").select("display_name,visible").eq("estate_id",s.estateId).eq("user_id",s.userId).maybeSingle();
+ const mine=await supabaseAdmin.from("community_directory_profiles").select("display_name,visible,share_avatar").eq("estate_id",s.estateId).eq("user_id",s.userId).maybeSingle();
  if(active.error||mine.error)return res.status(503).json({error:"Directory unavailable"});
  const authorized=new Set((active.data||[]).filter(x=>rankOfMembershipRole(x.role)===10).map(x=>x.user_id));
- return res.json({estate_id:s.estateId,can_opt_in:s.resident&&hasPermission(req.user,"community.write"),profile:mine.data||null,neighbours:(data||[]).filter(x=>authorized.has(x.user_id)).map(x=>({id:x.user_id,display_name:x.display_name}))});
+ const photoIds=(data||[]).filter(x=>authorized.has(x.user_id)&&x.share_avatar===true).map(x=>x.user_id);
+ const photos=photoIds.length?await supabaseAdmin.from("users").select("id,avatar_url,profile_image_url").in("id",photoIds):{data:[],error:null};
+ const photoMap=new Map((photos.error?[]:photos.data||[]).map(x=>[x.id,x.avatar_url||x.profile_image_url||null]));
+ return res.json({estate_id:s.estateId,can_opt_in:s.resident&&hasPermission(req.user,"community.write"),profile:mine.data||null,neighbours:(data||[]).filter(x=>authorized.has(x.user_id)).map(x=>({id:x.user_id,display_name:x.display_name,avatar_url:x.share_avatar===true?photoMap.get(x.user_id)||null:null}))});
 }
 export async function updateDirectoryProfile(req:Request,res:Response){
  const s=await scope(req,res,"community.read");if(!s)return;
@@ -66,6 +69,8 @@ export async function updateDirectoryProfile(req:Request,res:Response){
  }
  if(!s.resident||!hasPermission(req.user,"community.write"))return res.status(403).json({error:"Directory participation restricted"});
  const display_name=clean(req.body?.display_name,80);if(!display_name)return res.status(400).json({error:"Display name required"});
- const {data,error}=await supabaseAdmin.from("community_directory_profiles").upsert({estate_id:s.estateId,user_id:s.userId,display_name,visible:true,updated_at:new Date().toISOString()},{onConflict:"estate_id,user_id"}).select("display_name,visible").single();
+ const share_avatar=req.body?.share_avatar;
+ if(share_avatar!==undefined&&typeof share_avatar!=="boolean")return res.status(400).json({error:"Invalid photo-sharing preference"});
+ const {data,error}=await supabaseAdmin.from("community_directory_profiles").upsert({estate_id:s.estateId,user_id:s.userId,display_name,visible:true,...(typeof share_avatar==="boolean"?{share_avatar}:{}),updated_at:new Date().toISOString()},{onConflict:"estate_id,user_id"}).select("display_name,visible,share_avatar").single();
  if(error)return res.status(503).json({error:"Profile update unavailable"});return res.json(data);
 }
