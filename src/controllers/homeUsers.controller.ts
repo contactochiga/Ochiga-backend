@@ -300,7 +300,9 @@ export async function listHomeUsers(req: ReqAny, res: Response) {
           email,
           full_name,
           username,
-          role
+          role,
+          avatar_url,
+          profile_image_url
         )
       `
       )
@@ -320,7 +322,9 @@ export async function listHomeUsers(req: ReqAny, res: Response) {
       const denied=householdDeniedPermissions(row.permissions,row.status);
       const base=supported?permissionsForRole(identity.role,Array.isArray(identity.permission_scopes)?identity.permission_scopes:[]):[];
       const effective=Object.fromEntries(HOUSEHOLD_PERMISSION_KEYS.map(key=>[key,supported?(base.includes(key as any)&&!denied.includes(key)?"allowed":"restricted"):"unavailable"]));
-      return {...row,effective_permissions:effective,editable_permissions:supported&&access.canManage&&uid!==userId&&row.role!=="owner"&&row.status==="active"?HOUSEHOLD_PERMISSION_KEYS.filter(key=>base.includes(key as any)):[]};
+      const identityView=Array.isArray(row.users)?row.users[0]:row.users;
+      const users=identityView?{...identityView,avatar_url:row.status==="active"?identityView.avatar_url:null,profile_image_url:row.status==="active"?identityView.profile_image_url:null}:null;
+      return {...row,users,effective_permissions:effective,editable_permissions:supported&&access.canManage&&uid!==userId&&row.role!=="owner"&&row.status==="active"?HOUSEHOLD_PERMISSION_KEYS.filter(key=>base.includes(key as any)):[]};
     });
     let invites: any[] = [];
     if (access.canManage) {
