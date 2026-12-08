@@ -1,3 +1,4 @@
+import { commandOutcomeTruth } from "../../presentation/commandOutcomeTruth";
 import type { AuthUser } from "../../../middleware/auth";
 import { executeDeviceCommandForActor } from "../../../controllers/deviceCommandController";
 import type { OyiAction } from "../../contracts/action";
@@ -41,20 +42,14 @@ export class DeviceConversationActionAdapter implements OyiDomainActionAdapter {
       scope: this.scope,
       commandExecutionId: action.action_id,
     });
-    const finalStatus = String(result?.final_status || result?.execution_status || result?.status || "");
-    if (/provider_rejected/.test(finalStatus)) {
-      return { status: "provider_rejected", executor_reference: { execution_id: result?.command_execution_id || action.action_id }, result };
-    }
-    if (/failed|state_mismatch|confirmation_timed_out/.test(finalStatus)) {
-      return { status: "failed", executor_reference: { execution_id: result?.command_execution_id || action.action_id }, result };
-    }
-    if (/state_confirmed|confirmed/.test(finalStatus)) {
-      return { status: "confirmed", executor_reference: { execution_id: result?.command_execution_id || action.action_id }, result };
-    }
-    if (/provider_accepted|provider_ack_only|not_observable/.test(finalStatus)) {
-      return { status: "unobservable", executor_reference: { execution_id: result?.command_execution_id || action.action_id }, result };
-    }
-    return { status: "provider_accepted", executor_reference: { execution_id: result?.command_execution_id || action.action_id }, result };
+    const outcome = commandOutcomeTruth(result || {});
+    const reference = { execution_id: result?.command_execution_id || action.action_id };
+    const base = { executor_reference: reference, result };
+    if (outcome === "state_confirmed") return { ...base, status: "confirmed", acceptance_confirmed: true };
+    if (outcome === "failed" || outcome === "contradicted" || outcome === "cancelled") return { ...base, status: result?.provider_status === "rejected" || result?.final_status === "provider_rejected" ? "provider_rejected" : "failed" };
+    if (outcome === "timed_out") return { ...base, status: "timed_out" };
+    if (outcome === "accepted") return { ...base, status: "unobservable", acceptance_confirmed: true };
+    return { ...base, status: "unobservable", acceptance_confirmed: false };
   }
 
   async verify(_action: OyiAction, execution: DomainActionAdapterExecution): Promise<DomainActionAdapterExecution> {
