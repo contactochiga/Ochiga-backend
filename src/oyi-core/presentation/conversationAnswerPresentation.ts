@@ -199,7 +199,7 @@ function deviceAvailabilityRows(facts: IntelligenceFact[]) {
 
 function walletTransactionRows(facts: IntelligenceFact[]) {
   return facts
-    .filter((fact) => fact.fact_type === "wallet_transaction")
+    .filter((fact) => fact.fact_type === "wallet_transaction" && fact.truth_state === "confirmed")
     .map((fact) => {
       const value = recordOf(fact.value);
       const amount = Number(value.amount || 0);
@@ -405,8 +405,9 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
 
 export function buildWalletHistoryAnswer(facts: IntelligenceFact[]) {
   const rows = walletTransactionRows(facts);
+  if (facts.some(fact => fact.fact_type === "wallet_transaction" && fact.truth_state === "unavailable")) return "I couldn’t retrieve the complete wallet history right now.";
   if (!rows.length) return "I do not see any wallet transactions in the selected period.";
-  return `${rows.length} wallet transaction${rows.length === 1 ? "" : "s"} are available for the selected period. I did not navigate away or perform a financial action.`;
+  return `${rows.length} wallet transaction${rows.length === 1 ? "" : "s"} on record for this period.`;
 }
 
 export function buildWalletBalanceAnswer(facts: IntelligenceFact[]) {
@@ -416,7 +417,8 @@ export function buildWalletBalanceAnswer(facts: IntelligenceFact[]) {
   if (!facts.length) return "I do not see a wallet on record for this home.";
   const wallet = facts[0];
   const value = recordOf(wallet.value);
-  const balance = Number(value.balance || 0);
+  const balance = typeof value.balance === "number" || (typeof value.balance === "string" && value.balance.trim()) ? Number(value.balance) : NaN;
+  if (wallet.truth_state !== "confirmed" || !Number.isFinite(balance)) return "I couldn’t confirm your wallet balance right now.";
   const currency = text(value.currency) || "NGN";
   const frozen = Boolean(value.is_frozen);
   return `Wallet balance: ${currency} ${balance.toLocaleString()}${frozen ? ". This wallet is currently frozen." : "."}`;
