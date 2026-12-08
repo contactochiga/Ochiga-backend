@@ -371,12 +371,23 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
   const confirmedOffline = availabilityFacts.filter((fact) => text(recordOf(fact.value).availability) === "offline").length;
   const notRecent = availabilityFacts.filter((fact) => ["stale", "expired", "unknown"].includes(text(recordOf(fact.value).availability))).length;
   const confirmedOnline = availabilityFacts.filter((fact) => text(recordOf(fact.value).availability) === "online").length;
-  const attention = recentFacts.filter((fact) => /failed|warning|critical|timeout|unavailable|denied|offline/i.test(`${fact.statement} ${JSON.stringify(fact.value)}`)).slice(0, 5);
+  const attention = recentFacts.filter((fact) => /failed|warning|critical|timeout|unavailable|denied|offline/i.test(`${fact.statement} ${JSON.stringify(fact.value)}`));
+  const groupedAttention = new Map<string, { label: string; count: number }>();
+  for (const fact of attention) {
+    const value = recordOf(fact.value);
+    const subject = text(fact.object?.label || value.automation_name || value.device_name || value.title);
+    const statement = fact.statement.replace(/\.$/, "");
+    const label = subject && !statement.toLowerCase().includes(subject.toLowerCase()) ? `${subject}: ${statement}` : statement;
+    const key = JSON.stringify([fact.domain, fact.object?.canonical_id || null, label]);
+    const existing = groupedAttention.get(key);
+    if (existing) existing.count++;
+    else groupedAttention.set(key, { label, count: 1 });
+  }
   const scopeLabel = contract?.scope_mode === "room_scope" ? "room" : "home";
   const lines = [
     confirmedOffline || notRecent || attention.length
-      ? `This ${scopeLabel} is generally stable, but ${confirmedOffline + notRecent + attention.length} item${confirmedOffline + notRecent + attention.length === 1 ? "" : "s"} need attention or clearer evidence.`
-      : `Everything currently looks stable in this ${scopeLabel} based on the latest available evidence.`,
+      ? `There are ${confirmedOffline + notRecent + attention.length} observations in this ${scopeLabel} that need attention or clearer evidence.`
+      : availabilityFacts.length ? `No urgent issue is visible in the available ${scopeLabel} evidence.` : `I do not have enough current evidence to assess this ${scopeLabel}.`,
     availabilityFacts.length
       ? `Devices: ${confirmedOnline} confirmed online, ${confirmedOffline} confirmed offline, ${notRecent} not recently confirmed.`
       : "Devices: inventory evidence is unavailable right now.",
@@ -385,7 +396,9 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
       : "Needs attention: no urgent item is visible in the authorised evidence window.",
   ];
   if (attention.length) {
-    lines.push(...attention.map((fact) => `• ${fact.statement.replace(/\.$/, "")}`));
+    lines.push(...Array.from(groupedAttention.values()).slice(0, 5).map(item => `• ${item.label}${item.count > 1 ? ` (${item.count} observations)` : ""}.`));
+    if (groupedAttention.size > 5) lines.push(`${groupedAttention.size - 5} additional groups are not shown here.`);
+    lines.push("Review the affected records to establish the cause before taking action.");
   }
   lines.push(`Oyi did not reuse a selected drawer target or perform any action for this ${scopeLabel}-scope answer.`);
   return (leadingNote ? [leadingNote, ...lines] : lines).join("\n");
