@@ -102,6 +102,7 @@ jobs:
           node scripts/consumer-context-resolution-smoke.mjs
           node scripts/device-command-truth-smoke.mjs
           node scripts/activity-device-transition-smoke.mjs
+          node scripts/conversational-expression-smoke.mjs
 
       - name: Maintenance Intelligence appointment regression
         run: |
