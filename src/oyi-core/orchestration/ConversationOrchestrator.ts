@@ -1,3 +1,4 @@
+import { isConfirmationText } from "../interpretation/confirmationText";
 import type { ConversationProgressEvent } from "../presentation/conversationProgress";
 import { deviceApprovalExpression, deviceOutcomeExpression, governedOutcomeExpression } from "../presentation/conversationalExpression";
 import { settingsWorkspaceGuidance } from "../context/settingsWorkspace";
@@ -226,9 +227,7 @@ function fallbackAnswerForCapability(capability: CapabilityModule, reason: strin
 // whitespace without turning this into a substring match; the additional
 // alternatives ("cancel that", "actually, don't/do not") are the same
 // natural corrections a real conversation produces, not new keywords.
-export function isConfirmationText(message: unknown) {
-  return /^(?:(?:yes|yeah|yep)(?:\s*[,;]\s*|\s+)(?:please\s+)?(?:proceed|go ahead|confirm|do it)|yes|yeah|yep|confirm|confirmed|proceed|go ahead|turn it (?:on|off)|do it)\W*$/i.test(String(message ?? "").trim());
-}
+
 
 function isCancellationText(message: unknown) {
   return /^(?:cancel(?:\s+that)?|never\s?mind|actually,?\s+(?:do\s+not|don'?t)(?:\s+(?:send|do)\s+it)?|don'?t\s+do\s+(?:it|that)|do\s+not\s+do\s+(?:it|that)|stop)\W*$/i.test(String(message ?? "").trim());
