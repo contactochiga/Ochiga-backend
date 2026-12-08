@@ -10,7 +10,7 @@ export function commandOutcomeTruth(command: Record<string, unknown>): CommandOu
   if (has("cancelled", "canceled")) return "cancelled";
   if (has("confirmation_timed_out", "timed_out", "timeout")) return "timed_out";
   if (has("state_confirmed") || command.verified === true) return "state_confirmed";
-  if (has("provider_accepted", "provider_ack_only", "awaiting_state_confirmation")) return "accepted";
+  if (has("provider_accepted", "provider_ack_only", "awaiting_state_confirmation") || normalize(command.provider_status) === "accepted") return "accepted";
   if (has("dispatching", "sent", "queued", "accepted_for_processing")) return "dispatching";
   return "recorded";
 }
