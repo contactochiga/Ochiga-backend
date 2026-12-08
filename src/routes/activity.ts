@@ -557,6 +557,7 @@ export function deviceTransitionEvent(row: any, device: any): ActivityEvent | nu
       device_id: id, device_name: name, room_id: firstString(device.room_id) || null,
       event_type: eventType, source, observed_source: source,
       confidence_level: firstString(row.confidence_level) || "unknown",
+      provider_event_id: firstString(row.provider_event_id) || null,
       primary_state: metadata.primary_state,
       health_status: metadata.health_status,
     },
@@ -622,9 +623,17 @@ export function reconcileHistoricalDeviceEvent(event: ActivityEvent, devices: Ma
 
 function uniqueEvents(events: ActivityEvent[]) {
   const seen = new Set<string>();
+  const canonical = new Set(events.filter(event => event.source === "device_events").map(event => {
+    const meta = objectValue(event.metadata);
+    return firstString(meta.provider_event_id) ? JSON.stringify([event.target?.id, event.type, meta.provider_event_id]) : "";
+  }).filter(Boolean));
   return events.filter((event) => {
     if (seen.has(event.id)) return false;
     seen.add(event.id);
+    const meta = objectValue(event.metadata);
+    const payload = objectValue(meta.payload);
+    const providerId = firstString(meta.provider_event_id, payload.provider_event_id);
+    if (event.source !== "device_events" && event.category === "device" && ["info", "success"].includes(event.severity) && providerId && canonical.has(JSON.stringify([event.target?.id, event.type, providerId]))) return false;
     return true;
   });
 }
@@ -741,7 +750,7 @@ async function buildActivity(req: express.Request) {
     : { rows: [], available: devices.available, reason: devices.reason };
   const deviceTransitions = deviceIds.length
     ? await safeSelect("device_events", (q) => {
-        let next = q.select("id,device_id,estate_id,home_id,room_id,event_type,previous_state,new_state,source,confidence_level,occurred_at,metadata").in("device_id", deviceIds).eq("home_id", homeId).in("event_type", Object.keys(DEVICE_TRANSITION_LABELS)).gte("occurred_at", sinceIso).order("occurred_at", { ascending: false }).limit(80);
+        let next = q.select("id,device_id,estate_id,home_id,room_id,event_type,previous_state,new_state,source,confidence_level,occurred_at,metadata,provider_event_id").in("device_id", deviceIds).eq("home_id", homeId).in("event_type", Object.keys(DEVICE_TRANSITION_LABELS)).gte("occurred_at", sinceIso).order("occurred_at", { ascending: false }).limit(80);
         if (estateId) next = next.eq("estate_id", estateId);
         return next;
       })
