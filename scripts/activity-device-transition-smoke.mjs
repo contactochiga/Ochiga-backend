@@ -26,4 +26,9 @@ const legacy = {...online, source:"notifications",target:{id:device.id},metadata
 assert.equal(reconcileHistoricalDeviceEvent(legacy,registry,"home-1").title,"Living room AC is back online");
 assert.equal(reconcileHistoricalDeviceEvent({...legacy,home_id:"other"},registry,"home-1"),null);
 assert.equal(reconcileHistoricalDeviceEvent({...legacy,type:"device.provider.sync"},registry,"home-1"),null);
-assert.equal(reconcileHistoricalDeviceEvent({...legacy,target:null,metadata:{}},registry,"home-1"),null);
+// A valid, authorized action entity ID is also a supported historical identity source.
+assert.equal(reconcileHistoricalDeviceEvent({...legacy,target:null,metadata:{}},registry,"home-1").target.id,device.id);
+// Remove every identity source to exercise the unresolved-event path.
+assert.equal(reconcileHistoricalDeviceEvent({...legacy,target:null,metadata:{},action:null},registry,"home-1"),null);
+assert.equal(reconcileHistoricalDeviceEvent({...legacy,target:null,metadata:{},action:null,severity:"critical"},registry,"home-1").action,null);
+console.log("Historical device reconciliation regression passed");
