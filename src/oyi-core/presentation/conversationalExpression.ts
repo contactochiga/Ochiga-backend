@@ -1,12 +1,12 @@
 /** Pure expression helpers. No authorization, state changes or evidence inference. */
-export function deviceApprovalExpression(target: string, requested: boolean | null | undefined, channel?: string | null): string {
+export function deviceApprovalExpression(target: string, requested: unknown, channel?: string | null): string {
   const label = target.trim() || "the selected device";
   const subject = channel?.trim() ? `${channel.trim()} on ${label}` : label;
   if (requested === true || requested === false) return `Shall I turn ${requested ? "on" : "off"} ${subject}?`;
   return `Please specify what you want me to do with ${subject}. No command has been sent.`;
 }
 
-export function deviceOutcomeExpression(target: string, status: string, safeError?: string | null): string {
+export function deviceOutcomeExpression(target: string, status: string, safeError?: unknown): string {
   const label = target.trim() || "the selected device";
   switch (status) {
     case "confirmed": return `The requested device state for ${label} was confirmed.`;
@@ -14,7 +14,51 @@ export function deviceOutcomeExpression(target: string, status: string, safeErro
     case "provider_accepted": return `The provider accepted the command for ${label}. Its resulting state is not yet confirmed.`;
     case "failed":
     case "provider_rejected":
-    case "timed_out": return `I couldn't complete the command for ${label}.${safeError ? " " + safeError.trim() : ""}`;
+    case "timed_out": return `I couldn't complete the command for ${label}.${typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : ""}`;
     default: return `I haven't confirmed the outcome for ${label}.`;
   }
+}
+
+/** Governing capability selects the domain; canonical action status selects the outcome.
+ * Confirmation means the domain record was verified, not downstream real-world fulfilment.
+ */
+export type GovernedExpressionDomain = "automation" | "maintenance" | "message" | "notification";
+
+export function governedOutcomeExpression(domain: GovernedExpressionDomain, operation: string, target: string, status: string, safeError?: unknown): string {
+  const label = target.trim() || "the selected record";
+  const error = typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : "";
+  if (status === "confirmed") {
+    switch (domain) {
+      case "automation": {
+        const outcomes: Record<string, string> = {
+          "automation.create": `${label} is created and active. Its future scheduled runs have not happened yet.`,
+          "automation.edit": `${label} has been updated.`,
+          "automation.pause": `${label} is paused.`,
+          "automation.resume": `${label} is active again.`,
+          "automation.delete": `${label} has been deleted.`,
+        };
+        return outcomes[operation] || `I confirmed the saved automation change for ${label}.`;
+      }
+      case "message": return `Your message to ${label} was saved to the conversation. Delivery and reading are not yet verified.`;
+      case "notification": return `${label} was marked as read.`;
+      case "maintenance": {
+        const outcomes: Record<string, string> = {
+          "maintenance.request.create": `Maintenance request submitted: ${label}.`,
+          "maintenance.review.verify": `Resolution confirmed for ${label}.`,
+          "maintenance.review.reopen": `Maintenance request reopened: ${label}.`,
+          "maintenance.appointment.confirm": `Appointment confirmed for ${label}.`,
+          "maintenance.appointment.reschedule": `Rescheduling requested for ${label}.`,
+        };
+        return outcomes[operation] || `I confirmed the saved maintenance change for ${label}.`;
+      }
+    }
+  }
+  const location = { automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
+  if (status === "unobservable" || status === "timed_out") {
+    return `I couldn't verify the outcome for ${label}. Check ${location} before retrying.`;
+  }
+  if (status === "partial") return `Only part of the action for ${label} completed. Review ${location} for details.`;
+  if (status === "cancelled" || status === "superseded") return `The pending action for ${label} is closed.`;
+  if (status === "failed" || status === "provider_rejected" || status === "state_mismatch") return `I couldn't complete the action for ${label}.${error}`;
+  return `I haven't confirmed the outcome for ${label}.`;
 }
