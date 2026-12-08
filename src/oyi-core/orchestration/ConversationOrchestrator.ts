@@ -3024,7 +3024,9 @@ async function handlePrioritizeFollowUp(context: CanonicalConversationRequestCon
   const hasEvidencePriority = ordered.some((ref) => Boolean(hasFailedRun(ref) || ref.attributes.priority || ref.attributes.severity || ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")));
   const result: DomainResult = {
     status: "answered",
-    answer: hasEvidencePriority
+    answer: !ordered.length
+      ? "None of the previously retrieved records have a confirmed actionable status for prioritization."
+      : hasEvidencePriority
       ? `Based on the available evidence, start with: ${labels}.`
       : `I can keep the order in which the authorised source presented these items: ${labels}. It did not provide a separate priority score.`,
     presentation_policy: NO_ACTIONS_TEXT_PRESENTATION,
@@ -3109,6 +3111,14 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   const intent = parseFollowUpIntent(context.input.message);
   if (!intent) return null;
   const resultSet = await loadThreadResultSetContext(context.input.thread_id);
+  // A switch-state pronoun must never resolve to an automation run or other unrelated list.
+  if (intent.type === "status_check" && /^is (?:it|that|this) (?:on|off)(?: now)?[?.!]*$/i.test(text(context.input.message)) &&
+      resultSet && (resultSet.domain !== "devices" || resultSet.object_refs.some(ref => !["device", "device_channel"].includes(ref.object_type)))) {
+    const capability = syntheticFollowUpCapability("devices");
+    const result: DomainResult = { status: "draft", answer: "Which device or switch do you mean? I cannot safely identify it from the current conversation reference.", presentation_policy: NO_ACTIONS_TEXT_PRESENTATION };
+    const response = capabilityDomainResultToConversationResponse({ context: { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "device_reference_unresolved") }, capability, result, evidence: [] });
+    return persistCapabilityResponse(context, response, response.truth, resolvedTurn, capability);
+  }
   logger.info("oyi_followup_detected", {
     request_id: tracer.requestId,
     correlation_id: tracer.correlationId,
