@@ -243,12 +243,29 @@ export function buildCommandOutcomeAnswer(command: Record<string, unknown> | nul
   }
 }
 
+export function requestedSwitchState(message: string): boolean | null {
+  const m = text(message);
+  if (/\b(?:online|offline)\b/i.test(m)) return null;
+  const match = m.match(/\b(?:devices?|switches|lights|sockets)\b[^?.!]{0,55}\b(?:are|is)\s+(?:(?:currently|now|still|switched|turned)\s+)*(on|off)\b/i);
+  return match ? match[1].toLowerCase() === "on" : null;
+}
+
 export function buildDeviceAvailabilityInventoryAnswer(facts: IntelligenceFact[], contract?: IntelligenceRequestContract, message = "") {
   const availabilityFacts = facts.filter((fact) => fact.fact_type === "device_availability");
   if (!availabilityFacts.length) {
     return contract?.scope_mode === "room_scope"
       ? "I could not load an authorised device inventory for this room. I did not use an old selected device as a fallback."
       : "I could not load a current authorised device inventory for this home. I did not use an old selected device as a fallback.";
+  }
+  const requested = requestedSwitchState(message);
+  if (requested !== null) {
+    const matches = availabilityFacts.filter(fact => recordOf(fact.value).operating_state === requested);
+    const unknown = availabilityFacts.filter(fact => typeof recordOf(fact.value).operating_state !== "boolean").length;
+    const state = requested ? "on" : "off";
+    const lines = matches.length ? [`Devices with a fresh switch-${state} observation:`, ...matches.slice(0, 12).map(fact => `• ${fact.object?.label || "Device"}`)] : [`I have no fresh switch-${state} observation for devices in this scope.`];
+    if (unknown) lines.push(`${unknown} device(s) have no unambiguous current switch state.`);
+    lines.push("Switch state does not independently verify appliance operation.");
+    return lines.join("\n");
   }
   const asksForInventory = contract?.scope_mode === "room_scope" && /\b(show|list|view)\b[\s\S]{0,24}\b(devices?|hardware|lights?|switches?|sockets?)\b/i.test(text(message));
   if (/\bonline\b/i.test(message) && !/\boffline\b/i.test(message)) {
@@ -506,6 +523,7 @@ export function tableBlockForContract(contract: IntelligenceRequestContract, fac
     target: contract.target.label || contract.target.canonical_id || null,
   };
   if (contract.intent === "device_availability_inventory") {
+    if (requestedSwitchState(message) !== null) return null;
     const rows = deviceAvailabilityRows(facts)
       .filter((row) => /\bonline\b/i.test(message) && !/\boffline\b/i.test(message) ? row.status === "online" : contract.scope_mode === "room_scope" || row.status !== "online")
       .slice(0, 20);
