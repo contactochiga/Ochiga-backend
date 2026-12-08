@@ -1,3 +1,4 @@
+import type { ConversationProgressEvent } from "../presentation/conversationProgress";
 import { deviceApprovalExpression, deviceOutcomeExpression, governedOutcomeExpression } from "../presentation/conversationalExpression";
 import { settingsWorkspaceGuidance } from "../context/settingsWorkspace";
 import type { CanonicalConversationRequestContext, ConversationRunResult } from "../contracts/conversation";
@@ -310,7 +311,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   };
 }
 
-async function durableWorkflowContinuationResult(context: CanonicalConversationRequestContext, workflow: OyiWorkflow, capability: CapabilityModule): Promise<DomainResult | null> {
+async function durableWorkflowContinuationResult(context: CanonicalConversationRequestContext, workflow: OyiWorkflow, capability: CapabilityModule, tracer: ConversationTracer): Promise<DomainResult | null> {
   const actionId = String(workflow.action_id || "");
   const maintenance = capability.key === appointmentCapabilityKey;
   const notification = capability.key === notificationAckKey;
@@ -360,6 +361,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     };
   }
   const approved = await actionService.approve(action, context.actor?.id || null);
+  tracer.stage("execution_started");
   const executed = await actionService.executeWithAdapter(approved, automation ? new ConsumerAutomationLifecycleAdapter(context) : message ? new MessageSendAdapter(context) : notification ? new NotificationAckAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
     estateId: authority.scope.estate_id,
     homeId: authority.scope.home_id,
@@ -375,6 +377,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // slice's report. workflowService.advanceToTerminal() is the shared,
   // canonical helper for this (also used by SpatialDeviceActionService.ts)
   // so the chain is defined in exactly one place.
+  tracer.stage("verification_completed");
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
   const expressionDomain = automation ? "automation" : message ? "message" : notification ? "notification" : maintenance ? "maintenance" : null;
@@ -3358,7 +3361,7 @@ export class ConversationOrchestrator {
   // call here. The recorder never throws and is never awaited, so trace
   // persistence can neither block nor break the conversation response or
   // its canonical persistence (which has already completed by now).
-  async run(context: CanonicalConversationRequestContext): Promise<ConversationRunResult> {
+  async run(context: CanonicalConversationRequestContext, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     const traceHolder: { tracer: ConversationTracer | null } = { tracer: null };
     const startedAt = Date.now();
     const finalize = (response: ConversationRunResult | null, error: unknown) => {
@@ -3382,7 +3385,7 @@ export class ConversationOrchestrator {
     };
     let response: ConversationRunResult;
     try {
-      response = await this.runTurn(context, traceHolder);
+      response = await this.runTurn(context, traceHolder, onProgress);
     } catch (error) {
       finalize(null, error);
       throw error;
@@ -3391,7 +3394,7 @@ export class ConversationOrchestrator {
     return response;
   }
 
-  private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }): Promise<ConversationRunResult> {
+  private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     context = await assembleGovernedContext(context);
     ensureRegistered();
     const parsedFrame = parseSemanticFrame(context.input.message);
@@ -3406,6 +3409,7 @@ export class ConversationOrchestrator {
     const tracer = new ConversationTracer({
       requestId: String((context.input.context as any)?.request_id || "") || undefined,
       correlationId: String((context.input.context as any)?.correlation_id || "") || undefined,
+      onProgress,
     });
     traceHolder.tracer = tracer;
     tracer.stage("request_received", { surface: context.input.surface, thread_id: context.input.thread_id || null });
@@ -3515,7 +3519,7 @@ export class ConversationOrchestrator {
         if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
           continuation = await continueAutomationClarification(workflowContext, activeWorkflow);
         } else if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
-          continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability);
+          continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer);
         } else if (activeWorkflow.status === "awaiting_clarification") {
           continuation = activeWorkflow.capability_key === automationLifecycleCapabilityKey ? await continueAutomationClarification(workflowContext, activeWorkflow) : await continueDeviceActionWorkflow(workflowContext, activeWorkflow);
         } else if (isContinueText(context.input.message)) {
