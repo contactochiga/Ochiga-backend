@@ -276,7 +276,15 @@ function priorityRank(ref: ResultSetObjectRef): number {
 // invents a score, fetches new records, or treats an absent field as a fact.
 export function prioritizeResultSet(resultSet: ResultSetContext | null): ResultSetObjectRef[] {
   if (!resultSet) return [];
-  return resultSet.object_refs
+  const seen = new Set<string>();
+  const candidates = resultSet.object_refs.filter(ref => {
+    if (resultSet.domain === "maintenance" && (!ref.status || /^(closed|resolved|completed|cancelled|canceled|rejected)$/i.test(ref.status))) return false;
+    const key = ref.object_type + ":" + ref.canonical_id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return candidates
     .map((ref, index) => ({ ref, index, rank: priorityRank(ref) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((item) => item.ref);
