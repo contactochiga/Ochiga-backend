@@ -23,8 +23,9 @@ export function utilitySpendingRows(facts: IntelligenceFact[]) {
     const value = recordOf(fact.value);
     const isUtilityFact = fact.domain === "utilities"
       || /electricity|water|internet|utility|power|gas/i.test(`${value.category} ${value.description} ${value.type}`);
-    if (!isUtilityFact) continue;
-    if (text(value.direction).toLowerCase() === "credit") continue;
+    if (!isUtilityFact || fact.truth_state !== "confirmed") continue;
+    if (text(value.direction).toLowerCase() !== "debit" || text(value.status).toLowerCase() !== "completed") continue;
+    if (!Number.isFinite(Number(value.amount)) || value.amount == null) continue;
     const category = utilityCategoryLabel(value.utility_category || value.category || value.type || value.description);
     totals.set(category, (totals.get(category) || 0) + Math.abs(Number(value.amount || 0)));
   }
@@ -39,7 +40,7 @@ export function buildUtilitySpendingAnswer(facts: IntelligenceFact[]) {
   const rows = utilitySpendingRows(facts);
   if (!rows.length) return "I could not confirm utility spending for the selected period from the available wallet and service records.";
   const total = rows.reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
-  return `You spent ₦${total.toLocaleString()} on confirmed utility transactions in the selected period. I did not perform any wallet, payment, or vending action.`;
+  return `You spent ₦${total.toLocaleString()} on confirmed utility transactions in the selected period.`;
 }
 
 // Period-over-period comparison (e.g. "how does this week compare with last
@@ -52,7 +53,7 @@ export function buildUtilitySpendingComparisonAnswer(currentFacts: IntelligenceF
   const delta = currentTotal - previousTotal;
   const direction = delta > 0 ? "higher" : delta < 0 ? "lower" : "the same as";
   const deltaText = delta === 0 ? "" : ` (₦${Math.abs(delta).toLocaleString()} ${delta > 0 ? "more" : "less"})`;
-  return `This period: ₦${currentTotal.toLocaleString()}. Previous period: ₦${previousTotal.toLocaleString()}. This period is ${direction} than the previous one${deltaText}.`;
+  return `This period: ₦${currentTotal.toLocaleString()}. Previous period: ₦${previousTotal.toLocaleString()}. ${delta === 0 ? "Spending is the same in both periods" : `Spending is ${direction} than the previous period`}${deltaText}.`;
 }
 
 function recordOfValue(fact: IntelligenceFact) {
@@ -78,9 +79,15 @@ export function buildUtilityTariffAnswer(facts: IntelligenceFact[]) {
 }
 
 export function buildUtilityPurchasesAnswer(facts: IntelligenceFact[]) {
-  if (!facts.length) return "I do not see any utility purchase history for this scope.";
-  const latest = facts[0];
-  const value = recordOfValue(latest);
-  const latestLine = `Most recent: ${text(value.service_key)} purchase of ${value.amount} ${text(value.currency) || "NGN"}, ${text(value.status)}${value.completed_at ? ` on ${text(value.completed_at)}` : ""}.`;
-  return `${facts.length} utility purchase${facts.length === 1 ? "" : "s"} on record. ${latestLine}`;
+  if (facts.some(fact => fact.truth_state === "unavailable")) return "I couldn’t retrieve the complete utility purchase history right now.";
+  const confirmed = facts.filter(fact => fact.truth_state === "confirmed");
+  if (!confirmed.length) return "I do not see any utility purchase history for this scope.";
+  const value = recordOfValue(confirmed[0]);
+  const label = utilityCategoryLabel(value.service_key);
+  const amount = value.amount != null && Number.isFinite(Number(value.amount)) ? ` of ${text(value.currency) || "NGN"} ${Number(value.amount).toLocaleString()}` : "";
+  const status = text(value.status).toLowerCase();
+  const settlement = text(value.settlement_status).toLowerCase();
+  const payment = settlement === "settled" ? "Payment is settled." : settlement === "failed" ? "Settlement failed." : "Payment settlement is not confirmed.";
+  const fulfilment = status === "completed" && value.token_reference ? "A token reference is recorded." : status === "completed" && value.meter_credit_reference ? "A meter credit reference is recorded." : status === "failed" ? "The utility purchase failed." : status === "completed" ? "The purchase is marked completed, but I have no token or meter credit reference." : "Utility fulfilment is not confirmed.";
+  return `${confirmed.length} utility purchase${confirmed.length === 1 ? "" : "s"} on record. Latest: ${label}${amount}. ${payment} ${fulfilment}`;
 }
