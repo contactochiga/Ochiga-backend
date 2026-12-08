@@ -301,7 +301,7 @@ export async function loadUtilitySpendingFacts(
   contract: IntelligenceRequestContract,
 ): Promise<IntelligenceFact[]> {
   const transactionFacts = await loadWalletTransactionFacts(input, oisContext, contract);
-  return transactionFacts.filter((fact) => fact.fact_type === "wallet_transaction" && isUtilityTransactionFact(fact)).map((fact) => ({
+  return transactionFacts.filter((fact) => fact.fact_type === "wallet_transaction" && (fact.truth_state === "unavailable" || isUtilityTransactionFact(fact))).map((fact) => ({
     ...fact,
     domain: "utilities",
     permissions: Array.from(new Set([...(fact.permissions || []), "utilities.read"])),
