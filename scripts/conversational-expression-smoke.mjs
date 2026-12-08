@@ -5,7 +5,7 @@ const {deviceApprovalExpression,deviceOutcomeExpression,governedOutcomeExpressio
 assert.equal(deviceApprovalExpression("Room 2 AC switch",true),"Shall I turn on Room 2 AC switch?");
 assert.equal(deviceApprovalExpression("Living room switch",false,"Channel 2"),"Shall I turn off Channel 2 on Living room switch?");
 assert.match(deviceApprovalExpression("AC",null),/No command has been sent/);
-assert.match(deviceOutcomeExpression("AC","unobservable"),/accepted, but I couldn't verify/);
+assert.match(deviceOutcomeExpression("AC","unobservable",undefined,true),/accepted, but I couldn't verify/);
 assert.match(deviceOutcomeExpression("AC","confirmed"),/device state.*confirmed/);
 assert.match(deviceOutcomeExpression("AC","provider_accepted"),/not yet confirmed/);
 assert.match(deviceOutcomeExpression("AC","failed"),/couldn't complete/);
@@ -44,3 +44,36 @@ assert.deepEqual(stagesA,[{stage:"understanding_request",sequence:1},{stage:"che
 assert.deepEqual(stagesB,[{stage:"authority_checked",sequence:1}]);
 assert.doesNotThrow(()=>createConversationProgressPublisher(()=>{throw Error("disconnected")})("execution_started"));
 console.log("Canonical progress isolation regression passed");
+
+assert.match(deviceOutcomeExpression("AC","unobservable"),/Check its state before retrying/);
+assert.doesNotMatch(deviceOutcomeExpression("AC","unobservable"),/was accepted/);
+assert.match(deviceOutcomeExpression("AC","timed_out"),/Verification timed out/);
+const {commandOutcomeTruth,commandOutcomeLabel}=require("../dist/oyi-core/presentation/commandOutcomeTruth.js");
+const cases=[
+ [{status:"failed",physical_effect_status:"unknown",provider_status:"accepted"},"failed"],
+ [{status:"provider_rejected",confirmation_status:"not_observable"},"failed"],
+ [{status:"state_mismatch",verified:true},"contradicted"],
+ [{status:"confirmation_timed_out",provider_status:"accepted"},"timed_out"],
+ [{status:"cancelled"},"cancelled"],
+ [{final_status:"cancelled",execution_status:"failed"},"cancelled"],
+ [{final_status:"confirmation_timed_out",execution_status:"failed"},"timed_out"],
+ [{status:"failed",verified:true},"failed"],
+ [{status:"executed"},"recorded"],
+ [{status:"dispatching",physical_effect_status:"unknown"},"dispatching"],
+ [{status:"accepted_for_processing"},"dispatching"],
+ [{status:"provider_ack_only"},"accepted"],
+ [{provider_status:"accepted"},"accepted"],
+ [{status:"state_confirmed",physical_effect_status:"unknown"},"state_confirmed"],
+ [{status:"executed",verified:true},"state_confirmed"],
+ [{status:"unconfirmed"},"recorded"],
+ [{status:"unknown",confirmation_status:"not_observable"},"recorded"],
+];
+for(const [evidence,expected] of cases) assert.equal(commandOutcomeTruth(evidence),expected,JSON.stringify(evidence));
+assert.equal(commandOutcomeLabel({status:"failed",physical_effect_status:"unknown"}),"Failed");
+const {buildCommandOutcomeAnswer}=require("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
+assert.match(buildCommandOutcomeAnswer({status:"failed",physical_effect_status:"unknown"}),/did not complete successfully/);
+assert.match(buildCommandOutcomeAnswer({status:"dispatching"}),/Provider acceptance.*not confirmed/);
+assert.match(buildCommandOutcomeAnswer({status:"state_confirmed",physical_effect_status:"unknown"}),/appliance itself was not independently verified/);
+assert.match(buildCommandOutcomeAnswer({status:"provider_accepted"}),/controller accepted/);
+assert.match(buildCommandOutcomeAnswer({status:"executed"}),/have not confirmed its outcome/);
+console.log("Verification evidence precedence and expression regression passed");

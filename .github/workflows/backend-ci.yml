@@ -103,6 +103,7 @@ jobs:
           node scripts/device-command-truth-smoke.mjs
           node scripts/activity-device-transition-smoke.mjs
           node scripts/conversational-expression-smoke.mjs
+          node scripts/verification-action-lifecycle-smoke.mjs
 
       - name: Maintenance Intelligence appointment regression
         run: |

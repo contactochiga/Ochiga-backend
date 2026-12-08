@@ -6,6 +6,7 @@ import { deviceCurrentStateInput, deviceCurrentStateSelect } from "./deviceCurre
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
 import { logger } from "../../../observability/logger";
 import { safeDateLabel } from "../../presentation/timeFreshness";
+import { commandOutcomeTruth } from "../../presentation/commandOutcomeTruth";
 import type {
   CanonicalConversationRequest,
   IntelligenceFact,
@@ -98,21 +99,22 @@ export function residentCommandStatement(input: {
   safeError?: string | null;
   confirmationStatus?: string | null;
   physicalEffectStatus?: string | null;
+  providerStatus?: string | null;
+  verified?: boolean;
 }) {
-  const channel = text(input.channel);
-  const target = channel ? channel.replace(/^switch_/i, "Channel ") : "Device";
+  const target = text(input.channel).replace(/^switch_/i, "Channel ") || "Device";
   const direction = humanCommandDirection(input.command);
-  const status = text(input.status).toLowerCase();
-  const confirmation = text(input.confirmationStatus).toLowerCase();
-  const physical = text(input.physicalEffectStatus).toLowerCase();
   const prefix = direction ? `${target} ${direction}` : `${target} command`;
-  if (confirmation === "not_observable" || physical === "unknown" || physical === "not_observable") return `${prefix} was accepted by the controller; Oyi cannot directly observe the physical response.`;
-  if (/state_confirmed|executed|confirmed/.test(status)) return `${prefix} was confirmed.`;
-  if (/provider_rejected|failed|state_mismatch|confirmation_timed_out|timeout/.test(status)) {
-    return `${prefix} did not complete${input.safeError ? `: ${input.safeError}` : ""}.`;
+  switch (commandOutcomeTruth({status:input.status, confirmation_status:input.confirmationStatus, physical_effect_status:input.physicalEffectStatus, provider_status:input.providerStatus, verified:input.verified})) {
+    case "contradicted": return `${prefix} did not match the requested state.`;
+    case "failed": return `${prefix} did not complete${input.safeError ? `: ${input.safeError}` : ""}.`;
+    case "cancelled": return `${prefix} was cancelled.`;
+    case "timed_out": return `${prefix} could not be verified in time.`;
+    case "state_confirmed": return `${prefix} device state was confirmed.`;
+    case "accepted": return `${prefix} was accepted by the controller; the resulting state is not confirmed.`;
+    case "dispatching": return `${prefix} is being processed; provider acceptance is not confirmed.`;
+    default: return `${prefix} was recorded; its outcome is not confirmed.`;
   }
-  if (/accepted|dispatching|awaiting/.test(status)) return `${prefix} was sent and is waiting for confirmation.`;
-  return `${prefix} was recorded.`;
 }
 
 export function dedupeIntelligenceFacts(facts: IntelligenceFact[]) {
@@ -346,7 +348,8 @@ export async function loadRecentDeviceChangeFacts(
       if (object?.object_type === "device_channel" && contract.target.channel_code && channel && channel !== contract.target.channel_code) continue;
       const finalStatus = text(result.final_status || result.confirmation_status || row.execution_status);
       const label = text(result.device_name || deviceInfo?.name) || "Device command";
-      const confirmed = /state_confirmed|executed/i.test(finalStatus) || row.verified;
+      const outcomeEvidence = { status: finalStatus, provider_status: result.provider_status, confirmation_status: result.confirmation_status, physical_effect_status: result.physical_effect_status, verified: row.verified === true };
+      const confirmed = commandOutcomeTruth(outcomeEvidence) === "state_confirmed";
       const commandValue = result.normalized_command || result.expected_state || null;
       const statement = residentCommandStatement({
         channel,
@@ -355,6 +358,8 @@ export async function loadRecentDeviceChangeFacts(
         safeError: text(result.safe_error_message || row.error_message) || null,
         confirmationStatus: text(result.confirmation_status) || null,
         physicalEffectStatus: text(result.physical_effect_status) || null,
+        providerStatus: text(result.provider_status) || null,
+        verified: row.verified === true,
       });
       facts.push({
         fact_id: `execution:${row.id}`,
@@ -363,7 +368,7 @@ export async function loadRecentDeviceChangeFacts(
         scope: { estate_id: row.estate_id || scope.estate_id, home_id: row.home_id || scope.home_id, room_id: roomId },
         object: { object_type: channel ? "device_channel" : "device", canonical_id: channel ? `${row.device_id}:${channel}` : String(row.device_id || ""), label: channel ? `${label} ${channel}` : label },
         statement,
-        value: { status: finalStatus, command: commandValue, channel_code: channel || null, safe_error_message: text(result.safe_error_message || row.error_message) || null, room_name: roomName, device_family: text(deviceInfo?.category || deviceInfo?.type || result.device_family) || null },
+        value: { ...outcomeEvidence, command: commandValue, channel_code: channel || null, safe_error_message: text(result.safe_error_message || row.error_message) || null, room_name: roomName, device_family: text(deviceInfo?.category || deviceInfo?.type || result.device_family) || null },
         previous_value: result.previous_state || null,
         occurred_at: row.completed_at || row.requested_at || null,
         observed_at: new Date().toISOString(),

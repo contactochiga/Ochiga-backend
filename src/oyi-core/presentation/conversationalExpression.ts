@@ -6,15 +6,15 @@ export function deviceApprovalExpression(target: string, requested: unknown, cha
   return `Please specify what you want me to do with ${subject}. No command has been sent.`;
 }
 
-export function deviceOutcomeExpression(target: string, status: string, safeError?: unknown): string {
+export function deviceOutcomeExpression(target: string, status: string, safeError?: unknown, acceptanceConfirmed = false): string {
   const label = target.trim() || "the selected device";
   switch (status) {
     case "confirmed": return `The requested device state for ${label} was confirmed.`;
-    case "unobservable": return `The command for ${label} was accepted, but I couldn't verify its final physical effect.`;
+    case "unobservable": return acceptanceConfirmed ? `The command for ${label} was accepted, but I couldn't verify its final physical effect.` : `I couldn't verify the outcome for ${label}. Check its state before retrying.`;
     case "provider_accepted": return `The provider accepted the command for ${label}. Its resulting state is not yet confirmed.`;
+    case "timed_out": return `Verification timed out for ${label}. Check its state before retrying.`;
     case "failed":
-    case "provider_rejected":
-    case "timed_out": return `I couldn't complete the command for ${label}.${typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : ""}`;
+    case "provider_rejected": return `I couldn't complete the command for ${label}.${typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : ""}`;
     default: return `I haven't confirmed the outcome for ${label}.`;
   }
 }
