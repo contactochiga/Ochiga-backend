@@ -3558,6 +3558,25 @@ export class ConversationOrchestrator {
               legacy_fallback_used: false,
             },
           };
+          // A terminal device execution has no read facts; explicitly persist its
+          // authorised identity as the next conversational reference, not its requested state.
+          const target = activeWorkflow.target;
+          if (isConfirmationText(context.input.message) && continuation.metadata?.action_status &&
+              activeWorkflow.domain === "devices" && target && ["device", "device_channel"].includes(target.object_type) &&
+              activeWorkflow.actor_id === context.actor?.id && activeWorkflow.surface === context.input.surface &&
+              target.home_id && target.home_id === context.oisContext?.home_id &&
+              target.estate_id === context.oisContext?.estate_id) {
+            const channel = target.channel_code;
+            const id = channel && !target.canonical_id.endsWith(":" + channel) ? target.canonical_id + ":" + channel : target.canonical_id;
+            const ref = { object_type: channel ? "device_channel" : target.object_type, canonical_id: id,
+              label: target.label || "Device", occurred_at: null, metric: null, metric_value: null, status: null, attributes: {} };
+            response.result_set = {
+              version: 1, result_set_id: resolvedTurn.request_id, domain: "devices", capability_key: "devices.status.read",
+              operation: "device.status", object_refs: [ref], timeframe: null, filters: {}, metric: null, result_count: 1,
+              selected_object_ref: ref, source_request_id: resolvedTurn.request_id, source_thread_id: context.input.thread_id || null,
+              source_message: context.input.message, created_at: new Date().toISOString()
+            };
+          }
           response = await persistCapabilityResponse(context, response, response.truth, resolvedTurn, workflowCapability);
           tracer.finish({ thread_id: response.thread_id || null, response_state: response.persistence_saved === false ? "unsaved" : "returned" });
           return response;
