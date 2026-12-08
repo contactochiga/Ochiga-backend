@@ -35,7 +35,7 @@ import { assertClaimDoesNotPromoteUnavailable, type CanonicalClaimState, type Ca
 import type { OyiEvidence } from "../contracts/evidence";
 import type { IntelligenceFact } from "../contracts/canonicalConversation";
 import { evidenceEnvelope } from "../evidence/EvidenceEnvelope";
-import { parseFollowUpIntent, resolveFollowUpReference, resolveFilterFollowUp, prioritizeResultSet, parseDomainSwitchIntent, clarificationCandidatesFromRefs, type FollowUpIntent } from "../interpretation/followUpResolver";
+import { parseFollowUpIntent, resolveFollowUpReference, resolveFilterFollowUp, prioritizeResultSet, hasFailedRun, parseDomainSwitchIntent, clarificationCandidatesFromRefs, type FollowUpIntent } from "../interpretation/followUpResolver";
 import { loadThreadResultSetContext, loadThreadResultSetsContext, narrowedResultSetContext, filteredResultSetContext, prioritizedResultSetContext, type ResultSetContext } from "../context/resultSetContext";
 import { isOfficeResultSetDomain, officeFactFromRef, officeFollowUpAnswer } from "../context/officeResultSetReference";
 import { hydrateCanonicalTarget } from "../runtime/canonicalTargetHydrationRegistry";
@@ -3019,10 +3019,10 @@ async function handlePrioritizeFollowUp(context: CanonicalConversationRequestCon
   const capabilityForAdapter = followUpCapabilityFor(resultSet);
   const top = ordered.slice(0, 3);
   const labels = top.map((ref, index) => {
-    const reason = ref.attributes.reason || (ref.attributes.overdue === "true" ? "overdue" : ref.attributes.priority || ref.attributes.severity || null);
+    const reason = hasFailedRun(ref) ? "last recorded run failed or timed out" : ref.attributes.reason || (ref.attributes.overdue === "true" ? "overdue" : ref.attributes.priority || ref.attributes.severity || null);
     return `${index + 1}. ${ref.label}${reason ? ` (${reason})` : ""}`;
   }).join("; ");
-  const hasEvidencePriority = ordered.some((ref) => Boolean(ref.attributes.priority || ref.attributes.severity || ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")));
+  const hasEvidencePriority = ordered.some((ref) => Boolean(hasFailedRun(ref) || ref.attributes.priority || ref.attributes.severity || ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")));
   const result: DomainResult = {
     status: "answered",
     answer: hasEvidencePriority
