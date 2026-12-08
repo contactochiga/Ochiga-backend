@@ -101,6 +101,7 @@ jobs:
           node scripts/consumer-target-wire-contract-smoke.mjs
           node scripts/consumer-context-resolution-smoke.mjs
           node scripts/device-command-truth-smoke.mjs
+          node scripts/activity-device-transition-smoke.mjs
 
       - name: Maintenance Intelligence appointment regression
         run: |
