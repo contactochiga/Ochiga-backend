@@ -120,3 +120,19 @@ assert.match(buildUtilitySpendingAnswer([debit("completed"),debit("completed","u
 assert.match(buildUtilitySpendingComparisonAnswer([debit("completed")],[debit("completed","unavailable")]),/cannot compare/);
 assert.match(buildUtilitySpendingComparisonAnswer([debit("completed")],[]),/do not have confirmed/);
 console.log("Consumer live acceptance regression cases passed");
+
+const {buildDeviceFollowUpAnswer}=require("../dist/oyi-core/presentation/deviceFollowUpAnswer.js");
+const followup={label:"Room 2 AC switch",objectType:"device_channel",truth:"confirmed",freshness:"fresh",virtual:false,facts:{selected_channel:{state:true}}};
+assert.match(buildDeviceFollowUpAnswer(followup),/currently switched on/);
+assert.match(buildDeviceFollowUpAnswer({...followup,facts:{selected_channel:{state:false}}}),/currently switched off/);
+for (const patch of [{freshness:"stale"},{truth:"observed"},{truth:"unavailable"},{virtual:true},{facts:{selected_channel:{state:null}}},{facts:{selected_channel:{state:"on"}}}]) {
+  assert.match(buildDeviceFollowUpAnswer({...followup,...patch}),/cannot confirm/);
+}
+assert.match(buildDeviceFollowUpAnswer({...followup,objectType:"device",facts:{state:{normalized_state:{switch_1:true}},channels:{channel_keys:["switch_1"]}}}),/currently switched on/);
+assert.match(buildDeviceFollowUpAnswer({...followup,objectType:"device",facts:{state:{normalized_state:{switch_1:true,switch_2:false}}}}),/cannot confirm/);
+assert.match(buildDeviceFollowUpAnswer({...followup,objectType:"device",facts:{state:{normalized_state:{online:true}}}}),/cannot confirm/);
+const maintenanceRef=(id,status,priority)=>({canonical_id:id,object_type:"maintenance_request",status,attributes:{priority}});
+const unresolved=maintenanceRef("open-1","open","medium");
+assert.deepEqual(prioritizeResultSet({domain:"maintenance",object_refs:[maintenanceRef("closed-1","completed","critical"),unresolved,unresolved,maintenanceRef("unknown-1",null,"high")]}),[unresolved]);
+assert.deepEqual(prioritizeResultSet({domain:"maintenance",object_refs:[maintenanceRef("resolved-1","resolved","high")]}),[]);
+console.log("Device follow-up truth and maintenance lifecycle regressions passed");
