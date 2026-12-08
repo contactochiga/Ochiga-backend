@@ -1,3 +1,4 @@
+import { reviewExpression } from "../../presentation/conversationalExpression";
 import type {
   IntelligenceFact,
   OperationalObject,
@@ -73,14 +74,7 @@ export function sceneAutomationConfirmationReply(object: OperationalObject, resp
   const confirmations = Array.isArray(response.confirmations) ? response.confirmations.map(recordOf) : [];
   const pending = confirmations[0] || recordOf((Array.isArray(execution.results) ? execution.results : []).map(recordOf).find((row) => row.status === "pending_confirmation"));
   const summary = text(pending.summary || pending.title || execution.summary || response.understood);
-  if (object.object_type === "scene") {
-    return summary
-      ? `${naturalizeUserCopy(summary)} Should I continue to the scene review?`
-      : `This may run device actions for ${object.label}. Should I continue to review?`;
-  }
-  return summary
-    ? `${naturalizeUserCopy(summary)} Should I continue to the automation review?`
-    : `This changes automation behavior for ${object.label}. Should I continue to review?`;
+  return reviewExpression(object.object_type === "scene" ? "scene" : "automation", object.label, naturalizeUserCopy(summary));
 }
 
 export function sceneAutomationContextualActions(object: OperationalObject) {
