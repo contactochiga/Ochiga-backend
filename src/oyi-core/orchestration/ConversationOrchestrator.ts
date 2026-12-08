@@ -1,3 +1,4 @@
+import { isConfirmationText } from "../interpretation/confirmationText";
 import type { ConversationProgressEvent } from "../presentation/conversationProgress";
 import { deviceApprovalExpression, deviceOutcomeExpression, governedOutcomeExpression } from "../presentation/conversationalExpression";
 import { settingsWorkspaceGuidance } from "../context/settingsWorkspace";
@@ -35,7 +36,7 @@ import { assertClaimDoesNotPromoteUnavailable, type CanonicalClaimState, type Ca
 import type { OyiEvidence } from "../contracts/evidence";
 import type { IntelligenceFact } from "../contracts/canonicalConversation";
 import { evidenceEnvelope } from "../evidence/EvidenceEnvelope";
-import { parseFollowUpIntent, resolveFollowUpReference, resolveFilterFollowUp, prioritizeResultSet, parseDomainSwitchIntent, clarificationCandidatesFromRefs, type FollowUpIntent } from "../interpretation/followUpResolver";
+import { parseFollowUpIntent, resolveFollowUpReference, resolveFilterFollowUp, prioritizeResultSet, hasFailedRun, parseDomainSwitchIntent, clarificationCandidatesFromRefs, type FollowUpIntent } from "../interpretation/followUpResolver";
 import { loadThreadResultSetContext, loadThreadResultSetsContext, narrowedResultSetContext, filteredResultSetContext, prioritizedResultSetContext, type ResultSetContext } from "../context/resultSetContext";
 import { isOfficeResultSetDomain, officeFactFromRef, officeFollowUpAnswer } from "../context/officeResultSetReference";
 import { hydrateCanonicalTarget } from "../runtime/canonicalTargetHydrationRegistry";
@@ -226,9 +227,7 @@ function fallbackAnswerForCapability(capability: CapabilityModule, reason: strin
 // whitespace without turning this into a substring match; the additional
 // alternatives ("cancel that", "actually, don't/do not") are the same
 // natural corrections a real conversation produces, not new keywords.
-function isConfirmationText(message: unknown) {
-  return /^(?:yes|yeah|yep|confirm|confirmed|proceed|go ahead|turn it (?:on|off)|do it)\W*$/i.test(String(message ?? "").trim());
-}
+
 
 function isCancellationText(message: unknown) {
   return /^(?:cancel(?:\s+that)?|never\s?mind|actually,?\s+(?:do\s+not|don'?t)(?:\s+(?:send|do)\s+it)?|don'?t\s+do\s+(?:it|that)|do\s+not\s+do\s+(?:it|that)|stop)\W*$/i.test(String(message ?? "").trim());
@@ -3019,10 +3018,10 @@ async function handlePrioritizeFollowUp(context: CanonicalConversationRequestCon
   const capabilityForAdapter = followUpCapabilityFor(resultSet);
   const top = ordered.slice(0, 3);
   const labels = top.map((ref, index) => {
-    const reason = ref.attributes.reason || (ref.attributes.overdue === "true" ? "overdue" : ref.attributes.priority || ref.attributes.severity || null);
+    const reason = hasFailedRun(ref) ? "last recorded run failed or timed out" : ref.attributes.reason || (ref.attributes.overdue === "true" ? "overdue" : ref.attributes.priority || ref.attributes.severity || null);
     return `${index + 1}. ${ref.label}${reason ? ` (${reason})` : ""}`;
   }).join("; ");
-  const hasEvidencePriority = ordered.some((ref) => Boolean(ref.attributes.priority || ref.attributes.severity || ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")));
+  const hasEvidencePriority = ordered.some((ref) => Boolean(hasFailedRun(ref) || ref.attributes.priority || ref.attributes.severity || ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")));
   const result: DomainResult = {
     status: "answered",
     answer: hasEvidencePriority
@@ -3089,7 +3088,10 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
 }
 
 async function attemptFollowUpResolution(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, tracer: ConversationTracer): Promise<ConversationRunResult | null> {
-  if (resolvedTurn.target) return null;
+  // Only explicit, bounded read references may override an implicit page target.
+  // Never override a named current-turn target, active workflow or mutation.
+  const explicitReadReference = /^(?:is (?:it|that|this) (?:on|off)(?: now)?|which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention)[?.!]*$/i.test(text(context.input.message));
+  if (resolvedTurn.target && (!explicitReadReference || !["page_context", "thread_memory", "valid_reference", "current_scope"].includes(resolvedTurn.target_source))) return null;
   if (!context.input.thread_id) return null;
   // An ordinal embedded in an action request must never be hydrated as a
   // read from an unrelated active result set (e.g. wallet after devices).

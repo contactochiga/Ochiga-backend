@@ -77,3 +77,46 @@ assert.match(buildCommandOutcomeAnswer({status:"state_confirmed",physical_effect
 assert.match(buildCommandOutcomeAnswer({status:"provider_accepted"}),/controller accepted/);
 assert.match(buildCommandOutcomeAnswer({status:"executed"}),/have not confirmed its outcome/);
 console.log("Verification evidence precedence and expression regression passed");
+
+const {isConfirmationText}=require("../dist/oyi-core/interpretation/confirmationText.js");
+for(const phrase of ["Yes, proceed.","Yes, please proceed.","Yeah, go ahead.","Yep, do it.","Confirm.","Yes proceed"]) assert.equal(isConfirmationText(phrase),true,phrase);
+for(const phrase of ["Yes, but don't proceed","Yes, proceed with another device","Yes or no?","Don't proceed","Is it on now?","Yes, cancel"]) { assert.equal(isConfirmationText(phrase),false,phrase); }
+console.log("Bounded conversational approval regression passed");
+
+const {parseFollowUpIntent,prioritizeResultSet,hasFailedRun}=require("../dist/oyi-core/interpretation/followUpResolver.js");
+assert.deepEqual(parseFollowUpIntent("Which of those needs my attention?"),{type:"prioritize"});
+assert.deepEqual(parseFollowUpIntent("Which of them need attention?"),{type:"prioritize"});
+assert.deepEqual(parseFollowUpIntent("Is it on now?"),{type:"status_check"});
+const refs=[{canonical_id:"ok",attributes:{last_run_status:"success"}},{canonical_id:"failed",attributes:{last_run_status:"failed"}}];
+assert.equal(hasFailedRun(refs[0]),false);
+assert.equal(hasFailedRun(refs[1]),true);
+assert.equal(prioritizeResultSet({object_refs:refs})[0].canonical_id,"failed");
+const {observedSwitchState,conversationScope}=require("../dist/oyi-core/domains/devices/deviceEvidence.js");
+assert.equal(observedSwitchState({online:true},"fresh",false),null);
+assert.equal(observedSwitchState({switch:true},"fresh",false),true);
+assert.equal(observedSwitchState({normalized_state:{switch_1:false}},"fresh",false),false);
+assert.equal(observedSwitchState({switch:true},"stale",false),null);
+assert.equal(observedSwitchState({switch:true},"fresh",true),null);
+assert.equal(observedSwitchState({switch_1:true,switch_2:false},"fresh",false),null);
+assert.equal(observedSwitchState({switch:true,normalized_state:{switch:false}},"fresh",false),null);
+assert.equal(conversationScope({home_id:"untrusted"},{home_id:"verified"}).home_id,"verified");
+const {requestedSwitchState,buildDeviceAvailabilityInventoryAnswer,buildHomeOperationalSummaryAnswer}=require("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
+assert.equal(requestedSwitchState("Which devices are currently on?"),true);
+assert.equal(requestedSwitchState("Which devices are off?"),false);
+assert.equal(requestedSwitchState("Which devices are online?"),null);
+const device=(label,operating_state)=>({fact_type:"device_availability",object:{label},value:{availability:"online",operating_state}});
+const answer=buildDeviceAvailabilityInventoryAnswer([device("Room 2 AC switch",true),device("Other switch",false),device("Unknown switch",null)],undefined,"Which devices are currently on?");
+assert.match(answer,/Room 2 AC switch/);
+assert.doesNotMatch(answer,/Other switch/);
+assert.match(answer,/1 device\(s\)/);
+assert.match(buildDeviceAvailabilityInventoryAnswer([{fact_type:"device_inventory_unavailable"}]),/could not retrieve/);
+assert.match(buildDeviceAvailabilityInventoryAnswer([]),/No devices were returned/);
+const failure={fact_type:"automation_event",domain:"automations",object:{canonical_id:"a",label:"Living room lighting"},statement:"Run failed.",value:{}};
+const summary=buildHomeOperationalSummaryAnswer([failure,failure,failure]);
+assert.match(summary,/Living room lighting: Run failed \(3 observations\)/);
+assert.doesNotMatch(buildHomeOperationalSummaryAnswer([]),/looks stable/);
+const {buildUtilitySpendingAnswer,buildUtilitySpendingComparisonAnswer}=require("../dist/oyi-core/domains/utilities/utilityConversationAnswers.js");
+assert.match(buildUtilitySpendingAnswer([debit("completed"),debit("completed","unavailable")]),/could not retrieve/);
+assert.match(buildUtilitySpendingComparisonAnswer([debit("completed")],[debit("completed","unavailable")]),/cannot compare/);
+assert.match(buildUtilitySpendingComparisonAnswer([debit("completed")],[]),/do not have confirmed/);
+console.log("Consumer live acceptance regression cases passed");

@@ -243,12 +243,32 @@ export function buildCommandOutcomeAnswer(command: Record<string, unknown> | nul
   }
 }
 
+export function requestedSwitchState(message: string): boolean | null {
+  const m = text(message);
+  if (/\b(?:online|offline)\b/i.test(m)) return null;
+  const match = m.match(/\b(?:devices?|switches|lights|sockets)\b[^?.!]{0,55}\b(?:are|is)\s+(?:(?:currently|now|still|switched|turned)\s+)*(on|off)\b/i);
+  return match ? match[1].toLowerCase() === "on" : null;
+}
+
 export function buildDeviceAvailabilityInventoryAnswer(facts: IntelligenceFact[], contract?: IntelligenceRequestContract, message = "") {
   const availabilityFacts = facts.filter((fact) => fact.fact_type === "device_availability");
+  if (facts.some(fact => fact.fact_type === "device_inventory_unavailable")) {
+    return "I could not retrieve the authorised device inventory right now. I cannot confirm how many devices are registered or their current states.";
+  }
   if (!availabilityFacts.length) {
     return contract?.scope_mode === "room_scope"
-      ? "I could not load an authorised device inventory for this room. I did not use an old selected device as a fallback."
-      : "I could not load a current authorised device inventory for this home. I did not use an old selected device as a fallback.";
+      ? "No devices were returned for this room in the authorised inventory."
+      : "No devices were returned for this home in the authorised inventory.";
+  }
+  const requested = requestedSwitchState(message);
+  if (requested !== null) {
+    const matches = availabilityFacts.filter(fact => recordOf(fact.value).operating_state === requested);
+    const unknown = availabilityFacts.filter(fact => typeof recordOf(fact.value).operating_state !== "boolean").length;
+    const state = requested ? "on" : "off";
+    const lines = matches.length ? [`Devices with a fresh switch-${state} observation:`, ...matches.slice(0, 12).map(fact => `• ${fact.object?.label || "Device"}`)] : [`I have no fresh switch-${state} observation for devices in this scope.`];
+    if (unknown) lines.push(`${unknown} device(s) have no unambiguous current switch state.`);
+    lines.push("Switch state does not independently verify appliance operation.");
+    return lines.join("\n");
   }
   const asksForInventory = contract?.scope_mode === "room_scope" && /\b(show|list|view)\b[\s\S]{0,24}\b(devices?|hardware|lights?|switches?|sockets?)\b/i.test(text(message));
   if (/\bonline\b/i.test(message) && !/\boffline\b/i.test(message)) {
@@ -371,12 +391,23 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
   const confirmedOffline = availabilityFacts.filter((fact) => text(recordOf(fact.value).availability) === "offline").length;
   const notRecent = availabilityFacts.filter((fact) => ["stale", "expired", "unknown"].includes(text(recordOf(fact.value).availability))).length;
   const confirmedOnline = availabilityFacts.filter((fact) => text(recordOf(fact.value).availability) === "online").length;
-  const attention = recentFacts.filter((fact) => /failed|warning|critical|timeout|unavailable|denied|offline/i.test(`${fact.statement} ${JSON.stringify(fact.value)}`)).slice(0, 5);
+  const attention = recentFacts.filter((fact) => /failed|warning|critical|timeout|unavailable|denied|offline/i.test(`${fact.statement} ${JSON.stringify(fact.value)}`));
+  const groupedAttention = new Map<string, { label: string; count: number }>();
+  for (const fact of attention) {
+    const value = recordOf(fact.value);
+    const subject = text(fact.object?.label || value.automation_name || value.device_name || value.title);
+    const statement = fact.statement.replace(/\.$/, "");
+    const label = subject && !statement.toLowerCase().includes(subject.toLowerCase()) ? `${subject}: ${statement}` : statement;
+    const key = JSON.stringify([fact.domain, fact.object?.canonical_id || null, label]);
+    const existing = groupedAttention.get(key);
+    if (existing) existing.count++;
+    else groupedAttention.set(key, { label, count: 1 });
+  }
   const scopeLabel = contract?.scope_mode === "room_scope" ? "room" : "home";
   const lines = [
     confirmedOffline || notRecent || attention.length
-      ? `This ${scopeLabel} is generally stable, but ${confirmedOffline + notRecent + attention.length} item${confirmedOffline + notRecent + attention.length === 1 ? "" : "s"} need attention or clearer evidence.`
-      : `Everything currently looks stable in this ${scopeLabel} based on the latest available evidence.`,
+      ? `There are ${confirmedOffline + notRecent + attention.length} observations in this ${scopeLabel} that need attention or clearer evidence.`
+      : availabilityFacts.length ? `No urgent issue is visible in the available ${scopeLabel} evidence.` : `I do not have enough current evidence to assess this ${scopeLabel}.`,
     availabilityFacts.length
       ? `Devices: ${confirmedOnline} confirmed online, ${confirmedOffline} confirmed offline, ${notRecent} not recently confirmed.`
       : "Devices: inventory evidence is unavailable right now.",
@@ -385,7 +416,9 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
       : "Needs attention: no urgent item is visible in the authorised evidence window.",
   ];
   if (attention.length) {
-    lines.push(...attention.map((fact) => `• ${fact.statement.replace(/\.$/, "")}`));
+    lines.push(...Array.from(groupedAttention.values()).slice(0, 5).map(item => `• ${item.label}${item.count > 1 ? ` (${item.count} observations)` : ""}.`));
+    if (groupedAttention.size > 5) lines.push(`${groupedAttention.size - 5} additional groups are not shown here.`);
+    lines.push("Review the affected records to establish the cause before taking action.");
   }
   lines.push(`Oyi did not reuse a selected drawer target or perform any action for this ${scopeLabel}-scope answer.`);
   return (leadingNote ? [leadingNote, ...lines] : lines).join("\n");
@@ -493,6 +526,7 @@ export function tableBlockForContract(contract: IntelligenceRequestContract, fac
     target: contract.target.label || contract.target.canonical_id || null,
   };
   if (contract.intent === "device_availability_inventory") {
+    if (requestedSwitchState(message) !== null) return null;
     const rows = deviceAvailabilityRows(facts)
       .filter((row) => /\bonline\b/i.test(message) && !/\boffline\b/i.test(message) ? row.status === "online" : contract.scope_mode === "room_scope" || row.status !== "online")
       .slice(0, 20);

@@ -101,6 +101,7 @@ function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<type
       status,
       assigned_to: Boolean(row.assigned_to),
       assigned_professional: row.assigned_professional || null,
+      assigned_professional_evidence_unavailable: row.assigned_professional_evidence_unavailable === true,
       appointment_status: text(row.appointment_status) || null,
       scheduled_at: row.scheduled_at || null,
       scheduled_end_at: row.scheduled_end_at || null,
@@ -156,7 +157,9 @@ export async function loadMaintenanceRequestFacts(
     const rows = Array.isArray(data) ? data : [];
     const assigneeIds = [...new Set(rows.map((row: any) => text(row.assigned_to)).filter(Boolean))];
     const verified = new Map<string, Record<string, unknown>>();
-    if (assigneeIds.length) {
+    let professionalEvidenceUnavailable = false;
+    try {
+      if (assigneeIds.length) {
       const { data: memberships, error: membershipError } = await supabaseAdmin.from("estate_memberships").select("user_id,role,maintenance_specialization").eq("estate_id", scope.estate_id).eq("status", "active").in("user_id", assigneeIds);
       if (membershipError) throw membershipError;
       const eligible = (memberships || []).filter((member: any) => ["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"].includes(String(member.role)));
@@ -169,7 +172,12 @@ export async function loadMaintenanceRequestFacts(
         }
       }
     }
-    const facts = rows.map((row: any) => maintenanceFromRow({ ...row, assigned_professional: verified.get(text(row.assigned_to)) || null }, scope));
+    } catch (error) {
+      professionalEvidenceUnavailable = true;
+      verified.clear();
+      logger.warn("conversation_maintenance_professional_evidence_load_failed", { ...diagnosticBase, error });
+    }
+    const facts = rows.map((row: any) => maintenanceFromRow({ ...row, assigned_professional: verified.get(text(row.assigned_to)) || null, assigned_professional_evidence_unavailable: Boolean(text(row.assigned_to)) && professionalEvidenceUnavailable }, scope));
     logger.info("oyi_maintenance_request_evidence_loaded", {
       ...diagnosticBase,
       query_row_count: rows.length,

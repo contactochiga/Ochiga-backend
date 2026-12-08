@@ -37,6 +37,7 @@ export function utilitySpendingRows(facts: IntelligenceFact[]) {
 }
 
 export function buildUtilitySpendingAnswer(facts: IntelligenceFact[]) {
+  if (facts.some(fact => fact.truth_state === "unavailable")) return "I could not retrieve the complete utility spending records for the selected period.";
   const rows = utilitySpendingRows(facts);
   if (!rows.length) return "I could not confirm utility spending for the selected period from the available wallet and service records.";
   const total = rows.reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
@@ -47,8 +48,12 @@ export function buildUtilitySpendingAnswer(facts: IntelligenceFact[]) {
 // week?") — reuses the same period-bucketing the caller already resolved
 // into two fact sets via two temporal-scoped loads; this only compares.
 export function buildUtilitySpendingComparisonAnswer(currentFacts: IntelligenceFact[], previousFacts: IntelligenceFact[]) {
-  const currentTotal = utilitySpendingRows(currentFacts).reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
-  const previousTotal = utilitySpendingRows(previousFacts).reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
+  if ([...currentFacts, ...previousFacts].some(fact => fact.truth_state === "unavailable")) return "I could not retrieve complete spending records for both periods, so I cannot compare them reliably.";
+  const currentRows = utilitySpendingRows(currentFacts);
+  const previousRows = utilitySpendingRows(previousFacts);
+  if (!currentRows.length || !previousRows.length) return "I do not have confirmed utility spending records for both periods to compare.";
+  const currentTotal = currentRows.reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
+  const previousTotal = previousRows.reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
   if (!currentTotal && !previousTotal) return "I do not see confirmed utility spending for either period to compare.";
   const delta = currentTotal - previousTotal;
   const direction = delta > 0 ? "higher" : delta < 0 ? "lower" : "the same as";
