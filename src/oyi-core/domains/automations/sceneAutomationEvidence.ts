@@ -258,17 +258,29 @@ export async function loadAutomationRunFacts(
     const { data, error } = await query;
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];
+    // Enrich only the already authorised runs; match both automation and home identity.
+    const ids = Array.from(new Set(rows.map((row: any) => text(row.automation_id)).filter(Boolean)));
+    const names = new Map<string, string>();
+    if (ids.length) {
+      let lookup = supabaseAdmin.from("consumer_automations").select("id,home_id,name").in("id", ids);
+      lookup = isFacilitySurface ? lookup.eq("estate_id", scope.estate_id) : lookup.eq("home_id", scope.home_id);
+      const result = await lookup;
+      if (result.error) logger.warn("conversation_automation_run_names_unavailable", diagnosticBase);
+      else for (const row of result.data || []) names.set(String(row.home_id) + ":" + String(row.id), text(row.name));
+    }
     const facts = rows.map((row: any): IntelligenceFact => {
       const status = text(row.status) || "queued";
+      const name = names.get(String(row.home_id) + ":" + String(row.automation_id)) || null;
       return {
         fact_id: `automation-run:${row.id}`,
         domain: "automations",
         fact_type: "automation_run",
         scope: { estate_id: scope.estate_id, home_id: text(row.home_id) || scope.home_id, room_id: null },
-        object: { object_type: "automation_run", canonical_id: String(row.id), label: `Run ${row.id}` },
-        statement: `Run ${status}${row.error_message ? `: ${row.error_message}` : ""}.`,
+        object: { object_type: "automation_run", canonical_id: String(row.id), label: name ? name + " run" : "Automation run" },
+        statement: `${name || "Automation"} run ${status}.`,
         value: {
           automation_id: text(row.automation_id) || null,
+          automation_name: name,
           trigger_type: text(row.trigger_type) || null,
           source: text(row.source) || null,
           status,
