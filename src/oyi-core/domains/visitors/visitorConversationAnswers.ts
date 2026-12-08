@@ -1,3 +1,4 @@
+import { reviewExpression } from "../../presentation/conversationalExpression";
 import type {
   OperationalObject,
   OperationalObjectType,
@@ -53,9 +54,7 @@ export function visitorConfirmationReply(object: OperationalObject, response: Re
   const confirmations = Array.isArray(response.confirmations) ? response.confirmations.map(recordOf) : [];
   const pending = confirmations[0] || recordOf((Array.isArray(execution.results) ? execution.results : []).map(recordOf).find((row) => row.status === "pending_confirmation"));
   const summary = text(pending.summary || pending.title || execution.summary || response.understood);
-  return summary
-    ? `${naturalizeUserCopy(summary)} Should I apply that access change?`
-    : `This changes access for ${object.label}. Should I continue?`;
+  return reviewExpression("visitor", object.label, naturalizeUserCopy(summary));
 }
 
 export function visitorContextualActions(object: OperationalObject) {
