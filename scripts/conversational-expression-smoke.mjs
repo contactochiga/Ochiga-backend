@@ -34,3 +34,13 @@ assert.match(buildUtilityPurchasesAnswer([purchase({},"unavailable")]),/couldnâ€
 const debit=(status,truth_state="confirmed")=>({domain:"utilities",truth_state,value:{category:"electricity",direction:"debit",amount:1000,status}});
 assert.equal(utilitySpendingRows([debit("completed"),debit("pending"),debit("failed"),debit("completed","unavailable")])[0].amount,"â‚¦1,000");
 console.log("Utility settlement and spending evidence regression passed");
+
+const {createConversationProgressPublisher}=require("../dist/oyi-core/presentation/conversationProgress.js");
+const stagesA=[],stagesB=[];
+const publishA=createConversationProgressPublisher(event=>stagesA.push(event));
+const publishB=createConversationProgressPublisher(event=>stagesB.push(event));
+publishA("request_received");publishA("request_received");publishA("legacy_fallback_used");publishB("authority_decided");publishA("evidence_planned");publishA("response_composed");
+assert.deepEqual(stagesA,[{stage:"understanding_request",sequence:1},{stage:"checking_evidence",sequence:2},{stage:"response_prepared",sequence:3}]);
+assert.deepEqual(stagesB,[{stage:"authority_checked",sequence:1}]);
+assert.doesNotThrow(()=>createConversationProgressPublisher(()=>{throw Error("disconnected")})("execution_started"));
+console.log("Canonical progress isolation regression passed");
