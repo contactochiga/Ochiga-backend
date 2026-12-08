@@ -24,3 +24,13 @@ for(const domain of ["automation","message","maintenance","notification"]) {
  assert.match(governedOutcomeExpression(domain,"unknown","Record","failed"),/couldn't complete/);
 }
 console.log("Governed domain expression regression passed");
+
+const {buildUtilityPurchasesAnswer,utilitySpendingRows}=require("../dist/oyi-core/domains/utilities/utilityConversationAnswers.js");
+const purchase=(value,truth_state="confirmed")=>({fact_type:"utility_purchase",domain:"utilities",truth_state,value});
+assert.match(buildUtilityPurchasesAnswer([purchase({service_key:"electricity",amount:50000,status:"pending_provider",settlement_status:"settled"})]),/Payment is settled.*Utility fulfilment is not confirmed/);
+assert.match(buildUtilityPurchasesAnswer([purchase({service_key:"electricity",status:"completed",settlement_status:"settled",token_reference:"fixture-reference"})]),/A token reference is recorded/);
+assert.doesNotMatch(buildUtilityPurchasesAnswer([purchase({service_key:"electricity",status:"completed",token_reference:"fixture-reference"})]),/fixture-reference/);
+assert.match(buildUtilityPurchasesAnswer([purchase({},"unavailable")]),/couldn’t retrieve/);
+const debit=(status,truth_state="confirmed")=>({domain:"utilities",truth_state,value:{category:"electricity",direction:"debit",amount:1000,status}});
+assert.equal(utilitySpendingRows([debit("completed"),debit("pending"),debit("failed"),debit("completed","unavailable")])[0].amount,"₦1,000");
+console.log("Utility settlement and spending evidence regression passed");
