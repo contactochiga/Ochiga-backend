@@ -240,9 +240,22 @@ export function observedSwitchState(state: Record<string, unknown> | null, fresh
   return !multi && values.length && values.every(v => v === values[0]) ? values[0] : null;
 }
 
+function inventoryUnavailable(scope: ReturnType<typeof conversationScope>, reason: string): IntelligenceFact {
+  return {
+    fact_id: "device-inventory-unavailable:" + (scope.home_id || "unverified"),
+    domain: "devices", fact_type: "device_inventory_unavailable", scope,
+    object: null, statement: "Device inventory could not be verified.",
+    value: { reason }, previous_value: null, occurred_at: null,
+    observed_at: new Date().toISOString(), source_type: "database", source_id: null,
+    truth_state: "unavailable", confidence: 0, freshness: "unavailable",
+    privacy_class: "resident_device_private", permissions: ["read"],
+    evidence: [{ type: "device_inventory", status: "unavailable", reason }],
+  };
+}
+
 export async function loadHomeDeviceInventoryFacts(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
   const scope = conversationScope(input, oisContext);
-  if (!scope.home_id) return [];
+  if (!scope.home_id) return [inventoryUnavailable(scope, "scope_unverified")];
   try {
     const { data: devices, error: deviceError } = await supabaseAdmin
       .from("devices")
@@ -250,7 +263,7 @@ export async function loadHomeDeviceInventoryFacts(input: CanonicalConversationR
       .eq("home_id", scope.home_id)
       .limit(100);
     if (deviceError) throw deviceError;
-    const ids = (devices || []).map((device: any) => String(device.id)).filter(Boolean);
+    if (!Array.isArray(devices)) return [inventoryUnavailable(scope, "invalid_inventory_response")];
     const roomIds = Array.from(new Set((devices || []).map((device: any) => text(device.room_id)).filter(Boolean)));
     const rooms = roomIds.length
       ? await supabaseAdmin.from("rooms").select("id,name").in("id", roomIds)
@@ -259,7 +272,10 @@ export async function loadHomeDeviceInventoryFacts(input: CanonicalConversationR
     const roomById = new Map((rooms.data || []).map((row: any) => [String(row.id), cleanLabel(row.name, "")]));
     // Current-state authority: cache-first, batched single-query hydration from persisted
     // device_states when uncached, never a live provider poll (Wave 6 Slice 13).
-    const currentStateByDevice = await resolveDeviceCurrentStates(devices || []);
+    const currentStateByDevice = await resolveDeviceCurrentStates(devices || []).catch(error => {
+      logger.warn("conversation_device_state_hydration_failed", { error, home_id: scope.home_id });
+      return new Map<string, Awaited<ReturnType<typeof resolveDeviceCurrentStates>> extends Map<string, infer V> ? V : never>();
+    });
     return (devices || [])
       .filter((device: any) => !scope.room_id || String(device.room_id || "") === String(scope.room_id))
       .map((device: any): IntelligenceFact => {
@@ -307,7 +323,7 @@ export async function loadHomeDeviceInventoryFacts(input: CanonicalConversationR
       });
   } catch (error) {
     logger.warn("conversation_home_device_inventory_load_failed", { error, home_id: scope.home_id, estate_id: scope.estate_id });
-    return [];
+    return [inventoryUnavailable(scope, "inventory_query_failed")];
   }
 }
 
