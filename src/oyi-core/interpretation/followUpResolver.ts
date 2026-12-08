@@ -257,10 +257,14 @@ export function resolveFilterFollowUp(resultSet: ResultSetContext | null, keywor
   return { status: "resolved", matched, keyword };
 }
 
+export function hasFailedRun(ref: ResultSetObjectRef): boolean {
+  return /^(failed|error|timed_out|timeout)$/.test(String(ref.attributes.last_run_status || "").toLowerCase());
+}
+
 function priorityRank(ref: ResultSetObjectRef): number {
   const priority = (ref.attributes.priority || ref.attributes.severity || "").toLowerCase();
   if (["critical", "urgent"].includes(priority)) return 0;
-  if (priority === "high") return 1;
+  if (priority === "high" || hasFailedRun(ref)) return 1;
   if (ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")) return 2;
   if (priority === "medium") return 3;
   if (priority === "low") return 4;
