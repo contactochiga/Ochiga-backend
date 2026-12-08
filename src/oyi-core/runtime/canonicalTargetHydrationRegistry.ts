@@ -203,6 +203,7 @@ function panelToOperationalObject(panel: Record<string, unknown>, device: Record
       source,
       provider: panel.provider || device.provider || device.vendor || null,
       external_id: panel.external_id || null,
+      is_virtual: device.is_virtual === true || panel.is_virtual === true,
       family: panel.device_family || classification.device_family || null,
       category: panel.category || device.category || null,
       type: panel.type || device.type || null,
