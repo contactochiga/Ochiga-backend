@@ -489,7 +489,7 @@ function deviceStateEvent(row: any, device: any): ActivityEvent {
     type: "device.status.updated",
     category: "device",
     severity: severityFrom(status.online === false ? "warning" : "info"),
-    title: `${name} ${stateText}`,
+    title: status.online === false ? `${name} is offline` : `${name} ${stateText}`,
     summary: cleanText(device?.room_name || device?.category || device?.type, "Device state changed"),
     occurred_at: iso(row?.last_seen || row?.updated_at || row?.created_at),
     estate_id: firstString(device?.estate_id) || null,
@@ -722,7 +722,13 @@ async function buildActivity(req: express.Request) {
     ? await safeSelect("device_runtime_sessions", (q) => q.select("*").in("device_id", deviceIds).gte("started_at", sinceIso).order("started_at", { ascending: false }).limit(30))
     : { rows: [], available: devices.available, reason: devices.reason };
 
-  const auditEvents = audits.rows.map(auditEvent).filter(Boolean) as ActivityEvent[];
+  const auditEvents = (audits.rows.map(auditEvent).filter(Boolean) as ActivityEvent[]).filter((event) => {
+    if (event.category !== "device") return true;
+    if (!event.target?.id || !deviceMap.has(String(event.target.id))) return false;
+    if (event.home_id && event.home_id !== homeId) return false;
+    // Keep failures and security-relevant records; suppress only explicit routine audit events.
+    return !(/heartbeat|telemetry|provider[._ ]sync|status[._ ]updated/i.test(event.type) && event.severity === "info");
+  });
   const events = uniqueEvents([
     ...notifications.rows.map(notificationEvent),
     ...visitorAccess.rows.map((row: any) => visitorEvent(row, "visitor_access")),
