@@ -1,3 +1,4 @@
+import { createConversationProgressPublisher, type ConversationProgressEvent } from "../presentation/conversationProgress";
 import { randomUUID } from "crypto";
 import { logger } from "../../observability/logger";
 import { observeConversationStage } from "./ConversationMetrics";
@@ -34,8 +35,10 @@ export class ConversationTracer {
   // durable trace finalizer. Only TRACE_STAGE_FIELD_ALLOWLIST scalars are
   // retained (pickTraceFields); the logger line below is unchanged.
   private readonly capturedEvents: TraceStageEvent[] = [];
+  private readonly publishProgress: ReturnType<typeof createConversationProgressPublisher>;
 
-  constructor(input: { requestId?: string | null; correlationId?: string | null; runtimeId?: string | null }) {
+  constructor(input: { requestId?: string | null; correlationId?: string | null; runtimeId?: string | null; onProgress?: (event: ConversationProgressEvent) => void }) {
+    this.publishProgress = createConversationProgressPublisher(input.onProgress);
     this.requestId = input.requestId || randomUUID();
     this.correlationId = input.correlationId || this.requestId;
     this.runtimeId = input.runtimeId || randomUUID();
@@ -58,6 +61,7 @@ export class ConversationTracer {
       duration_ms: duration,
     });
     this.stageStarts.set(stage, now);
+    this.publishProgress(stage);
     if (this.capturedEvents.length < 64) this.capturedEvents.push({ stage, at: now, duration_ms: duration, fields: pickTraceFields(metadata) });
   }
 

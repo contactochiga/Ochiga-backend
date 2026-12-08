@@ -235,7 +235,7 @@ export async function loadUtilityPurchaseFacts(
   try {
     let query = supabaseAdmin
       .from("service_transactions")
-      .select("id,home_id,service_key,provider,amount,currency,status,computed_units,fulfilment_method,token_reference,completed_at,failure_code,safe_failure_message,created_at")
+      .select("id,home_id,service_key,provider,amount,currency,status,settlement_status,computed_units,fulfilment_method,token_reference,meter_credit_reference,completed_at,failure_code,safe_failure_message,created_at")
       .in("service_key", UTILITY_SERVICE_KEYS)
       .order("created_at", { ascending: false })
       .limit(50);
@@ -261,6 +261,8 @@ export async function loadUtilityPurchaseFacts(
           status,
           computed_units: units,
           fulfilment_method: text(row.fulfilment_method) || null,
+          settlement_status: text(row.settlement_status) || null,
+          meter_credit_reference: text(row.meter_credit_reference) || null,
           token_reference: text(row.token_reference) || null,
           failure_code: text(row.failure_code) || null,
           failure_message: text(row.safe_failure_message) || null,

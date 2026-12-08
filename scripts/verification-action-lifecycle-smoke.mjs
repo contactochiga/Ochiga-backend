@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+process.env.SUPABASE_URL ||= "https://example.supabase.co";
+process.env.SUPABASE_SERVICE_ROLE_KEY ||= "verification-local-smoke-only";
+const {ActionService,createActionForWorkflow}=await import("../dist/oyi-core/actions/ActionService.js");
+const {InMemoryActionRepository}=await import("../dist/oyi-core/actions/ActionRepository.js");
+async function exercise(execute,verify,expected,accepted) {
+ const repo=new InMemoryActionRepository();
+ const service=new ActionService(repo);
+ const action=createActionForWorkflow({workflow:{workflow_id:"workflow-1",thread_id:"thread-1",capability_key:"devices.power.control",domain:"devices"},actorId:"actor-1",target:{object_type:"device",canonical_id:"device-1",label:"AC"},requestedOperation:"device.power.on",requestedState:true});
+ await repo.save(action);
+ let calls=0;
+ const adapter={domain:"devices",execute:async (...args)=>{calls++;return execute(...args)},...(verify?{verify}:{})};
+ await assert.rejects(()=>service.executeWithAdapter(action,adapter),/must be approved/);
+ assert.equal(calls,0);
+ const approved=await service.approve(action,"actor-1");
+ const result=await service.executeWithAdapter(approved,adapter);
+ assert.equal(result.status,expected);
+ assert.equal(Boolean(result.provider_accepted_at),accepted);
+ assert.equal(calls,1);
+ assert.equal((await repo.get(action.action_id)).status,expected);
+ assert.ok(result.completed_at);
+}
+await exercise(async()=>({status:"unobservable",acceptance_confirmed:false}),null,"unobservable",false);
+await exercise(async()=>{throw Error("transport interrupted")},null,"unobservable",false);
+await exercise(async()=>({status:"unobservable",acceptance_confirmed:true}),null,"unobservable",true);
+await exercise(async()=>({status:"provider_accepted"}),async()=>{throw Error("verification unavailable")},"unobservable",true);
+await exercise(async()=>({status:"provider_accepted"}),async()=>({status:"confirmed"}),"confirmed",true);
+await exercise(async()=>({status:"provider_accepted"}),async()=>({status:"provider_rejected"}),"provider_rejected",true);
+await exercise(async()=>({status:"timed_out"}),null,"timed_out",false);
+await exercise(async()=>({status:"failed"}),null,"failed",false);
+console.log("Canonical verification action lifecycle passed");

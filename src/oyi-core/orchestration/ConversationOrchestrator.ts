@@ -1,3 +1,5 @@
+import type { ConversationProgressEvent } from "../presentation/conversationProgress";
+import { deviceApprovalExpression, deviceOutcomeExpression, governedOutcomeExpression } from "../presentation/conversationalExpression";
 import { settingsWorkspaceGuidance } from "../context/settingsWorkspace";
 import type { CanonicalConversationRequestContext, ConversationRunResult } from "../contracts/conversation";
 import type { CanonicalTruth, ConversationBuilderKey } from "../contracts/canonicalConversation";
@@ -283,7 +285,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   const desired = automation ? action.requested_operation.replace("automation.", "") + " automation" : message ? "send the reviewed message" : notification ? "mark as read" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
-    answer: `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.`,
+    answer: automation || message || notification || maintenance ? `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.` : deviceApprovalExpression(label, typeof action.requested_state === "boolean" ? action.requested_state : null, channel.trim()),
     actions: [
       { action_type: "approval", label: "Confirm", workflow_id: workflow.workflow_id, action_id: action.action_id },
       { action_type: "cancel", label: "Cancel", workflow_id: workflow.workflow_id, action_id: action.action_id },
@@ -309,7 +311,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   };
 }
 
-async function durableWorkflowContinuationResult(context: CanonicalConversationRequestContext, workflow: OyiWorkflow, capability: CapabilityModule): Promise<DomainResult | null> {
+async function durableWorkflowContinuationResult(context: CanonicalConversationRequestContext, workflow: OyiWorkflow, capability: CapabilityModule, tracer: ConversationTracer): Promise<DomainResult | null> {
   const actionId = String(workflow.action_id || "");
   const maintenance = capability.key === appointmentCapabilityKey;
   const notification = capability.key === notificationAckKey;
@@ -359,6 +361,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     };
   }
   const approved = await actionService.approve(action, context.actor?.id || null);
+  tracer.stage("execution_started");
   const executed = await actionService.executeWithAdapter(approved, automation ? new ConsumerAutomationLifecycleAdapter(context) : message ? new MessageSendAdapter(context) : notification ? new NotificationAckAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
     estateId: authority.scope.estate_id,
     homeId: authority.scope.home_id,
@@ -374,13 +377,11 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // slice's report. workflowService.advanceToTerminal() is the shared,
   // canonical helper for this (also used by SpatialDeviceActionService.ts)
   // so the chain is defined in exactly one place.
+  if (executed.status === "confirmed") tracer.stage("verification_completed");
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
-  const answer = automation ? (executed.status === "confirmed" ? `Automation ${target}: ${executed.requested_operation.replace("automation.", "")} verified${executed.requested_operation === "automation.create" ? " (created and active; future scheduled runs only)" : ""}.` : executed.status === "unobservable" ? "The automation outcome could not be verified. Check Automation before retrying." : "The automation operation failed. " + String(executed.safe_error?.message || "")) : message ? (executed.status === "confirmed" ? "Your message to " + target + " was saved to the conversation. Recipient delivery and reading are not yet verified." : executed.status === "unobservable" ? "I could not verify whether the message was saved. Check Messages before retrying." : "I could not send that message. " + String(executed.safe_error?.message || "")) : notification ? (executed.status === "confirmed" ? target + " was marked as read. The saved state was verified." : executed.status === "unobservable" ? "I could not verify the notification read state. Check Notifications before retrying." : "I could not mark that notification as read. " + String(executed.safe_error?.message || "")) : maintenance ? (executed.status === "confirmed" ? (executed.requested_operation==="maintenance.request.create"?"Maintenance request submitted: ":executed.requested_operation==="maintenance.review.verify"?"Resolution confirmed for ":executed.requested_operation==="maintenance.review.reopen"?"Maintenance request reopened: ":executed.requested_operation.endsWith(".confirm") ? "Appointment confirmed for " : "Rescheduling requested for ") + target + ". The updated maintenance state was verified." : executed.status === "unobservable" ? "The maintenance response was accepted, but I could not verify the current record. Check Maintenance before retrying." : "I could not complete the maintenance action. " + String(executed.safe_error?.message || "")) : executed.status === "confirmed"
-    ? `${target} command completed and was confirmed.`
-    : executed.status === "unobservable"
-      ? `${target} command was accepted. Oyi cannot directly observe the final physical effect, so I recorded it as unobservable.`
-      : `I could not complete that device command. ${String(executed.safe_error?.message || "")}`.trim();
+  const expressionDomain = automation ? "automation" : message ? "message" : notification ? "notification" : maintenance ? "maintenance" : null;
+  const answer = expressionDomain ? governedOutcomeExpression(expressionDomain, executed.requested_operation, target, executed.status, executed.safe_error?.message) : deviceOutcomeExpression(target, executed.status, executed.safe_error?.message, Boolean(executed.provider_accepted_at));
   return {
     status: executed.status === "confirmed" || executed.status === "unobservable" ? "answered" : "unavailable",
     answer,
@@ -3360,7 +3361,7 @@ export class ConversationOrchestrator {
   // call here. The recorder never throws and is never awaited, so trace
   // persistence can neither block nor break the conversation response or
   // its canonical persistence (which has already completed by now).
-  async run(context: CanonicalConversationRequestContext): Promise<ConversationRunResult> {
+  async run(context: CanonicalConversationRequestContext, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     const traceHolder: { tracer: ConversationTracer | null } = { tracer: null };
     const startedAt = Date.now();
     const finalize = (response: ConversationRunResult | null, error: unknown) => {
@@ -3384,7 +3385,7 @@ export class ConversationOrchestrator {
     };
     let response: ConversationRunResult;
     try {
-      response = await this.runTurn(context, traceHolder);
+      response = await this.runTurn(context, traceHolder, onProgress);
     } catch (error) {
       finalize(null, error);
       throw error;
@@ -3393,7 +3394,7 @@ export class ConversationOrchestrator {
     return response;
   }
 
-  private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }): Promise<ConversationRunResult> {
+  private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     context = await assembleGovernedContext(context);
     ensureRegistered();
     const parsedFrame = parseSemanticFrame(context.input.message);
@@ -3408,6 +3409,7 @@ export class ConversationOrchestrator {
     const tracer = new ConversationTracer({
       requestId: String((context.input.context as any)?.request_id || "") || undefined,
       correlationId: String((context.input.context as any)?.correlation_id || "") || undefined,
+      onProgress,
     });
     traceHolder.tracer = tracer;
     tracer.stage("request_received", { surface: context.input.surface, thread_id: context.input.thread_id || null });
@@ -3517,7 +3519,7 @@ export class ConversationOrchestrator {
         if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
           continuation = await continueAutomationClarification(workflowContext, activeWorkflow);
         } else if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
-          continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability);
+          continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer);
         } else if (activeWorkflow.status === "awaiting_clarification") {
           continuation = activeWorkflow.capability_key === automationLifecycleCapabilityKey ? await continueAutomationClarification(workflowContext, activeWorkflow) : await continueDeviceActionWorkflow(workflowContext, activeWorkflow);
         } else if (isContinueText(context.input.message)) {

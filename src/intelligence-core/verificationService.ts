@@ -5,7 +5,7 @@ import { transitionWorkflow } from "./workflows";
 export type VerificationState = "pending" | "verified" | "failed" | "timeout";
 
 async function finish(workflow: any | null | undefined, state: VerificationState, summary: string, metadata: Record<string, unknown>) {
-  if (workflow?.id) {
+  if (workflow?.id && state !== "pending") {
     await transitionWorkflow({ workflow, status: state === "verified" ? "verified" : "failed", agent_id: workflow.responsible_agent || "oyi", summary, metadata: { verification_state: state, ...metadata } });
   }
   await publishSourceIntelligenceEvent({
@@ -18,8 +18,8 @@ async function finish(workflow: any | null | undefined, state: VerificationState
     entity_type: "workflow",
     entity_id: workflow?.workflow_id || null,
     entity_label: workflow?.title || "Operational verification",
-    severity: state === "verified" ? "info" : "attention",
-    title: state === "verified" ? "Workflow verified" : "Workflow verification failed",
+    severity: state === "verified" || state === "pending" ? "info" : "attention",
+    title: state === "verified" ? "Workflow verified" : state === "pending" ? "Workflow verification pending" : state === "timeout" ? "Workflow verification timed out" : "Workflow verification failed",
     summary,
     payload: metadata,
   }, { source_table: "ochiga_workflows", source_event_id: workflow?.workflow_id ? `${workflow.workflow_id}:verification:${state}` : undefined });
@@ -51,9 +51,12 @@ export async function verifyDeviceAction(input: { workflow?: any; device_id: str
   if (!execution) {
     return finish(input.workflow, "pending", "The device command execution record was not found.", { device_id: input.device_id, command_execution_id: input.command_execution_id, reason: "execution_record_missing" });
   }
-  const meta = { device_id: input.device_id, command_execution_id: input.command_execution_id, confirmation_status: execution.confirmation_status, expected_state: execution.expected_state, observed_state: execution.observed_state };
+  if (String(execution.canonical_device_id || "") !== String(input.device_id)) {
+    return finish(input.workflow, "pending", "The command record could not be matched to the requested device.", { device_id: input.device_id, command_execution_id: input.command_execution_id, reason: "execution_device_mismatch" });
+  }
+  const meta = { device_id: input.device_id, command_execution_id: input.command_execution_id, confirmation_status: execution.confirmation_status, provider_status: execution.provider_status, physical_effect_status: execution.physical_effect_status, expected_state: execution.expected_state, observed_state: execution.observed_state };
   if (execution.confirmation_status === "state_confirmed" && execution.expected_state && Object.keys(execution.expected_state).length > 0) {
-    return finish(input.workflow, "verified", "Device physical state was confirmed by the canonical execution ledger.", meta);
+    return finish(input.workflow, "verified", "The requested device state was confirmed by the canonical execution ledger.", meta);
   }
   if (execution.confirmation_status === "state_mismatch") {
     return finish(input.workflow, "failed", "Device physical state did not match the expected command.", meta);
@@ -67,7 +70,7 @@ export async function verifyDeviceAction(input: { workflow?: any; device_id: str
   // any other non-terminal value: dispatch may have succeeded, but physical
   // state is not yet (or never can be) confirmed. Honest "pending", never a
   // fabricated verified:true.
-  return finish(input.workflow, "pending", "The device command was accepted but its physical state is not yet confirmed.", meta);
+  return finish(input.workflow, "pending", "The device command outcome is not yet verified.", meta);
 }
 
 export async function verifyVisitorStatus(input: { workflow?: any; visitor_id: string; expected_status: string }) {

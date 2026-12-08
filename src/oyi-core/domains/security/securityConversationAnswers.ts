@@ -1,3 +1,4 @@
+import { reviewExpression } from "../../presentation/conversationalExpression";
 import type {
   IntelligenceFact,
   OperationalObject,
@@ -91,9 +92,7 @@ export function securityConfirmationReply(object: OperationalObject, response: R
   const confirmations = Array.isArray(response.confirmations) ? response.confirmations.map(recordOf) : [];
   const pending = confirmations[0] || recordOf((Array.isArray(execution.results) ? execution.results : []).map(recordOf).find((row) => row.status === "pending_confirmation"));
   const summary = text(pending.summary || pending.title || execution.summary || response.understood);
-  return summary
-    ? `${naturalizeUserCopy(summary)} Should I continue with this security action?`
-    : `This changes security handling for ${object.label}. Should I continue?`;
+  return reviewExpression("security", object.label, naturalizeUserCopy(summary));
 }
 
 export function securityContextualActions(object: OperationalObject) {
