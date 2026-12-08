@@ -1,3 +1,4 @@
+import { deviceApprovalExpression } from "../presentation/conversationalExpression";
 import type { CapabilityContext, CapabilityModule } from "../contracts/capability";
 import type { DomainResult } from "../contracts/domainResult";
 import type { PresentationPolicy } from "../contracts/presentation";
@@ -591,8 +592,7 @@ export async function createOrContinueDeviceActionDraft(context: CapabilityConte
     return deviceActionFailureResult({ stage: "action_persistence", error, workflow: nextWorkflow, target: finalTarget, channelCode: finalTarget.channel_code || null });
   }
   const deviceLabel = resolved.target.label || finalTarget.label || "the selected device";
-  const channelText = finalTarget.channel_code ? ` ${channelLabel(finalTarget.channel_code)}` : "";
-  const answer = `Please confirm: ${actionText(requested)}${channelText} on ${deviceLabel}. No command was sent yet.`;
+  const answer = deviceApprovalExpression(deviceLabel, requested, finalTarget.channel_code ? channelLabel(finalTarget.channel_code) : null);
   deviceActionTrace("oyi_device_action_confirmation_response_started", context, {
     workflow_id: nextWorkflow.workflow_id,
     action_id: action.action_id,
