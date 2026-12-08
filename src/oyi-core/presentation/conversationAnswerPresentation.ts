@@ -252,10 +252,13 @@ export function requestedSwitchState(message: string): boolean | null {
 
 export function buildDeviceAvailabilityInventoryAnswer(facts: IntelligenceFact[], contract?: IntelligenceRequestContract, message = "") {
   const availabilityFacts = facts.filter((fact) => fact.fact_type === "device_availability");
+  if (facts.some(fact => fact.fact_type === "device_inventory_unavailable")) {
+    return "I could not retrieve the authorised device inventory right now. I cannot confirm how many devices are registered or their current states.";
+  }
   if (!availabilityFacts.length) {
     return contract?.scope_mode === "room_scope"
-      ? "I could not load an authorised device inventory for this room. I did not use an old selected device as a fallback."
-      : "I could not load a current authorised device inventory for this home. I did not use an old selected device as a fallback.";
+      ? "No devices were returned for this room in the authorised inventory."
+      : "No devices were returned for this home in the authorised inventory.";
   }
   const requested = requestedSwitchState(message);
   if (requested !== null) {
