@@ -494,10 +494,11 @@ function deviceStateEvent(row: any, device: any): ActivityEvent {
     home_id: firstString(device?.home_id) || null,
     user_id: null,
     actor: null,
-    target: row?.device_id ? { id: String(row.device_id), type: "device" } : null,
+    target: row?.device_id ? { id: String(row.device_id), type: "device", name: firstString(device?.name) || null } : null,
     label: cleanText(device?.category || device?.type, "Device"),
     metadata: {
       device_id: row?.device_id ? String(row.device_id) : null,
+      device_name: firstString(device?.name) || null,
       home_id: firstString(device?.home_id) || null,
       room_id: firstString(device?.room_id) || null,
       source: controlSource || null,
@@ -525,10 +526,10 @@ function runtimeEvent(row: any, device: any): ActivityEvent {
     home_id: firstString(row?.home_id) || null,
     user_id: null,
     actor: null,
-    target: row?.device_id ? { id: String(row.device_id), type: "device" } : null,
+    target: row?.device_id ? { id: String(row.device_id), type: "device", name: firstString(device?.name) || null } : null,
     label: "Runtime",
     action: row?.device_id ? action(`/devices?deviceId=${encodeURIComponent(String(row.device_id))}`, "Open device", "device", String(row.device_id)) : null,
-    metadata: { source: row?.source || null, duration_seconds: duration, started_at: row?.started_at || null, ended_at: row?.ended_at || null },
+    metadata: { device_id: row?.device_id ? String(row.device_id) : null, device_name: firstString(device?.name) || null, source: row?.source || null, duration_seconds: duration, started_at: row?.started_at || null, ended_at: row?.ended_at || null },
   });
 }
 
