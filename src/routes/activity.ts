@@ -557,6 +557,7 @@ export function deviceTransitionEvent(row: any, device: any): ActivityEvent | nu
       device_id: id, device_name: name, room_id: firstString(device.room_id) || null,
       event_type: eventType, source, observed_source: source,
       confidence_level: firstString(row.confidence_level) || "unknown",
+      provider_event_id: firstString(row.provider_event_id) || null,
       primary_state: metadata.primary_state,
       health_status: metadata.health_status,
     },
@@ -592,11 +593,47 @@ function sourceMap(sources: Record<string, SourceResult>) {
   return Object.fromEntries(Object.entries(sources).map(([key, value]) => [key, { available: value.available, reason: value.reason }]));
 }
 
+export function reconcileHistoricalDeviceEvent(event: ActivityEvent, devices: Map<string, any>, homeId: string): ActivityEvent | null {
+  if (event.category !== "device" || !["notifications", "audit_events"].includes(event.source)) return event;
+  if (event.home_id && event.home_id !== homeId) return null;
+  const metadata = objectValue(event.metadata);
+  const payload = objectValue(metadata.payload);
+  const routing = objectValue(objectValue(metadata.routing).target);
+  const candidates = [metadata.device_id, payload.device_id, payload.deviceId, event.target?.id, event.action?.kind === "device" ? event.action.entity_id : null, routing.target_type === "device" ? routing.target_id : null].map(value => firstString(value)).filter(Boolean);
+  const device = candidates.map(id => devices.get(id)).find(Boolean);
+  const routine = /heartbeat|telemetry|provider[._ ]sync|status[._ ]updated/i.test(event.type);
+  if (routine && ["info", "success"].includes(event.severity)) return null;
+  if (!device || String(device.home_id) !== homeId || (event.estate_id && String(device.estate_id) !== event.estate_id)) {
+    // Keep user-addressed alerts without inventing a device identity or destination.
+    if (event.source === "notifications" && ["warning", "critical", "attention"].includes(event.severity)) return { ...event, action: null, target: null, metadata: {} };
+    return null;
+  }
+  const id = String(device.id);
+  const name = firstString(device.name) || "Device";
+  const transition = Object.prototype.hasOwnProperty.call(DEVICE_TRANSITION_LABELS, event.type) ? DEVICE_TRANSITION_LABELS[event.type] : null;
+  return {
+    ...event,
+    title: transition ? `${name} ${transition[0]}` : event.title,
+    target: { id, type: "device", name },
+    label: cleanText(device.category || device.type, "Device"),
+    action: action(`/devices?deviceId=${encodeURIComponent(id)}`, "Open device", "device", id),
+    metadata: { ...metadata, device_id: id, device_name: name },
+  };
+}
+
 function uniqueEvents(events: ActivityEvent[]) {
   const seen = new Set<string>();
+  const canonical = new Set(events.filter(event => event.source === "device_events").map(event => {
+    const meta = objectValue(event.metadata);
+    return firstString(meta.provider_event_id) ? JSON.stringify([event.target?.id, event.type, meta.provider_event_id]) : "";
+  }).filter(Boolean));
   return events.filter((event) => {
     if (seen.has(event.id)) return false;
     seen.add(event.id);
+    const meta = objectValue(event.metadata);
+    const payload = objectValue(meta.payload);
+    const providerId = firstString(meta.provider_event_id, payload.provider_event_id);
+    if (event.source !== "device_events" && event.category === "device" && ["info", "success"].includes(event.severity) && providerId && canonical.has(JSON.stringify([event.target?.id, event.type, providerId]))) return false;
     return true;
   });
 }
@@ -713,7 +750,7 @@ async function buildActivity(req: express.Request) {
     : { rows: [], available: devices.available, reason: devices.reason };
   const deviceTransitions = deviceIds.length
     ? await safeSelect("device_events", (q) => {
-        let next = q.select("id,device_id,estate_id,home_id,room_id,event_type,previous_state,new_state,source,confidence_level,occurred_at,metadata").in("device_id", deviceIds).eq("home_id", homeId).in("event_type", Object.keys(DEVICE_TRANSITION_LABELS)).gte("occurred_at", sinceIso).order("occurred_at", { ascending: false }).limit(80);
+        let next = q.select("id,device_id,estate_id,home_id,room_id,event_type,previous_state,new_state,source,confidence_level,occurred_at,metadata,provider_event_id").in("device_id", deviceIds).eq("home_id", homeId).in("event_type", Object.keys(DEVICE_TRANSITION_LABELS)).gte("occurred_at", sinceIso).order("occurred_at", { ascending: false }).limit(80);
         if (estateId) next = next.eq("estate_id", estateId);
         return next;
       })
@@ -724,7 +761,6 @@ async function buildActivity(req: express.Request) {
 
   const auditEvents = (audits.rows.map(auditEvent).filter(Boolean) as ActivityEvent[]).filter((event) => {
     if (event.category !== "device") return true;
-    if (!event.target?.id || !deviceMap.has(String(event.target.id))) return false;
     if (event.home_id && event.home_id !== homeId) return false;
     // Keep failures and security-relevant records; suppress only explicit routine audit events.
     return !(/heartbeat|telemetry|provider[._ ]sync|status[._ ]updated/i.test(event.type) && event.severity === "info");
@@ -751,7 +787,7 @@ async function buildActivity(req: express.Request) {
     ...(!deviceTransitions.available ? deviceStates.rows.filter((row: any) => objectValue(row.status).online === false).map((row: any) => deviceStateEvent(row, deviceMap.get(String(row.device_id)) || {})) : []),
     ...runtimeSessions.rows.map((row: any) => runtimeEvent(row, deviceMap.get(String(row.device_id)) || {})),
     ...auditEvents,
-  ])
+  ].map(event => reconcileHistoricalDeviceEvent(event, deviceMap, homeId)).filter((event): event is ActivityEvent => event !== null))
     .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
     .slice(0, 80);
 
