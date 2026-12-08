@@ -80,6 +80,7 @@ export function transitionAction(action: OyiAction, status: OyiActionStatus, res
 
 export type DomainActionAdapterExecution = {
   status: "provider_accepted" | "provider_rejected" | "confirmed" | "unobservable" | "failed" | "timed_out";
+  acceptance_confirmed?: boolean;
   executor_reference?: Record<string, unknown> | null;
   result?: Record<string, unknown> | null;
   evidence?: Array<Record<string, unknown>>;
@@ -199,19 +200,35 @@ export class ActionService {
       target_type: current.target.object_type,
       revision: current.revision,
     });
-    const execution = await adapter.execute(current);
-    const providerStatus: OyiActionStatus = execution.status === "provider_accepted" || execution.status === "confirmed" || execution.status === "unobservable"
-      ? "provider_accepted"
-      : execution.status === "provider_rejected" ? "provider_rejected" : "failed";
+    let execution: DomainActionAdapterExecution;
+    try {
+      execution = await adapter.execute(current);
+    } catch {
+      // A transport exception after dispatch is not proof that nothing ran.
+      execution = { status: "unobservable", acceptance_confirmed: false, safe_error: { code: "execution_outcome_unknown", message: "The execution outcome could not be confirmed. Check the relevant record before retrying." } };
+    }
+    const providerStatus: OyiActionStatus =
+      execution.status === "provider_accepted" || execution.status === "confirmed" || (execution.status === "unobservable" && execution.acceptance_confirmed === true)
+        ? "provider_accepted" : execution.status === "provider_rejected" ? "provider_rejected"
+          : execution.status === "timed_out" ? "timed_out" : execution.status === "failed" ? "failed" : "unobservable";
     current = await this.transition(current, providerStatus, execution.result || null, {
       executor_reference: execution.executor_reference || current.executor_reference,
       safe_error: execution.safe_error || null,
       evidence: [...current.evidence, ...(execution.evidence || [])],
     });
-    if (providerStatus === "provider_rejected" || providerStatus === "failed") return current;
+    if (isTerminalActionStatus(providerStatus)) {
+      await this.repository.recordEvidence?.(current.action_id, current.evidence);
+      logger.info("oyi_action_outcome_recorded", { action_id: current.action_id, status: current.status, revision: current.revision });
+      return current;
+    }
     current = await this.transition(current, "verifying");
     logger.info("oyi_action_verification_started", { action_id: current.action_id, revision: current.revision });
-    const verified = adapter.verify ? await adapter.verify(current, execution) : execution;
+    let verified: DomainActionAdapterExecution;
+    try {
+      verified = adapter.verify ? await adapter.verify(current, execution) : execution;
+    } catch {
+      verified = { ...execution, status: "unobservable", safe_error: { code: "verification_unavailable", message: "Verification was unavailable. Check the relevant record before retrying." } };
+    }
     const terminal: OyiActionStatus =
       verified.status === "confirmed" ? "confirmed" :
         verified.status === "unobservable" ? "unobservable" :
@@ -224,7 +241,7 @@ export class ActionService {
       evidence: [...current.evidence, ...(verified.evidence || [])],
     });
     await this.repository.recordEvidence?.(current.action_id, current.evidence);
-    logger.info(terminal === "confirmed" || terminal === "unobservable" ? "oyi_action_verified" : "oyi_action_failed", {
+    logger.info(terminal === "confirmed" ? "oyi_action_verified" : terminal === "unobservable" || terminal === "timed_out" ? "oyi_action_verification_unresolved" : "oyi_action_failed", {
       action_id: current.action_id,
       status: current.status,
       revision: current.revision,
