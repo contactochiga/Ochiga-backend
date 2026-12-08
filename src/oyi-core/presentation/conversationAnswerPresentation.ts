@@ -5,6 +5,7 @@ import type {
 import type { IntelligenceRequestContract } from "../interpretation/conversationIntentRouting";
 import { utilitySpendingRows } from "../domains/utilities/utilityConversationAnswers";
 import { safeDateLabel } from "./timeFreshness";
+import { commandOutcomeTruth, commandOutcomeLabel } from "./commandOutcomeTruth";
 
 export type ConversationTableBlock = {
   type: "table";
@@ -121,13 +122,7 @@ function groupRecentChangeRows(facts: IntelligenceFact[]) {
     const value = recordOf(fact.value);
     const command = recordOf(value.command || value.expected_state || value.normalized_command);
     const action = humanCommandDirection(command) || cleanLabel(text(value.action || value.status || fact.fact_type).replace(/_/g, " "), "Updated");
-    const result = /not_observable|unknown/.test(text(value.physical_effect_status).toLowerCase())
-      ? "Accepted; physical response not observable"
-      : /confirmed|state_confirmed|executed/.test(text(value.status).toLowerCase())
-        ? "Confirmed"
-        : /failed|rejected|timeout|mismatch/.test(text(value.status).toLowerCase())
-          ? "Failed"
-          : cleanLabel(text(value.status).replace(/_/g, " "), "Recorded");
+    const result = fact.fact_type === "command_execution" ? commandOutcomeLabel(value) : cleanLabel(text(value.status).replace(/_/g, " "), "Recorded");
     const channel = text(value.channel_code).replace(/^switch_/i, "Channel ") || null;
     const device = residentSafeLabel(cleanLabel(fact.object?.label, "Device").replace(/\s+switch_\d+$/i, "").replace(/\s+Channel\s+\d+$/i, ""), "Device");
     const room = residentSafeLabel(recordOf(fact.value).room_name || fact.scope.room_id, "");
@@ -232,27 +227,20 @@ export function buildRecentChangesAnswer(facts: IntelligenceFact[], contract: In
 
 export function buildCommandOutcomeAnswer(command: Record<string, unknown> | null) {
   if (!command) return "I do not see an authorised recent command execution for this scope.";
-  const status = text(command.status);
-  const confirmation = text(command.confirmation_status).toLowerCase();
-  const physicalStatus = text(command.physical_effect_status).toLowerCase();
   const channel = text(command.channel_code);
-  const target = channel ? `${channel.replace(/^switch_/i, "Channel ")}` : "the device";
+  const target = channel ? channel.replace(/^switch_/i, "Channel ") : "the device";
   const requestedAt = safeDateLabel(command.completed_at || command.requested_at, "", "relative");
   const when = requestedAt ? ` ${requestedAt}` : "";
-  if (confirmation === "not_observable" || physicalStatus === "unknown" || physicalStatus === "not_observable") {
-    return `Your last ${target} command was accepted by the connected controller${when}. Oyi cannot directly observe whether the physical appliance responded.`;
+  switch (commandOutcomeTruth(command)) {
+    case "contradicted": return `The ${target} command did not produce the expected state. The available evidence contradicts the requested outcome.`;
+    case "failed": return `The ${target} command did not complete successfully. ${text(command.safe_error_message) || "I have not marked the device as changed."}`;
+    case "cancelled": return `The ${target} command was cancelled. I have not confirmed a resulting state change.`;
+    case "timed_out": return `Verification of the ${target} command timed out. I cannot confirm the resulting state; check before retrying.`;
+    case "state_confirmed": return `The requested device state for ${target} was confirmed${when}. ${text(command.physical_effect_status).toLowerCase() === "confirmed" ? "There is also physical-effect evidence." : "The connected appliance itself was not independently verified."}`;
+    case "accepted": return `The controller accepted the ${target} command${when}, but I have not confirmed the resulting device state or physical response.`;
+    case "dispatching": return `The ${target} command is being processed. Provider acceptance and the resulting state are not confirmed.`;
+    default: return `The ${target} command was recorded, but I have not confirmed its outcome.`;
   }
-  if (/state_confirmed|executed/i.test(status) || command.verified) {
-    const physical = text(command.physical_effect_status).toLowerCase() === "confirmed"
-      ? "Oyi has direct physical-effect evidence for the connected appliance."
-      : "The device state was confirmed, but Oyi did not directly observe the connected appliance itself.";
-    return `Your last ${target} command was accepted, and a fresh follow-up reading confirmed the requested device state${when}. ${physical}`;
-  }
-  if (/provider_rejected|failed|state_mismatch|confirmation_timed_out/i.test(status)) {
-    return `${target} command did not complete successfully. ${text(command.safe_error_message) || "Oyi kept the last confirmed state rather than marking the device as changed."}`;
-  }
-  if (/accepted|dispatching|awaiting/.test(status)) return `The controller accepted the ${target} command, but Oyi has not yet confirmed the resulting device state.`;
-  return `${target} command was recorded, but Oyi has not confirmed a resulting device-state change.`;
 }
 
 export function buildDeviceAvailabilityInventoryAnswer(facts: IntelligenceFact[], contract?: IntelligenceRequestContract, message = "") {
