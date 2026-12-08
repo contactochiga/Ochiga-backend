@@ -3089,7 +3089,10 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
 }
 
 async function attemptFollowUpResolution(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, tracer: ConversationTracer): Promise<ConversationRunResult | null> {
-  if (resolvedTurn.target) return null;
+  // Only explicit, bounded read references may override an implicit page target.
+  // Never override a named current-turn target, active workflow or mutation.
+  const explicitReadReference = /^(?:is (?:it|that|this) (?:on|off)(?: now)?|which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention)[?.!]*$/i.test(text(context.input.message));
+  if (resolvedTurn.target && (!explicitReadReference || !["page_context", "thread_memory", "valid_reference", "current_scope"].includes(resolvedTurn.target_source))) return null;
   if (!context.input.thread_id) return null;
   // An ordinal embedded in an action request must never be hydrated as a
   // read from an unrelated active result set (e.g. wallet after devices).
