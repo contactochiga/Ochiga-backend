@@ -137,7 +137,6 @@ assert.deepEqual(prioritizeResultSet({domain:"maintenance",object_refs:[maintena
 assert.deepEqual(prioritizeResultSet({domain:"maintenance",object_refs:[maintenanceRef("resolved-1","resolved","high")]}),[]);
 console.log("Device follow-up truth and maintenance lifecycle regressions passed");
 
-const {utilitySpendingRows}=require("../dist/oyi-core/domains/utilities/utilityConversationAnswers.js");
 const electric={...debit("completed"),fact_type:"wallet_transaction",source_id:"electric-1",value:{direction:"debit",status:"completed",amount:5000,utility_category:"utility_token"}};
 assert.deepEqual(utilitySpendingRows([electric,electric,{...electric,fact_type:"utility_purchase",source_id:"purchase-1"}]),[{category:"Electricity",amount:"₦5,000",status:"confirmed"}]);
 assert.match(buildUtilitySpendingAnswer([electric]),/electricity wallet debits/);
