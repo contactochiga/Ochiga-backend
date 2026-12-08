@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const {deviceApprovalExpression,deviceOutcomeExpression}=require("../dist/oyi-core/presentation/conversationalExpression.js");
+assert.equal(deviceApprovalExpression("Room 2 AC switch",true),"Shall I turn on Room 2 AC switch?");
+assert.equal(deviceApprovalExpression("Living room switch",false,"Channel 2"),"Shall I turn off Channel 2 on Living room switch?");
+assert.match(deviceApprovalExpression("AC",null),/No command has been sent/);
+assert.match(deviceOutcomeExpression("AC","unobservable"),/accepted, but I couldn't verify/);
+assert.match(deviceOutcomeExpression("AC","confirmed"),/device state.*confirmed/);
+assert.match(deviceOutcomeExpression("AC","provider_accepted"),/not yet confirmed/);
+assert.match(deviceOutcomeExpression("AC","failed"),/couldn't complete/);
+assert.match(deviceOutcomeExpression("AC","unknown"),/haven't confirmed/);
+console.log("Conversational expression regression passed");
