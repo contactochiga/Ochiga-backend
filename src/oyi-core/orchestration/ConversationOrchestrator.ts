@@ -1,3 +1,4 @@
+import { buildDeviceFollowUpAnswer } from "../presentation/deviceFollowUpAnswer";
 import { isConfirmationText } from "../interpretation/confirmationText";
 import type { ConversationProgressEvent } from "../presentation/conversationProgress";
 import { deviceApprovalExpression, deviceOutcomeExpression, governedOutcomeExpression } from "../presentation/conversationalExpression";
@@ -2752,6 +2753,11 @@ function factFromHydration(hydration: Awaited<ReturnType<typeof hydrateCanonical
 // per-domain "tell me more" logic, per the programme's explicit instruction.
 function followUpDetailAnswer(hydration: Awaited<ReturnType<typeof hydrateCanonicalTarget>>, intent: FollowUpIntent, fact: IntelligenceFact): string {
   if (intent.type === "why") return buildExplainAnswer(fact);
+  if (intent.type === "status_check" && hydration.object && ["device", "device_channel"].includes(hydration.object.object_type)) {
+    return buildDeviceFollowUpAnswer({label: hydration.object.label, objectType: hydration.object.object_type,
+      truth: hydration.truth_state, freshness: hydration.freshness, facts: hydration.facts,
+      virtual: recordOf(hydration.object.metadata).is_virtual === true});
+  }
   if (intent.type === "status_check") return buildStatusCheckAnswer(fact);
   if (intent.type === "field") return buildFieldAnswer(fact, intent.field);
   return hydration.object ? objectStateLine(hydration.object) : "I could not confirm that item right now.";
