@@ -78,7 +78,7 @@ function unavailableWalletFact(input: {
 
 function walletFromRow(row: Record<string, unknown>, scope: ReturnType<typeof currentScope>): IntelligenceFact {
   const metadata = recordOf(row.metadata);
-  const category = text(metadata.category || metadata.service_category || row.type || "wallet");
+  const category = text(metadata.service_key || metadata.category || metadata.service_category || row.type || "wallet");
   const description = residentWalletDescription(row);
   return {
     fact_id: `wallet-transaction:${row.id}`,
@@ -115,6 +115,7 @@ export async function loadWalletTransactionFacts(
   input: CanonicalConversationRequest,
   oisContext: OisContext | null | undefined,
   contract: IntelligenceRequestContract,
+  options: { completePeriod?: boolean } = {},
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
   if (!scope.home_id || !oisContext?.actor_id || !oisContext.permissions?.some(p => p === "wallet.read" || p === "wallets.read")) return [];
@@ -155,7 +156,8 @@ export async function loadWalletTransactionFacts(
       .from("wallet_transactions")
       .select("id,wallet_id,home_id,user_id,direction,type,amount,reference,status,metadata,created_at,updated_at")
       .order("created_at", { ascending: false })
-      .limit(50);
+      .order("id", { ascending: false })
+      .limit(options.completePeriod ? 1000 : 50);
     if (!walletIds.length) return [];
     query = query.in("wallet_id", walletIds);
     query = query.or("metadata->>ledger_role.is.null,metadata->>ledger_role.neq.accounting_shadow");
@@ -165,6 +167,7 @@ export async function loadWalletTransactionFacts(
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];
     const facts = rows.map((row: any) => walletFromRow(row, scope));
+    if (options.completePeriod && rows.length >= 1000) facts.push(unavailableWalletFact({ scope, reason: "wallet_period_limit_reached", contract }));
     logger.info("oyi_wallet_transaction_evidence_loaded", {
       ...diagnosticBase,
       query_wallet_count: walletIds.length,
