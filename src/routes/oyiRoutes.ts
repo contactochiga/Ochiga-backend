@@ -180,12 +180,26 @@ router.post("/runtime/conversation", requireAuth, resolveRequestContext, async (
   const requestId = randomUUID();
   const startedAt = Date.now();
   const surface = req.oisContext?.surface;
+  // Explicit opt-in; existing JSON consumers remain untouched. The same
+  // authenticated request executes exactly once, regardless of stream loss.
+  const streaming = (surface === "consumer" || surface === "facility") && req.get("accept") === "application/x-ndjson";
+  let disconnected = false;
+  if (streaming) {
+    res.once("close", () => { disconnected = true; });
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-transform");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+  }
+  const writeFrame = (frame: Record<string, unknown>) => {
+    if (!disconnected && !res.destroyed && !res.writableEnded) res.write(JSON.stringify(frame) + "\n");
+  };
   try {
     const runtime = await conversationOrchestrator.run({
       actor: req.user || null,
       oisContext: req.oisContext || null,
       input: mapOyiRouteBodyToConversationRequest(req.body || {}, req.oisContext || null, "runtime"),
-    });
+    }, streaming ? event => writeFrame({ type: "stage", ...event }) : undefined);
     // Only consumer/facility real conversation events are observable here
     // (office_internal/public_corporate already handled at their own
     // routes) — never blocks or alters the response above.
@@ -208,6 +222,7 @@ router.post("/runtime/conversation", requireAuth, resolveRequestContext, async (
         source_event_id: runtime?.id || requestId,
       });
     }
+    if (streaming) { writeFrame({ type: "response", ok: true, response: runtime }); if (!disconnected && !res.writableEnded) res.end(); return; }
     return res.json({ ok: true, response: runtime });
   } catch {
     if (surface === "consumer" || surface === "facility") {
@@ -225,6 +240,7 @@ router.post("/runtime/conversation", requireAuth, resolveRequestContext, async (
         source_event_id: requestId,
       });
     }
+    if (streaming) { writeFrame({ type: "error", ok: false, error: "Unable to run canonical Oyi runtime conversation" }); if (!disconnected && !res.writableEnded) res.end(); return; }
     return res.status(500).json({ ok: false, error: "Unable to run canonical Oyi runtime conversation" });
   }
 });
