@@ -1,3 +1,4 @@
+import { reviewExpression } from "../../presentation/conversationalExpression";
 import type {
   IntelligenceFact,
   OperationalObject,
@@ -74,9 +75,7 @@ export function communityConfirmationReply(object: OperationalObject, response: 
   const confirmations = Array.isArray(response.confirmations) ? response.confirmations.map(recordOf) : [];
   const pending = confirmations[0] || recordOf((Array.isArray(execution.results) ? execution.results : []).map(recordOf).find((row) => row.status === "pending_confirmation"));
   const summary = text(pending.summary || pending.title || execution.summary || response.understood);
-  return summary
-    ? `${naturalizeUserCopy(summary)} Should I continue with this message draft?`
-    : `This prepares a communication for ${object.label}. Should I continue?`;
+  return reviewExpression("community", object.label, naturalizeUserCopy(summary));
 }
 
 export function communityContextualActions(object: OperationalObject) {
