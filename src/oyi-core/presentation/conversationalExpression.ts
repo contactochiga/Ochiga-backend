@@ -12,8 +12,8 @@ export function deviceOutcomeExpression(target: string, status: string, safeErro
     case "confirmed": return `The requested device state for ${label} was confirmed.`;
     case "unobservable": return acceptanceConfirmed ? `The command for ${label} was accepted, but I couldn't verify its final physical effect.` : `I couldn't verify the outcome for ${label}. Check its state before retrying.`;
     case "provider_accepted": return `The provider accepted the command for ${label}. Its resulting state is not yet confirmed.`;
-    case "failed":
     case "timed_out": return `Verification timed out for ${label}. Check its state before retrying.`;
+    case "failed":
     case "provider_rejected": return `I couldn't complete the command for ${label}.${typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : ""}`;
     default: return `I haven't confirmed the outcome for ${label}.`;
   }
