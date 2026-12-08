@@ -226,8 +226,8 @@ function fallbackAnswerForCapability(capability: CapabilityModule, reason: strin
 // whitespace without turning this into a substring match; the additional
 // alternatives ("cancel that", "actually, don't/do not") are the same
 // natural corrections a real conversation produces, not new keywords.
-function isConfirmationText(message: unknown) {
-  return /^(?:yes|yeah|yep|confirm|confirmed|proceed|go ahead|turn it (?:on|off)|do it)\W*$/i.test(String(message ?? "").trim());
+export function isConfirmationText(message: unknown) {
+  return /^(?:(?:yes|yeah|yep)(?:\s*[,;]\s*|\s+)(?:please\s+)?(?:proceed|go ahead|confirm|do it)|yes|yeah|yep|confirm|confirmed|proceed|go ahead|turn it (?:on|off)|do it)\W*$/i.test(String(message ?? "").trim());
 }
 
 function isCancellationText(message: unknown) {
