@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { deviceTransitionEvent } = require("../dist/routes/activity.js");
+const { deviceTransitionEvent, reconcileHistoricalDeviceEvent } = require("../dist/routes/activity.js");
 const device = { id: "device-1", name: "Living room AC", home_id: "home-1", estate_id: "estate-1", category: "air_conditioner" };
 const row = { id: "event-1", device_id: device.id, home_id: device.home_id, estate_id: device.estate_id, occurred_at: "2026-12-08T10:00:00Z", previous_state: {online:false}, new_state: {online:true}, source: "provider_reported", confidence_level: "confirmed" };
 const online = deviceTransitionEvent({...row,event_type:"device.online"},device);
@@ -20,3 +20,10 @@ assert.equal(deviceTransitionEvent({...row,event_type:"device.online",estate_id:
 assert.equal(deviceTransitionEvent({...row,event_type:"device.online",device_id:"other"},device),null);
 assert.equal(deviceTransitionEvent({...row,event_type:"device.online",occurred_at:"invalid"},device),null);
 console.log("Activity device transition regression passed");
+
+const registry = new Map([[device.id,device]]);
+const legacy = {...online, source:"notifications",target:{id:device.id},metadata:{payload:{device_id:device.id}},title:"Device online"};
+assert.equal(reconcileHistoricalDeviceEvent(legacy,registry,"home-1").title,"Living room AC is back online");
+assert.equal(reconcileHistoricalDeviceEvent({...legacy,home_id:"other"},registry,"home-1"),null);
+assert.equal(reconcileHistoricalDeviceEvent({...legacy,type:"device.provider.sync"},registry,"home-1"),null);
+assert.equal(reconcileHistoricalDeviceEvent({...legacy,target:null,metadata:{}},registry,"home-1"),null);
