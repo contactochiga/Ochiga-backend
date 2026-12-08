@@ -352,7 +352,10 @@ export function buildHomeOperationalSummaryAnswer(facts: IntelligenceFact[], con
     for (const group of groups.slice(0, 8)) {
       const primary = group[0];
       const primaryValue = recordOf(primary.value);
-      lines.push(`• ${freshnessQualifiedStatement(primary.statement, primary.freshness)}`);
+      const title = text(primaryValue.title);
+      const statement = text(primary.statement);
+      const qualified = title && !statement.toLowerCase().includes(title.toLowerCase()) ? title + ": " + statement : statement;
+      lines.push(`• ${freshnessQualifiedStatement(qualified, primary.freshness)}`);
       if (group.length > 1) lines.push(`  (${group.length} related observations reviewed together as one item.)`);
       // Section 15: an awareness item's own suggested next step is
       // surfaced as a suggestion, never phrased as a decision or an
@@ -395,10 +398,10 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
   const groupedAttention = new Map<string, { label: string; count: number }>();
   for (const fact of attention) {
     const value = recordOf(fact.value);
-    const subject = text(fact.object?.label || value.automation_name || value.device_name || value.title);
+    const subject = text(value.automation_name || fact.object?.label || value.device_name || value.title);
     const statement = fact.statement.replace(/\.$/, "");
     const label = subject && !statement.toLowerCase().includes(subject.toLowerCase()) ? `${subject}: ${statement}` : statement;
-    const key = JSON.stringify([fact.domain, fact.object?.canonical_id || null, label]);
+    const key = JSON.stringify([fact.domain, fact.scope?.home_id || null, value.automation_id || fact.object?.canonical_id || null, label]);
     const existing = groupedAttention.get(key);
     if (existing) existing.count++;
     else groupedAttention.set(key, { label, count: 1 });
