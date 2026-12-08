@@ -1,3 +1,4 @@
+import { reviewExpression } from "../../presentation/conversationalExpression";
 import type {
   OperationalObject,
   OperationalObjectType,
@@ -45,9 +46,7 @@ export function maintenanceConfirmationReply(object: OperationalObject, response
   const confirmations = Array.isArray(response.confirmations) ? response.confirmations.map(recordOf) : [];
   const pending = confirmations[0] || recordOf((Array.isArray(execution.results) ? execution.results : []).map(recordOf).find((row) => row.status === "pending_confirmation"));
   const summary = text(pending.summary || pending.title || execution.summary || response.understood);
-  return summary
-    ? `${naturalizeUserCopy(summary)} Should I update this request?`
-    : `This will update ${object.label}. Should I continue?`;
+  return reviewExpression("maintenance", object.label, naturalizeUserCopy(summary));
 }
 
 export function maintenanceLinkedIssueSummary(object: OperationalObject, unresolvedCount: number) {
