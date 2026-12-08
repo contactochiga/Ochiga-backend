@@ -77,3 +77,8 @@ assert.match(buildCommandOutcomeAnswer({status:"state_confirmed",physical_effect
 assert.match(buildCommandOutcomeAnswer({status:"provider_accepted"}),/controller accepted/);
 assert.match(buildCommandOutcomeAnswer({status:"executed"}),/have not confirmed its outcome/);
 console.log("Verification evidence precedence and expression regression passed");
+
+const {isConfirmationText}=require("../dist/oyi-core/orchestration/ConversationOrchestrator.js");
+for(const phrase of ["Yes, proceed.","Yes, please proceed.","Yeah, go ahead.","Yep, do it.","Confirm.","Yes proceed"]) assert.equal(isConfirmationText(phrase),true,phrase);
+for(const phrase of ["Yes, but don't proceed","Yes, proceed with another device","Yes or no?","Don't proceed","Is it on now?","Yes, cancel"]) { assert.equal(isConfirmationText(phrase),false,phrase); }
+console.log("Bounded conversational approval regression passed");
