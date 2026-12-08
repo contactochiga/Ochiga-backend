@@ -426,7 +426,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.45.1",
     "aws-sdk": "^2.1570.0",
-    "axios": "^1.7.7",
+    "axios": "1.20.0",
     "bcrypt": "6.0.0",
     "bullmq": "5.65.0",
     "cookie-parser": "^1.4.6",
@@ -462,5 +462,8 @@
     "socket.io-client": "^4.8.4",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.4.5"
+  },
+  "overrides": {
+    "follow-redirects": "1.16.2"
   }
 }
