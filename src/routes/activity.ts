@@ -4,6 +4,8 @@ import { resolveRequestContext } from "../middleware/contextResolver";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { withNotificationRouting } from "../services/notifications/notificationRoutingService";
 import { summarizeDeviceRuntime } from "../services/deviceRuntimeSessionsService";
+import { canConsumerViewDevice } from "../services/deviceProjectionService";
+import { isTechnicalDeviceHiddenFromResidents } from "../services/deviceInventoryVisibility";
 
 type ActivityCategory =
   | "device"
@@ -508,6 +510,59 @@ function deviceStateEvent(row: any, device: any): ActivityEvent {
   });
 }
 
+const DEVICE_TRANSITION_LABELS: Record<string, [string, ActivitySeverity]> = {
+  "device.online": ["is back online", "success"],
+  "device.offline": ["is offline", "warning"],
+  "device.power.on": ["turned on", "info"],
+  "device.power.off": ["turned off", "info"],
+  "device.physical_switch.detected": ["changed state", "info"],
+  "device.command.executed": ["responded to a command", "success"],
+  "device.command.failed": ["did not respond", "critical"],
+  "device.health.degraded": ["needs attention", "warning"],
+  "device.provider.authorization_required": ["requires reconnection", "warning"],
+};
+
+export function deviceTransitionEvent(row: any, device: any): ActivityEvent | null {
+  const eventType = firstString(row?.event_type);
+  const presentation = Object.prototype.hasOwnProperty.call(DEVICE_TRANSITION_LABELS, eventType) ? DEVICE_TRANSITION_LABELS[eventType] : null;
+  if (!presentation || !device || !row?.id || String(row.device_id) !== String(device.id)) return null;
+  if (!row.home_id || String(row.home_id) !== String(device.home_id)) return null;
+  if (String(row.estate_id || "") !== String(device.estate_id || "")) return null;
+  if (!row.occurred_at || !Number.isFinite(Date.parse(row.occurred_at))) return null;
+  const previous = objectValue(row.previous_state);
+  const next = objectValue(row.new_state);
+  // An explicit unchanged connectivity observation is not a transition.
+  if ((eventType === "device.online" || eventType === "device.offline") && typeof previous.online === "boolean" && previous.online === next.online) return null;
+  const name = firstString(device.name) || "Device";
+  const id = String(device.id);
+  const source = firstString(row.source);
+  const metadata = objectValue(row.metadata);
+  return baseEvent({
+    id: `device_event:${row.id}`,
+    source: "device_events",
+    type: eventType,
+    category: "device",
+    severity: presentation[1],
+    title: `${name} ${presentation[0]}`,
+    summary: eventType === "device.physical_switch.detected" ? "Possible manual control" : cleanText(device.category || device.type, "Device activity"),
+    occurred_at: iso(row.occurred_at),
+    estate_id: firstString(device.estate_id) || null,
+    home_id: firstString(device.home_id) || null,
+    user_id: null,
+    actor: null,
+    target: { id, type: "device", name },
+    label: cleanText(device.category || device.type, "Device"),
+    action: action(`/devices?deviceId=${encodeURIComponent(id)}`, "Open device", "device", id),
+    metadata: {
+      device_id: id, device_name: name, room_id: firstString(device.room_id) || null,
+      event_type: eventType, source, observed_source: source,
+      confidence_level: firstString(row.confidence_level) || "unknown",
+      primary_state: metadata.primary_state,
+      health_status: metadata.health_status,
+    },
+  });
+}
+
 function runtimeEvent(row: any, device: any): ActivityEvent {
   const name = cleanText(device?.name, "Device");
   const duration = Number(row?.duration_seconds || 0);
@@ -602,7 +657,7 @@ async function buildActivity(req: express.Request) {
     // user. room_name references below already degrade safely via `||`
     // fallback to category/type, so no other change is needed.
     safeSelect("devices", (q) => {
-      let next = q.select("id,name,category,type,home_id,estate_id,room_id").limit(100);
+      let next = q.select("*").limit(100);
       if (estateId) next = next.eq("estate_id", estateId);
       if (homeId) next = next.eq("home_id", homeId);
       return next;
@@ -650,10 +705,18 @@ async function buildActivity(req: express.Request) {
     ? await safeSelect("dm_messages", (q) => q.select("id,thread_id,body,sender_id,created_at,is_hidden,estate_id,home_id").in("thread_id", threadIds).eq("is_hidden", false).order("created_at", { ascending: false }).limit(30))
     : { rows: [], available: messageMemberships.available, reason: messageMemberships.reason };
 
-  const deviceMap = new Map(devices.rows.map((device: any) => [String(device.id), device]));
-  const deviceIds = devices.rows.map((device: any) => String(device.id)).filter(Boolean);
+  const visibleDevices = homeId ? devices.rows.filter((device: any) => canConsumerViewDevice(device, user, homeId) && !isTechnicalDeviceHiddenFromResidents(device)) : [];
+  const deviceMap = new Map(visibleDevices.map((device: any) => [String(device.id), device]));
+  const deviceIds = visibleDevices.map((device: any) => String(device.id)).filter(Boolean);
   const deviceStates = deviceIds.length
     ? await safeSelect("device_states", (q) => q.select("device_id,status,last_seen,updated_at,created_at").in("device_id", deviceIds).order("last_seen", { ascending: false }).limit(30))
+    : { rows: [], available: devices.available, reason: devices.reason };
+  const deviceTransitions = deviceIds.length
+    ? await safeSelect("device_events", (q) => {
+        let next = q.select("id,device_id,estate_id,home_id,room_id,event_type,previous_state,new_state,source,confidence_level,occurred_at,metadata").in("device_id", deviceIds).eq("home_id", homeId).in("event_type", Object.keys(DEVICE_TRANSITION_LABELS)).gte("occurred_at", sinceIso).order("occurred_at", { ascending: false }).limit(80);
+        if (estateId) next = next.eq("estate_id", estateId);
+        return next;
+      })
     : { rows: [], available: devices.available, reason: devices.reason };
   const runtimeSessions = deviceIds.length
     ? await safeSelect("device_runtime_sessions", (q) => q.select("*").in("device_id", deviceIds).gte("started_at", sinceIso).order("started_at", { ascending: false }).limit(30))
@@ -677,7 +740,9 @@ async function buildActivity(req: express.Request) {
     ...estateMemberships.rows.map((row: any) => membershipEvent(row, "estate_memberships")),
     ...scenes.rows.map((row: any) => sceneEvent(row, "scene")),
     ...automations.rows.map((row: any) => sceneEvent(row, "automation")),
-    ...deviceStates.rows.map((row: any) => deviceStateEvent(row, deviceMap.get(String(row.device_id)) || {})),
+    ...deviceTransitions.rows.map((row: any) => deviceTransitionEvent(row, deviceMap.get(String(row.device_id)))).filter((event): event is ActivityEvent => event !== null),
+    // Offline snapshots remain visible as a fallback only when transition history is unavailable.
+    ...(!deviceTransitions.available ? deviceStates.rows.filter((row: any) => objectValue(row.status).online === false).map((row: any) => deviceStateEvent(row, deviceMap.get(String(row.device_id)) || {})) : []),
     ...runtimeSessions.rows.map((row: any) => runtimeEvent(row, deviceMap.get(String(row.device_id)) || {})),
     ...auditEvents,
   ])
@@ -716,6 +781,7 @@ async function buildActivity(req: express.Request) {
     consumer_automations: automations,
     devices,
     device_states: deviceStates,
+    device_events: deviceTransitions,
     device_runtime_sessions: runtimeSessions,
     audit_events: audits,
   });
