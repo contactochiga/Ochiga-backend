@@ -62,3 +62,31 @@ export function governedOutcomeExpression(domain: GovernedExpressionDomain, oper
   if (status === "failed" || status === "provider_rejected" || status === "state_mismatch") return `I couldn't complete the action for ${label}.${error}`;
   return `I haven't confirmed the outcome for ${label}.`;
 }
+
+export type ReviewExpressionDomain = "service" | "visitor" | "security" | "community" | "scene" | "automation" | "maintenance";
+
+/** The caller supplies the already-authorized proposal summary. This function
+ * only composes the question, never approves or executes the proposal. */
+export function reviewExpression(domain: ReviewExpressionDomain, target: string, summary: string): string {
+  const label = target.trim() || "the selected record";
+  const questions: Record<ReviewExpressionDomain, string> = {
+    service: "Should I continue with this service request?",
+    visitor: "Should I apply that access change?",
+    security: "Should I continue with this security action?",
+    community: "Should I continue with this message draft?",
+    scene: "Should I continue to the scene review?",
+    automation: "Should I continue to the automation review?",
+    maintenance: "Should I update this request?",
+  };
+  const fallback: Record<ReviewExpressionDomain, string> = {
+    service: `This changes service handling for ${label}.`,
+    visitor: `This changes access for ${label}.`,
+    security: `This changes security handling for ${label}.`,
+    community: `This prepares a communication for ${label}.`,
+    scene: `This may run device actions for ${label}.`,
+    automation: `This changes automation behavior for ${label}.`,
+    maintenance: `This will update ${label}.`,
+  };
+  const detail = summary.trim() || fallback[domain];
+  return `${detail}${/[.!?]$/.test(detail) ? "" : "."} ${questions[domain]}`;
+}
