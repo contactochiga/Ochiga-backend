@@ -377,11 +377,11 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // slice's report. workflowService.advanceToTerminal() is the shared,
   // canonical helper for this (also used by SpatialDeviceActionService.ts)
   // so the chain is defined in exactly one place.
-  tracer.stage("verification_completed");
+  if (executed.status === "confirmed") tracer.stage("verification_completed");
   const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
   const target = executed.target.label || "the selected device";
   const expressionDomain = automation ? "automation" : message ? "message" : notification ? "notification" : maintenance ? "maintenance" : null;
-  const answer = expressionDomain ? governedOutcomeExpression(expressionDomain, executed.requested_operation, target, executed.status, executed.safe_error?.message) : deviceOutcomeExpression(target, executed.status, executed.safe_error?.message);
+  const answer = expressionDomain ? governedOutcomeExpression(expressionDomain, executed.requested_operation, target, executed.status, executed.safe_error?.message) : deviceOutcomeExpression(target, executed.status, executed.safe_error?.message, Boolean(executed.provider_accepted_at));
   return {
     status: executed.status === "confirmed" || executed.status === "unobservable" ? "answered" : "unavailable",
     answer,
