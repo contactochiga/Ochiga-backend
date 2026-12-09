@@ -30,7 +30,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
  if(!p)return result("answered","Specify a scene name and action, for example Create a scene called Evening that turns off Bedroom Light, Rename scene Evening to Night, Run scene Night, or Delete scene Night. Nothing was changed.");
  if(!p.name||p.name.length>80||(p.newName!==undefined&&(!p.newName||p.newName.length>80)))return result("answered","Use a scene name of 1 to 80 characters.");
  let authority;try{authority=await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return result("permission_restricted","Current device control permission could not be verified.");}
- let target={object_type:"scene",canonical_id:randomUUID(),label:p.name,home_id:s.homeId,estate_id:s.estateId};
+ let target: {object_type:string;canonical_id:string;label:string;home_id:string;estate_id:string}={object_type:"scene",canonical_id:randomUUID(),label:p.name,home_id:s.homeId,estate_id:s.estateId};
  let state:Record<string,any>,summary:string,title:string;
  try{
  const rows=await supabaseAdmin.from("consumer_scenes").select("id,name,actions,enabled,updated_at").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(501);
