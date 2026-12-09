@@ -1,3 +1,4 @@
+import { isUnresolvedMaintenanceStatus } from "../maintenance/maintenanceLifecycle";
 import type { IntelligenceFact } from "../../contracts/canonicalConversation";
 import { buildContributorSummary, type ContributorSeverity } from "../contributorSummary";
 import type { Contributor, ContributorContext } from "./contributorTypes";
@@ -50,7 +51,7 @@ const maintenanceContributor: Contributor = {
       domain: "maintenance",
       facts,
       summary: facts.length ? `${facts.length} maintenance request${facts.length === 1 ? "" : "s"} on record.` : "No maintenance requests on record.",
-      isAttention: (fact) => /open|unresolved|pending|in_progress/i.test(text(recordOf(fact.value).status)),
+      isAttention: (fact) => isUnresolvedMaintenanceStatus(recordOf(fact.value).status),
       severityFor: (attention) => {
         if (!attention.length) return "none";
         const hasHighPriority = attention.some((fact) => /high|urgent/i.test(text(recordOf(fact.value).priority)));
