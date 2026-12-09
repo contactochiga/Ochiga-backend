@@ -145,3 +145,14 @@ const grouped=buildHomeOperationalSummaryAnswer([run("r1","a1","Lighting"),run("
 assert.match(grouped,/Lighting: Run failed \(2 observations\)/);
 assert.equal((grouped.match(/Lighting: Run failed/g)||[]).length,2);
 console.log("Financial debit deduplication and scoped awareness grouping regressions passed");
+
+// Final consumer intelligence closure: distinct incident counts, lifecycle consistency and funding exclusion.
+assert.match(grouped,/Needs attention: 2 items in the authorised evidence window \(3 observations\)/);
+assert.deepEqual(prioritizeResultSet({domain:"maintenance",object_refs:[maintenanceRef("verified-1","verified","critical"),maintenanceRef("unknown-2","unknown","high"),unresolved]}),[unresolved]);
+const {buildMaintenanceRequestsAnswer}=require("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
+const maintenanceFact=(id,status)=>({fact_type:"maintenance_request",truth_state:"confirmed",object:{canonical_id:id,label:id},value:{status}});
+assert.match(buildMaintenanceRequestsAnswer([maintenanceFact("a","verified"),maintenanceFact("b","open"),maintenanceFact("b","open"),maintenanceFact("c","unknown")]),/3 maintenance requests are on record, 1 still unresolved/);
+assert.match(buildMaintenanceRequestsAnswer([{fact_type:"maintenance_request",truth_state:"unavailable"}]),/could not retrieve/);
+assert.deepEqual(utilitySpendingRows([{...electric,value:{...electric.value,type:"wallet_funding"}},{...electric,value:{...electric.value,direction:"credit"}},{...electric,value:{...electric.value,type:"refund"}}]),[]);
+assert.match(buildUtilitySpendingAnswer([electric]),/does not confirm electricity token delivery or consumption/);
+console.log("Consumer intelligence closure regressions passed");
