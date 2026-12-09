@@ -1,3 +1,4 @@
+import { explicitDeviceStatusQuestion } from "../interpretation/SemanticFrameParser";
 import { resolveMaintenanceCandidate } from "../domains/maintenance/maintenanceTargetResolver";
 import type {
   IntelligenceFact,
@@ -259,6 +260,16 @@ export function buildDeviceAvailabilityInventoryAnswer(facts: IntelligenceFact[]
     return contract?.scope_mode === "room_scope"
       ? "No devices were returned for this room in the authorised inventory."
       : "No devices were returned for this home in the authorised inventory.";
+  }
+  const named = explicitDeviceStatusQuestion(message);
+  if (named) {
+    const norm = (v: unknown) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const matched = availabilityFacts.filter(fact => norm(fact.object?.label) === norm(named));
+    if (matched.length !== 1) return matched.length ? "More than one authorised device has that name. Specify a unique device." : "I could not identify that device in the authorised inventory.";
+    const fact = matched[0], value = recordOf(fact.value), label = fact.object?.label || "The device";
+    if (/\b(?:online|offline|working)\s*(?:now)?[?.!]*$/i.test(message)) return label + ": " + (["online","offline"].includes(String(value.availability)) ? String(value.availability) + " according to the current availability evidence." : "current availability is not confirmed.");
+    if (typeof value.operating_state !== "boolean" || fact.truth_state !== "confirmed") return "I cannot confirm the current switch state of " + label + " from fresh, unambiguous evidence.";
+    return label + " is currently switched " + (value.operating_state ? "on" : "off") + " according to the latest switch observation. Physical appliance operation is not independently verified.";
   }
   const requested = requestedSwitchState(message);
   if (requested !== null) {
