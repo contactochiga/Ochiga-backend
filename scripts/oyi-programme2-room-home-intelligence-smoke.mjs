@@ -351,6 +351,16 @@ await check("maintenance named subject switches across records with fresh scoped
     const follow=await run("When is the technician coming?",thread);
     assert.match(follow.answer,/bathroom extractor fan/i);
     assert.match(follow.answer,/No verified visit window/i);
+    const back=await run("What about my bathroom light again?",thread);
+    assert.match(back.answer,/faulty bathroom light: assigned/i);
+    assert.doesNotMatch(back.answer,/extractor fan/i);
+    assert.equal(fakeSupabase.db.oyi_conversation_threads.find(r=>r.id===thread).metadata.result_sets.maintenance.selected_object_ref.canonical_id,"mr-light");
+    const backFollow=await run("When is the technician coming?",thread);
+    assert.match(backFollow.answer,/bathroom light/i);
+    assert.match(backFollow.answer,/No verified visit window/i);
+    const explicitDevice=await run("Is my bathroom light on?",thread);
+    assert.notEqual(explicitDevice.capability_key,"maintenance.requests.read");
+    assert.doesNotMatch(explicitDevice.answer,/faulty bathroom light: assigned/i);
     const unknown=await run("What about the garage roof leak?",thread);
     assert.doesNotMatch(unknown.answer,/garage roof leak: open/i);
     const home=await run("How is the living room?",thread);

@@ -252,3 +252,14 @@ const concise=buildMaintenanceDetailAnswer(maintenanceFacts,"When is the technic
 assert.match(concise,/No verified visit window/);
 assert.doesNotMatch(concise,/Responsible Facility contact/);
 console.log("Maintenance contextual subject switching regressions passed");
+
+for(const q of ["What about my bathroom light again?","How about the bathroom light once more?","Tell me about the bathroom light from earlier."]){
+ const returnSubject=maintenanceContextSubject(q);
+ assert.equal(returnSubject,"bathroom light");
+ assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,returnSubject,identity),lightFact);
+}
+for(const q of ["Is my bathroom light on?","Turn on my bathroom light.","What about my bathroom light switched on?","What about the bathroom light device status?"]){
+ assert.equal(maintenanceContextSubject(q),null);
+}
+assert.equal(sceneFrame("Turn on my bathroom light.").mutationIntent,true);
+assert.equal(sceneFrame("Is my bathroom light on?").domain,"devices");
