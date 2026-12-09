@@ -181,3 +181,18 @@ const namedStatus={...device("Room 2 AC switch",false),truth_state:"confirmed"};
 assert.match(buildDeviceAvailabilityInventoryAnswer([namedStatus],undefined,"Is the Room 2 AC switch off now?"),/currently switched off/);
 assert.match(buildDeviceAvailabilityInventoryAnswer([{...namedStatus,value:{operating_state:null}}],undefined,"What is the current state of the Room 2 AC switch?"),/cannot confirm/);
 console.log("Consumer live read versus execute and scene naming regressions passed");
+
+const {parseVisitorCreate,visitorCreateIntent}=require("../dist/oyi-core/interpretation/visitorMutation.js");
+const visitorPrompt="Create a visitor pass for Test Visitor with phone 00000000000 valid for 2 hours.";
+assert.deepEqual(parseVisitorCreate(visitorPrompt),{name:"Test Visitor",phone:"00000000000",hours:2});
+assert.equal(sceneFrame(visitorPrompt).operation,"visitor.create");
+assert.equal(sceneFrame(visitorPrompt).domain,"visitors");
+assert.equal(sceneFrame(visitorPrompt).mutationIntent,true);
+assert.equal(visitorCreateIntent("Show me my visitors."),false);
+for(const prompt of ["Create a visitor pass for James.","Create a visitor pass for James tomorrow with phone 00000000000.","Create a visitor pass for James with phone 00000000000 valid for 24 hours.","Create a visitor pass for James with phone 00000000000 and open the gate."]) {
+ assert.equal(parseVisitorCreate(prompt),null);
+ assert.equal(visitorCreateIntent(prompt),true);
+}
+assert.match(governedOutcomeExpression("visitor","visitor.create","James","confirmed"),/No physical entry or invitation delivery has been verified/);
+assert.match(governedOutcomeExpression("visitor","visitor.create","James","unobservable"),/Check Visitors before retrying/);
+console.log("Visitor governed creation routing and outcome regressions passed");
