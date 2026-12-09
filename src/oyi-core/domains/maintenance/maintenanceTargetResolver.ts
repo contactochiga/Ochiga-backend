@@ -8,11 +8,23 @@ function matches(a:string,b:string){
   const diff=[...a].map((c,i)=>c===b[i]?-1:i).filter(i=>i>=0);
   return diff.length===2&&diff[1]===diff[0]+1&&a[diff[0]]===b[diff[1]]&&a[diff[1]]===b[diff[0]];
 }
-export function resolveMaintenanceCandidate<T>(rows:T[],message:string,identity:(row:T)=>{id:unknown;title:unknown},targetId?:string|null,allowSingleRead=false):T|null{
+export function resolveMaintenanceCandidate<T>(rows:T[],message:string,identity:(row:T)=>{id:unknown;title:unknown;description?:unknown},targetId?:string|null,allowSingleRead=false):T|null{
   if(targetId)return rows.find(row=>identity(row).id===targetId)||null;
   const query=tokens(message);
-  const ranked=rows.map(row=>({row,score:tokens(identity(row).title).filter(w=>query.some(q=>matches(w,q))).length})).sort((a,b)=>b.score-a.score);
+  const ranked=rows.map(row=>({row,score:tokens(identity(row).title).filter(w=>query.some(q=>matches(w,q))).length * 3 + tokens(identity(row).description).filter(w=>query.some(q=>matches(w,q))).length})).sort((a,b)=>b.score-a.score);
   if(ranked[0]?.score>0&&ranked[0].score>(ranked[1]?.score||0))return ranked[0].row;
   if(rows.length===1&&(allowSingleRead||query.length===0))return rows[0];
   return null;
+}
+
+// Keep named reads separate from generic who/when/ordinal continuations.
+// A new explicit subject always goes through fresh scoped evidence.
+export function isMaintenanceNamedRead(message: string): boolean {
+ const q=message.trim();
+ return /^(?:what|who|when|where|how|is|has|show|tell|give|check)\b/i.test(q) &&
+ (/\b(?:maintenance|repair|work order)\b/i.test(q)|| /\b(?:technician|assigned|appointment)\b.*\b(?:fix|repair)\b/i.test(q)) &&
+ !isMaintenanceLifecycleFollowUp(q);
+}
+export function isMaintenanceLifecycleFollowUp(message:string):boolean {
+ return /^(?:what happens next|what should (?:i|we) do next|what(?:'s| is) (?:the )?next step|who (?:is|has been) assigned(?: to (?:it|that|this))?|when (?:is|will) the technician (?:come|arrive|be coming|coming)|when is (?:the|my) appointment|what is (?:its|the) status|what has happened so far|what about (?:the|my) appointment)[?.!]*$/i.test(message.trim());
 }
