@@ -278,7 +278,7 @@ export function prioritizeResultSet(resultSet: ResultSetContext | null): ResultS
   if (!resultSet) return [];
   const seen = new Set<string>();
   const candidates = resultSet.object_refs.filter(ref => {
-    if (resultSet.domain === "maintenance" && (!ref.status || /^(closed|resolved|completed|cancelled|canceled|rejected)$/i.test(ref.status))) return false;
+    if (resultSet.domain === "maintenance" && (!ref.status || /^(closed|resolved|completed|verified|cancelled|canceled|rejected|unknown)$/i.test(ref.status.trim()))) return false;
     const key = ref.object_type + ":" + ref.canonical_id;
     if (seen.has(key)) return false;
     seen.add(key);
