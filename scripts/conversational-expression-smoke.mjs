@@ -196,3 +196,11 @@ for(const prompt of ["Create a visitor pass for James.","Create a visitor pass f
 assert.match(governedOutcomeExpression("visitor","visitor.create","James","confirmed"),/No physical entry or invitation delivery has been verified/);
 assert.match(governedOutcomeExpression("visitor","visitor.create","James","unobservable"),/Check Visitors before retrying/);
 console.log("Visitor governed creation routing and outcome regressions passed");
+
+const {visitorCredentialValid}=require("../dist/services/visitorAccessTransition.js");
+const visitorNow=Date.parse("2026-12-09T10:00:00Z");
+for(const status of ["active","pending","approved"]) assert.equal(visitorCredentialValid({status,expires_at:"2026-12-09T11:00:00Z"},visitorNow),true);
+for(const status of ["denied","expired","entered","exited","revoked","cancelled","unknown"]) assert.equal(visitorCredentialValid({status,expires_at:"2026-12-09T11:00:00Z"},visitorNow),false);
+for(const expires_at of [null,"","invalid","2026-12-09T09:59:59Z","2026-12-09T10:00:00Z"]) assert.equal(visitorCredentialValid({status:"active",expires_at},visitorNow),false);
+assert.equal(visitorCredentialValid(null,visitorNow),false);
+console.log("Visitor credential status and expiry regressions passed");
