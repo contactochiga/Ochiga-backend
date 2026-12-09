@@ -1,3 +1,4 @@
+import { isUnresolvedMaintenanceStatus } from "../domains/maintenance/maintenanceLifecycle";
 import type { ResultSetContext, ResultSetObjectRef } from "../context/resultSetContext";
 
 function text(value: unknown) {
@@ -278,7 +279,7 @@ export function prioritizeResultSet(resultSet: ResultSetContext | null): ResultS
   if (!resultSet) return [];
   const seen = new Set<string>();
   const candidates = resultSet.object_refs.filter(ref => {
-    if (resultSet.domain === "maintenance" && (!ref.status || /^(closed|resolved|completed|cancelled|canceled|rejected)$/i.test(ref.status))) return false;
+    if (resultSet.domain === "maintenance" && !isUnresolvedMaintenanceStatus(ref.status)) return false;
     const key = ref.object_type + ":" + ref.canonical_id;
     if (seen.has(key)) return false;
     seen.add(key);
