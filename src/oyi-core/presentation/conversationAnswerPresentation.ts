@@ -476,9 +476,13 @@ function maintenanceRequestRows(facts: IntelligenceFact[]) {
 
 // A detail question must use canonical request evidence, not a generic count
 // or the previous conversation's appointment. Ambiguity is explicit.
+export function selectMaintenanceDetailFact(facts: IntelligenceFact[], message: string, targetId?: string | null) {
+  const available = facts.filter(fact => fact.fact_type === "maintenance_request" && fact.truth_state === "confirmed");
+  return resolveMaintenanceCandidate(available,message,fact=>({id:fact.object?.canonical_id,title:recordOf(fact.value).title || fact.object?.label,description:recordOf(fact.value).description}),targetId,false);
+}
 export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message: string, targetId?: string | null) {
   const available = facts.filter(fact => fact.fact_type === "maintenance_request" && fact.truth_state === "confirmed");
-  const chosen = resolveMaintenanceCandidate(available,message,fact=>({id:fact.object?.canonical_id,title:recordOf(fact.value).title || fact.object?.label}),targetId,true);
+  const chosen = selectMaintenanceDetailFact(facts,message,targetId);
   if (!chosen) return !available.length ? "I could not find a maintenance request for this scope." : "Which maintenance request do you mean? " + available.slice(0,6).map(fact => residentSafeLabel(recordOf(fact.value).title || fact.object?.label, "Maintenance request")).join("; ") + ".";
   const value = recordOf(chosen.value);
   const professional = recordOf(value.assigned_professional);
@@ -499,6 +503,17 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
   else if (state === "cancelled") appointment = "The appointment was cancelled.";
   else if (valid && state === "confirmed") appointment = "Confirmed visit: " + window + ".";
   else if (valid && state === "proposed") appointment = "Proposed visit: " + window + ". Awaiting resident confirmation.";
+  if (/\b(?:what happens next|next step|do next)\b/i.test(message)) {
+    let next = "Facility should review the request and confirm the next action.";
+    if (/^(cancelled|canceled|rejected|closed|verified)$/i.test(status)) next = "This work cycle is closed. No active visit is expected.";
+    else if (/^(completed|resolved)$/i.test(status)) next = "Review the completed work and report whether the issue is resolved.";
+    else if (state === "proposed" && valid) next = "Review and confirm the proposed visit window or request another time.";
+    else if (state === "confirmed" && valid) next = "Prepare for the confirmed visit; attendance has not been verified.";
+    else if (state === "rescheduling_requested") next = "Facility needs to propose a replacement visit window.";
+    else if (status === "assigned" || value.assigned_to) next = "Facility needs to " + (professional.role === "maintenance_operator" ? "arrange a visit with the assigned operator" : "confirm the attending technician and arrange a visit") + ".";
+    else if (status === "open" || status === "pending") next = "Facility needs to review the request, assign an appropriate contact and arrange a visit if required.";
+    return title + ": " + status + ". " + appointment + " Next step: " + next;
+  }
   return title + ": " + status + ". " + identity + " " + appointment;
 }
 

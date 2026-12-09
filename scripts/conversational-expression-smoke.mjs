@@ -209,3 +209,31 @@ const {visitorTransitionAllowed}=require("../dist/services/visitorAccessTransiti
 for(const [from,to] of [["active","approved"],["pending","approved"],["approved","entered"],["entered","exited"],["approved","denied"],["active","expired"]])assert.equal(visitorTransitionAllowed(from,to),true);
 for(const [from,to] of [["denied","active"],["expired","approved"],["entered","approved"],["exited","active"],["active","entered"],["approved","exited"],["active","arbitrary"],["unknown","approved"]])assert.equal(visitorTransitionAllowed(from,to),false);
 console.log("Facility visitor lifecycle guard regressions passed");
+
+const {isMaintenanceNamedRead,isMaintenanceLifecycleFollowUp,resolveMaintenanceCandidate}=require("../dist/oyi-core/domains/maintenance/maintenanceTargetResolver.js");
+const {selectMaintenanceDetailFact,buildMaintenanceDetailAnswer}=require("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
+const lightFact={...maintenanceFact("light","assigned"),object:{canonical_id:"light",label:"a faulty bathroom light"},value:{title:"a faulty bathroom light",description:"Integration test",status:"assigned",assigned_to:true,assigned_professional:{display_name:"Green smart estate",role:"owner"}}};
+const fanFact={...maintenanceFact("fan","open"),value:{title:"The bathroom extractor fan has stopped working",status:"open"}};
+const sinkFact={...maintenanceFact("sink","open"),value:{title:"The kitchen sink is leaking underneath and requires a plumber",status:"open"}};
+const maintenanceFacts=[lightFact,fanFact,sinkFact];
+for(const question of ["Who has been assigned to fix my bathroom light?","When is the technician coming to fix my bathroom light?","What is the current status of my faulty bathroom light maintenance request?"]){
+ assert.equal(isMaintenanceNamedRead(question),true);
+ assert.equal(selectMaintenanceDetailFact(maintenanceFacts,question).object.canonical_id,"light");
+ assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,question),/Responsible Facility contact: Green smart estate/);
+ assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,question),/No verified visit window/);
+}
+assert.equal(isMaintenanceLifecycleFollowUp("What happens next?"),true);
+assert.equal(isMaintenanceLifecycleFollowUp("When is the technician coming?"),true);
+assert.equal(isMaintenanceLifecycleFollowUp("When is the technician coming to fix the bathroom fan?"),false);
+assert.equal(isMaintenanceNamedRead("Confirm the maintenance appointment"),false);
+assert.equal(selectMaintenanceDetailFact(maintenanceFacts,"What happens next?","light"),lightFact);
+assert.equal(selectMaintenanceDetailFact(maintenanceFacts,"What happens next?","another-home"),null);
+assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,"What happens next?","light"),/confirm the attending technician and arrange a visit/);
+assert.match(buildMaintenanceDetailAnswer([{...lightFact,value:{...lightFact.value,status:"verified"}}],"What happens next?","light"),/work cycle is closed/);
+assert.equal(selectMaintenanceDetailFact(maintenanceFacts,"What is the status of my garage roof maintenance request?"),null);
+console.log("Maintenance named read and lifecycle continuity regressions passed");
+
+for(const q of ["What about the maintenance issue?","Tell me about the maintenance request.","Explain that maintenance issue.","Go back to the maintenance issue."]){
+ assert.equal(isMaintenanceNamedRead(q),false,"generic domain reference must retain cross-domain continuity");
+}
+assert.equal(isMaintenanceNamedRead("Tell me about the faulty bathroom light maintenance request."),true);
