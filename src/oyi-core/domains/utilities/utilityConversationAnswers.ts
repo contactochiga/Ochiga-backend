@@ -25,6 +25,8 @@ export function utilitySpendingRows(facts: IntelligenceFact[]) {
     const isUtilityFact = fact.domain === "utilities"
       || /electricity|water|internet|utility|power|gas/i.test(`${value.category} ${value.description} ${value.type}`);
     if (!isUtilityFact || fact.truth_state !== "confirmed") continue;
+    // Funding, reversals and refunds are not utility expenditure even if tagged with a utility category.
+    if (/\b(funding|top[ _-]?up|refund|reversal|deposit)\b/i.test(text(value.type).replace(/_/g, " ")) || /^(wallet funding|wallet top[ -]?up)$/i.test(text(value.description))) continue;
     if (text(value.direction).toLowerCase() !== "debit" || text(value.status).toLowerCase() !== "completed") continue;
     if (!Number.isFinite(Number(value.amount)) || value.amount == null) continue;
     if (fact.fact_type && fact.fact_type !== "wallet_transaction") continue;
@@ -46,7 +48,7 @@ export function buildUtilitySpendingAnswer(facts: IntelligenceFact[]) {
   const rows = utilitySpendingRows(facts);
   if (!rows.length) return "I could not confirm utility spending for the selected period from the available wallet and service records.";
   const total = rows.reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
-  return `You spent ₦${total.toLocaleString()} on confirmed ${rows.length === 1 ? rows[0].category.toLowerCase() : "utility"} wallet debits in the selected period. This excludes payments outside the wallet and does not deduct refunds.`;
+  return `You spent ₦${total.toLocaleString()} on confirmed ${rows.length === 1 ? rows[0].category.toLowerCase() : "utility"} wallet debits in the selected period. This excludes payments outside the wallet and does not deduct refunds. A wallet debit alone does not confirm electricity token delivery or consumption.`;
 }
 
 // Period-over-period comparison (e.g. "how does this week compare with last
