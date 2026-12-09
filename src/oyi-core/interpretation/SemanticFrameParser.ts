@@ -9,6 +9,17 @@ import { resolveTemporalScope } from "./TemporalResolver";
 const ROOM_PATTERN = /\b(Bedroom\s*\d+|living room|master bedroom|kitchen|bathroom|room\s+\d+)\b/i;
 const DEVICE_PATTERN = /\b([A-Za-z0-9' -]+?(?:light|switch|socket|plug|tv|air conditioner|ac|camera|channel\s*\d+))\b/i;
 
+// A named status question is read-only, even if "switch off" occurs in the device name and state.
+// Reject compound requests here; they must not be silently reduced to a status query.
+function explicitDeviceStatusQuestion(raw: string): string | null {
+ const q=raw.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?/i,"").replace(/[?.!]+$/,"");
+ if(/\b(?:and then|then|and\s+(?:turn|switch|set|run|delete|remove|activate))\b/i.test(q))return null;
+ const match=q.match(/^(?:is|are)\s+(?:the\s+|my\s+)?(.+?)\s+(?:currently\s+)?(?:on|off|online|offline|working)(?:\s+now)?$/i) ||
+ q.match(/^(?:what is|what's|check|show me|tell me)\s+(?:the\s+)?(?:current\s+)?(?:state|status)\s+of\s+(?:the\s+|my\s+)?(.+)$/i);
+ if(!match||!/\b(?:device|switch|light|socket|plug|tv|ac|air conditioner|camera)\b/i.test(match[1]))return null;
+ return match[1].trim();
+}
+
 function deviceOperation(text: string): SemanticOperation | null {
   if (/\bturn\s+on|switch\s+on\b/i.test(text)) return "device.power.on";
   if (/\bturn\s+off|switch\s+off\b/i.test(text)) return "device.power.off";
@@ -115,9 +126,10 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const notificationAck = !isBusinessDomain(normalized.domain) && /^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText);
   const messageSend = /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
   const sceneOperation = !isBusinessDomain(normalized.domain) ? sceneMutationOperation(normalized.raw_text) : null;
-  const operation = messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation)));
-  const domain = messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : sceneOperation ? "scenes" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
-  const primaryEntity = entityFor(normalized.normalized_text, domain);
+  const statusTarget = !isBusinessDomain(normalized.domain) && !sceneOperation && !automationOperation && !maintenance ? explicitDeviceStatusQuestion(normalized.raw_text) : null;
+  const operation = statusTarget ? "device.status" : messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation)));
+  const domain = statusTarget ? "devices" : messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : sceneOperation ? "scenes" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
+  const primaryEntity: SemanticEntity | null = statusTarget ? {type:"device",text:statusTarget,normalizedText:statusTarget.toLowerCase(),confidence:0.95} : entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
     rawText: normalized.raw_text,
@@ -131,6 +143,6 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     confidence: primaryEntity ? Math.max(0.75, primaryEntity.confidence) : 0.72,
     ambiguity: { required: false, reason: null, candidates: [] },
     corrections: normalized.corrections,
-    mutationIntent: messageSend || notificationAck || Boolean(sceneOperation) || Boolean(automationOperation) || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
+    mutationIntent: !statusTarget && (messageSend || notificationAck || Boolean(sceneOperation) || Boolean(automationOperation) || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power.")),
   };
 }
