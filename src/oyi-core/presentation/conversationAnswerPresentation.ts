@@ -319,7 +319,7 @@ function groupCanonicalAwarenessFacts(facts: IntelligenceFact[]) {
   const order: string[] = [];
   for (const fact of facts) {
     const value = recordOf(fact.value);
-    const key = text(value.incident_id) || fact.fact_id;
+    const key = JSON.stringify([fact.scope?.estate_id || null, fact.scope?.home_id || null, text(value.incident_id) || text(value.incident_key) || fact.fact_id]);
     if (!groups.has(key)) {
       groups.set(key, []);
       order.push(key);
@@ -409,13 +409,13 @@ function buildDeviceOnlyOperationalSummary(availabilityFacts: IntelligenceFact[]
   const scopeLabel = contract?.scope_mode === "room_scope" ? "room" : "home";
   const lines = [
     confirmedOffline || notRecent || attention.length
-      ? `There are ${confirmedOffline + notRecent + attention.length} observations in this ${scopeLabel} that need attention or clearer evidence.`
+      ? `There are ${confirmedOffline + notRecent + groupedAttention.size} attention groups in this ${scopeLabel} that need attention or clearer evidence.`
       : availabilityFacts.length ? `No urgent issue is visible in the available ${scopeLabel} evidence.` : `I do not have enough current evidence to assess this ${scopeLabel}.`,
     availabilityFacts.length
       ? `Devices: ${confirmedOnline} confirmed online, ${confirmedOffline} confirmed offline, ${notRecent} not recently confirmed.`
       : "Devices: inventory evidence is unavailable right now.",
     attention.length
-      ? `Needs attention: ${attention.length} item${attention.length === 1 ? "" : "s"} in the authorised evidence window.`
+      ? `Needs attention: ${groupedAttention.size} item${groupedAttention.size === 1 ? "" : "s"} in the authorised evidence window (${attention.length} observations).`
       : "Needs attention: no urgent item is visible in the authorised evidence window.",
   ];
   if (attention.length) {
@@ -450,12 +450,12 @@ export function buildWalletBalanceAnswer(facts: IntelligenceFact[]) {
 
 function maintenanceRequestRows(facts: IntelligenceFact[]) {
   return facts
-    .filter((fact) => fact.fact_type === "maintenance_request")
+    .filter((fact) => fact.fact_type === "maintenance_request" && fact.truth_state === "confirmed")
     .map((fact) => {
       const value = recordOf(fact.value);
       return {
         title: residentSafeLabel(value.title || fact.object?.label, "Maintenance request"),
-        status: cleanLabel(value.status, "open"),
+        status: cleanLabel(value.status, "unknown"),
         priority: cleanLabel(value.priority, "medium"),
         assignee: cleanLabel(value.assigned_to, "Unassigned"),
         date: safeDateLabel(fact.occurred_at, "Time unavailable", "date_time"),
@@ -492,9 +492,11 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
 }
 
 export function buildMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
-  const rows = maintenanceRequestRows(facts);
+  if (facts.some(fact => fact.fact_type === "maintenance_request" && fact.truth_state === "unavailable")) return "I could not retrieve the complete maintenance records right now.";
+  const seen = new Set<string>();
+  const rows = maintenanceRequestRows(facts.filter(fact => { const id = fact.object?.canonical_id || fact.source_id; if (!id) return true; if (seen.has(id)) return false; seen.add(id); return true; }));
   if (!rows.length) return "I do not see any maintenance requests for this scope.";
-  const unresolved = rows.filter((row) => !/^(closed|resolved|completed|verified|cancelled|canceled)$/i.test(row.status)).length;
+  const unresolved = rows.filter((row) => !/^(closed|resolved|completed|verified|cancelled|canceled|rejected|unknown)$/i.test(row.status.trim())).length;
   return `${rows.length} maintenance request${rows.length === 1 ? "" : "s"} are on record${unresolved ? `, ${unresolved} still unresolved` : ""}.`;
 }
 

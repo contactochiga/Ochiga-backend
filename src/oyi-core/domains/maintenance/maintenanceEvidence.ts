@@ -18,7 +18,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 }
 
 export function isUnresolvedMaintenanceStatus(value: unknown) {
-  return !/closed|resolved|completed/i.test(text(value));
+  return Boolean(text(value)) && !/^(closed|resolved|completed|verified|cancelled|canceled|rejected|unknown)$/i.test(text(value));
 }
 
 // Legacy context-derived accessors — retained for any presentation code that
@@ -84,8 +84,8 @@ function unavailableMaintenanceFact(input: {
 
 function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<typeof currentScope>): IntelligenceFact {
   const title = text(row.title) || "Maintenance request";
-  const status = text(row.status) || "open";
-  const priority = text(row.priority) || "medium";
+  const status = text(row.status) || "unknown";
+  const priority = text(row.priority) || null;
   return {
     fact_id: `maintenance-request:${row.id}`,
     domain: "maintenance",
