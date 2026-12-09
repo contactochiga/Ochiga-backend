@@ -1,3 +1,4 @@
+import { buildDeviceFollowUpAnswer } from "../presentation/deviceFollowUpAnswer";
 import { isConfirmationText } from "../interpretation/confirmationText";
 import type { ConversationProgressEvent } from "../presentation/conversationProgress";
 import { deviceApprovalExpression, deviceOutcomeExpression, governedOutcomeExpression } from "../presentation/conversationalExpression";
@@ -2752,6 +2753,11 @@ function factFromHydration(hydration: Awaited<ReturnType<typeof hydrateCanonical
 // per-domain "tell me more" logic, per the programme's explicit instruction.
 function followUpDetailAnswer(hydration: Awaited<ReturnType<typeof hydrateCanonicalTarget>>, intent: FollowUpIntent, fact: IntelligenceFact): string {
   if (intent.type === "why") return buildExplainAnswer(fact);
+  if (intent.type === "status_check" && hydration.object && ["device", "device_channel"].includes(hydration.object.object_type)) {
+    return buildDeviceFollowUpAnswer({label: hydration.object.label, objectType: hydration.object.object_type,
+      truth: hydration.truth_state, freshness: hydration.freshness, facts: hydration.facts,
+      virtual: recordOf(hydration.object.metadata).is_virtual === true});
+  }
   if (intent.type === "status_check") return buildStatusCheckAnswer(fact);
   if (intent.type === "field") return buildFieldAnswer(fact, intent.field);
   return hydration.object ? objectStateLine(hydration.object) : "I could not confirm that item right now.";
@@ -3024,7 +3030,9 @@ async function handlePrioritizeFollowUp(context: CanonicalConversationRequestCon
   const hasEvidencePriority = ordered.some((ref) => Boolean(hasFailedRun(ref) || ref.attributes.priority || ref.attributes.severity || ref.attributes.overdue === "true" || /\boverdue\b/i.test(ref.attributes.reason || "")));
   const result: DomainResult = {
     status: "answered",
-    answer: hasEvidencePriority
+    answer: !ordered.length
+      ? "None of the previously retrieved records have a confirmed actionable status for prioritization."
+      : hasEvidencePriority
       ? `Based on the available evidence, start with: ${labels}.`
       : `I can keep the order in which the authorised source presented these items: ${labels}. It did not provide a separate priority score.`,
     presentation_policy: NO_ACTIONS_TEXT_PRESENTATION,
@@ -3109,6 +3117,14 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   const intent = parseFollowUpIntent(context.input.message);
   if (!intent) return null;
   const resultSet = await loadThreadResultSetContext(context.input.thread_id);
+  // A switch-state pronoun must never resolve to an automation run or other unrelated list.
+  if (intent.type === "status_check" && /^is (?:it|that|this) (?:on|off)(?: now)?[?.!]*$/i.test(text(context.input.message)) &&
+      resultSet && (resultSet.domain !== "devices" || resultSet.object_refs.some(ref => !["device", "device_channel"].includes(ref.object_type)))) {
+    const capability = syntheticFollowUpCapability("devices");
+    const result: DomainResult = { status: "draft", answer: "Which device or switch do you mean? I cannot safely identify it from the current conversation reference.", presentation_policy: NO_ACTIONS_TEXT_PRESENTATION };
+    const response = capabilityDomainResultToConversationResponse({ context: { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "device_reference_unresolved") }, capability, result, evidence: [] });
+    return persistCapabilityResponse(context, response, response.truth, resolvedTurn, capability);
+  }
   logger.info("oyi_followup_detected", {
     request_id: tracer.requestId,
     correlation_id: tracer.correlationId,
@@ -3548,6 +3564,25 @@ export class ConversationOrchestrator {
               legacy_fallback_used: false,
             },
           };
+          // A terminal device execution has no read facts; explicitly persist its
+          // authorised identity as the next conversational reference, not its requested state.
+          const target = activeWorkflow.target;
+          if (isConfirmationText(context.input.message) && continuation.metadata?.action_status &&
+              activeWorkflow.domain === "devices" && target && ["device", "device_channel"].includes(target.object_type) &&
+              activeWorkflow.actor_id === context.actor?.id && activeWorkflow.surface === context.input.surface &&
+              target.home_id && target.home_id === context.oisContext?.home_id &&
+              target.estate_id === context.oisContext?.estate_id) {
+            const channel = target.channel_code;
+            const id = channel && !target.canonical_id.endsWith(":" + channel) ? target.canonical_id + ":" + channel : target.canonical_id;
+            const ref = { object_type: channel ? "device_channel" : target.object_type, canonical_id: id,
+              label: target.label || "Device", occurred_at: null, metric: null, metric_value: null, status: null, attributes: {} };
+            response.result_set = {
+              version: 1, result_set_id: resolvedTurn.request_id, domain: "devices", capability_key: "devices.status.read",
+              operation: "device.status", object_refs: [ref], timeframe: null, filters: {}, metric: null, result_count: 1,
+              selected_object_ref: ref, source_request_id: resolvedTurn.request_id, source_thread_id: context.input.thread_id || null,
+              source_message: context.input.message, created_at: new Date().toISOString()
+            };
+          }
           response = await persistCapabilityResponse(context, response, response.truth, resolvedTurn, workflowCapability);
           tracer.finish({ thread_id: response.thread_id || null, response_state: response.persistence_saved === false ? "unsaved" : "returned" });
           return response;

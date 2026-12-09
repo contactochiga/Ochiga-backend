@@ -10,7 +10,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 
 function utilityCategoryLabel(value: unknown) {
   const rawCategory = text(value) || "Utilities";
-  return /electricity|power/i.test(rawCategory) ? "Electricity"
+  return /electricity|power|utility_token/i.test(rawCategory) ? "Electricity"
     : /water/i.test(rawCategory) ? "Water"
       : /internet|data/i.test(rawCategory) ? "Internet"
         : /gas/i.test(rawCategory) ? "Gas"
@@ -19,6 +19,7 @@ function utilityCategoryLabel(value: unknown) {
 
 export function utilitySpendingRows(facts: IntelligenceFact[]) {
   const totals = new Map<string, number>();
+  const seen = new Set<string>();
   for (const fact of facts) {
     const value = recordOf(fact.value);
     const isUtilityFact = fact.domain === "utilities"
@@ -26,6 +27,10 @@ export function utilitySpendingRows(facts: IntelligenceFact[]) {
     if (!isUtilityFact || fact.truth_state !== "confirmed") continue;
     if (text(value.direction).toLowerCase() !== "debit" || text(value.status).toLowerCase() !== "completed") continue;
     if (!Number.isFinite(Number(value.amount)) || value.amount == null) continue;
+    if (fact.fact_type && fact.fact_type !== "wallet_transaction") continue;
+    const id = text(fact.source_id || fact.object?.canonical_id);
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
     const category = utilityCategoryLabel(value.utility_category || value.category || value.type || value.description);
     totals.set(category, (totals.get(category) || 0) + Math.abs(Number(value.amount || 0)));
   }
@@ -41,7 +46,7 @@ export function buildUtilitySpendingAnswer(facts: IntelligenceFact[]) {
   const rows = utilitySpendingRows(facts);
   if (!rows.length) return "I could not confirm utility spending for the selected period from the available wallet and service records.";
   const total = rows.reduce((sum, row) => sum + Number(String(row.amount).replace(/[^0-9.-]+/g, "")), 0);
-  return `You spent ₦${total.toLocaleString()} on confirmed utility transactions in the selected period.`;
+  return `You spent ₦${total.toLocaleString()} on confirmed ${rows.length === 1 ? rows[0].category.toLowerCase() : "utility"} wallet debits in the selected period. This excludes payments outside the wallet and does not deduct refunds.`;
 }
 
 // Period-over-period comparison (e.g. "how does this week compare with last

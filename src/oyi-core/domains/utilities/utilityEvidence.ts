@@ -300,14 +300,49 @@ export async function loadUtilitySpendingFacts(
   oisContext: OisContext | null | undefined,
   contract: IntelligenceRequestContract,
 ): Promise<IntelligenceFact[]> {
-  const transactionFacts = await loadWalletTransactionFacts(input, oisContext, contract);
-  return transactionFacts.filter((fact) => fact.fact_type === "wallet_transaction" && (fact.truth_state === "unavailable" || isUtilityTransactionFact(fact))).map((fact) => ({
+  const transactionFacts = await loadWalletTransactionFacts(input, oisContext, contract, { completePeriod: true });
+  const scope = currentServiceScope(input, oisContext);
+  const ids = transactionFacts.filter(fact => fact.truth_state === "confirmed" && fact.source_id).map(fact => String(fact.source_id));
+  const linkedKeys = new Map<string, string>();
+  if (input.surface === "consumer" && oisContext?.actor_id && oisContext.home_id && ids.length) {
+    // Only classify existing authorised wallet records. Do not add another monetary amount.
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const { data, error } = await supabaseAdmin.from("service_transactions")
+        .select("wallet_transaction_id,service_key")
+        .eq("home_id", oisContext.home_id)
+        .eq("user_id", oisContext.actor_id)
+        .in("wallet_transaction_id", ids.slice(offset, offset + 100));
+      if (error) {
+        logger.warn("conversation_utility_spending_link_load_failed", { error, home_id: scope.home_id });
+        return [unavailableServiceFact({domain:"utilities", factType:"wallet_transaction", scope, reason:"utility_reconciliation_failed", contract, permissions:["wallet.read"]})];
+      }
+      for (const row of data || []) {
+        const id = text(row.wallet_transaction_id);
+        const key = text(row.service_key);
+        if (id && key) {
+          if (linkedKeys.has(id) && linkedKeys.get(id) !== key) {
+            return [unavailableServiceFact({domain:"utilities", factType:"wallet_transaction", scope, reason:"utility_reconciliation_conflict", contract, permissions:["wallet.read"]})];
+          }
+          linkedKeys.set(id, key);
+        }
+      }
+    }
+  }
+  const requested = /\belectricity\b|\bpower\b/i.test(input.message) ? "electricity" : /\bwater\b/i.test(input.message) ? "water" : /\binternet\b/i.test(input.message) ? "internet" : /\bgas\b/i.test(input.message) ? "gas" : null;
+  const classified = transactionFacts.map(fact => {
+    const value = recordOf(fact.value);
+    const linked = linkedKeys.get(String(fact.source_id || ""));
+    const category = text(linked || value.category || value.type || value.description);
+    const normalized = /electricity|power|utility_token/i.test(category) ? "electricity" : /water/i.test(category) ? "water" : /internet|fiber/i.test(category) ? "internet" : /gas/i.test(category) ? "gas" : category;
+    return { ...fact, value: { ...value, utility_category: normalized } };
+  });
+  return classified.filter(fact => fact.truth_state === "unavailable" || !requested || recordOf(fact.value).utility_category === requested).filter((fact) => fact.fact_type === "wallet_transaction" && (fact.truth_state === "unavailable" || linkedKeys.has(String(fact.source_id || "")) && UTILITY_SERVICE_KEYS.includes(linkedKeys.get(String(fact.source_id || "")) || "") || isUtilityTransactionFact(fact))).map((fact) => ({
     ...fact,
     domain: "utilities",
     permissions: Array.from(new Set([...(fact.permissions || []), "utilities.read"])),
     value: {
       ...recordOf(fact.value),
-      utility_category: text(recordOf(fact.value).category || recordOf(fact.value).type || "utilities") || "utilities",
+      utility_category: text(recordOf(fact.value).utility_category || recordOf(fact.value).category || recordOf(fact.value).type || "utilities") || "utilities",
     },
   }));
 }
