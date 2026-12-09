@@ -11,7 +11,7 @@ const DEVICE_PATTERN = /\b([A-Za-z0-9' -]+?(?:light|switch|socket|plug|tv|air co
 
 // A named status question is read-only, even if "switch off" occurs in the device name and state.
 // Reject compound requests here; they must not be silently reduced to a status query.
-function explicitDeviceStatusQuestion(raw: string): string | null {
+export function explicitDeviceStatusQuestion(raw: string): string | null {
  const q=raw.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?/i,"").replace(/[?.!]+$/,"");
  if(/\b(?:and then|then|and\s+(?:turn|switch|set|run|delete|remove|activate))\b/i.test(q))return null;
  const match=q.match(/^(?:is|are)\s+(?:the\s+|my\s+)?(.+?)\s+(?:currently\s+)?(?:on|off|online|offline|working)(?:\s+now)?$/i) ||
