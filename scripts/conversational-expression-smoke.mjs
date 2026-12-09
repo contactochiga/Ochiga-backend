@@ -204,3 +204,8 @@ for(const status of ["denied","expired","entered","exited","revoked","cancelled"
 for(const expires_at of [null,"","invalid","2026-12-09T09:59:59Z","2026-12-09T10:00:00Z"]) assert.equal(visitorCredentialValid({status:"active",expires_at},visitorNow),false);
 assert.equal(visitorCredentialValid(null,visitorNow),false);
 console.log("Visitor credential status and expiry regressions passed");
+
+const {visitorTransitionAllowed}=require("../dist/services/visitorAccessTransition.js");
+for(const [from,to] of [["active","approved"],["pending","approved"],["approved","entered"],["entered","exited"],["approved","denied"],["active","expired"]])assert.equal(visitorTransitionAllowed(from,to),true);
+for(const [from,to] of [["denied","active"],["expired","approved"],["entered","approved"],["exited","active"],["active","entered"],["approved","exited"],["active","arbitrary"],["unknown","approved"]])assert.equal(visitorTransitionAllowed(from,to),false);
+console.log("Facility visitor lifecycle guard regressions passed");
