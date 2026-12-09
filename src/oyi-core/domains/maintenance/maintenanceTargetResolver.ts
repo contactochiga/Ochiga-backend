@@ -21,6 +21,8 @@ export function resolveMaintenanceCandidate<T>(rows:T[],message:string,identity:
 // A new explicit subject always goes through fresh scoped evidence.
 export function isMaintenanceNamedRead(message: string): boolean {
  const q=message.trim();
+ // An unqualified domain switch is not a newly named fault.
+ if (/^(?:what about|tell me about|explain|go back to|switch back to)\s+(?:the\s+|my\s+|that\s+|this\s+)?(?:maintenance(?:\s+(?:issue|request|problem))?|repair(?:\s+(?:issue|request))?|work order)[?.!]*$/i.test(q)) return false;
  return /^(?:what|who|when|where|how|is|has|show|tell|give|check)\b/i.test(q) &&
  (/\b(?:maintenance|repair|work order)\b/i.test(q)|| /\b(?:technician|assigned|appointment)\b.*\b(?:fix|repair)\b/i.test(q)) &&
  !isMaintenanceLifecycleFollowUp(q);
