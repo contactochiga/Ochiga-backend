@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
+import { communityMediaKey } from "../../../services/s3Service";
 import { logger } from "../../../observability/logger";
 import type { OisContext } from "../../../types/oisContext";
 import type { CanonicalConversationRequest, IntelligenceFact, OperationalObject } from "../../contracts/canonicalConversation";
@@ -132,7 +133,7 @@ export async function loadCommunityPostFacts(
     const selected=requested||(explicit.object_type==="community_post"?text(explicit.canonical_id):"");
     let query = supabaseAdmin
       .from("community_posts")
-      .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,audience_ref,scheduled_at,created_at,updated_at")
+      .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,audience_ref,scheduled_at,created_at,updated_at,media")
       .eq("estate_id", scope.estate_id)
       .neq("status", "deleted");
     if(selected)query=query.eq("id",selected);
@@ -155,6 +156,19 @@ export async function loadCommunityPostFacts(
       const authorRole = roleByAuthor.get(text(row.author_id)) || "";
       const official = isOfficialCommunityPost(category, isPinned, authorRole);
       const title = text(row.title) || "Community update";
+      const rawBody = text(row.body);
+      let structured: Record<string,unknown> = {};
+      if(rawBody.startsWith("__OYI_POST_V1__:")) {
+        try { structured=recordOf(JSON.parse(rawBody.slice("__OYI_POST_V1__:".length))); } catch {}
+      }
+      // Match native normalization and preserve its attachment index. Only
+      // opaque post/index references enter conversation history, never URLs.
+      const attachments=listOf(row.media ?? structured.attachments).filter(item=>text(item.url));
+      const media=attachments.slice(0,12).map((item,index)=>({
+        index,type:item.type==="video"||item.mediaType==="video"?"video":"image",
+        available:Boolean(communityMediaKey(text(item.url),String(row.estate_id))),
+      }));
+      const body=rawBody.startsWith("__OYI_POST_V1__:")?text(structured.text):rawBody;
       return {
         fact_id: `community-post:${row.id}`,
         domain: "community",
@@ -165,7 +179,9 @@ export async function loadCommunityPostFacts(
         value: {
           ...replyByPost.get(String(row.id)),
           title,
-          body: text(row.body) || null,
+          body: body || null,
+          media,
+          media_count: attachments.length,
           category,
           is_pinned: isPinned,
           is_official: official,
