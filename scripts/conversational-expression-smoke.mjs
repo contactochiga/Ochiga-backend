@@ -145,3 +145,16 @@ const grouped=buildHomeOperationalSummaryAnswer([run("r1","a1","Lighting"),run("
 assert.match(grouped,/Lighting: Run failed \(2 observations\)/);
 assert.equal((grouped.match(/Lighting: Run failed/g)||[]).length,2);
 console.log("Financial debit deduplication and scoped awareness grouping regressions passed");
+
+const {parseSceneMutation}=require("../dist/oyi-core/interpretation/sceneMutation.js");
+const {parseSemanticFrame:sceneFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
+for(const [prompt,op] of [["Create a scene called Test Evening that turns off the Room 2 AC switch.","scene.create"],["Rename that scene to Test Night.","scene.edit"],["Run that scene.","scene.run"],["Delete the test scene.","scene.delete"]]){
+ const frame=sceneFrame(prompt);assert.equal(frame.domain,"scenes");assert.equal(frame.operation,op);assert.equal(frame.mutationIntent,true);
+}
+assert.equal(parseSceneMutation("Create a scene called Test Evening that turns off the Room 2 AC switch.").device,"Room 2 AC switch");
+assert.equal(parseSceneMutation("Run that scene.").name,"that");
+assert.equal(parseSceneMutation("Create a scene called Night that turns on Hall switch channel 2.").channel,"switch_2");
+assert.equal(parseSceneMutation("Show me all my scenes."),null);
+assert.match(governedOutcomeExpression("scene","scene.create","Evening","confirmed"),/No device command was sent/);
+assert.match(governedOutcomeExpression("scene","scene.run","Evening","unobservable"),/couldn't verify/);
+console.log("Scene mutation routing and expression regressions passed");
