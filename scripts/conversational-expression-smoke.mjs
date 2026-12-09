@@ -169,3 +169,15 @@ assert.equal(parseSceneMutation("Show me all my scenes."),null);
 assert.match(governedOutcomeExpression("scene","scene.create","Evening","confirmed"),/No device command was sent/);
 assert.match(governedOutcomeExpression("scene","scene.run","Evening","unobservable"),/couldn't verify/);
 console.log("Scene mutation routing and expression regressions passed");
+
+for(const prompt of ["Is the Room 2 AC switch off now?","What is the current state of the Room 2 AC switch?"]){
+ const frame=sceneFrame(prompt);assert.equal(frame.operation,"device.status");assert.equal(frame.domain,"devices");assert.equal(frame.mutationIntent,false);assert.equal(frame.primaryEntity.text,"Room 2 AC switch");
+}
+assert.equal(sceneFrame("Turn off the Room 2 AC switch.").operation,"device.power.off");
+assert.equal(sceneFrame("Turn off the Room 2 AC switch.").mutationIntent,true);
+assert.equal(parseSceneMutation("Delete the scene named Test Night.").name,"Test Night");
+assert.deepEqual(parseFollowUpIntent("Which of those should I prioritize?"),{type:"prioritize"});
+const namedStatus={...device("Room 2 AC switch",false),truth_state:"confirmed"};
+assert.match(buildDeviceAvailabilityInventoryAnswer([namedStatus],undefined,"Is the Room 2 AC switch off now?"),/currently switched off/);
+assert.match(buildDeviceAvailabilityInventoryAnswer([{...namedStatus,value:{operating_state:null}}],undefined,"What is the current state of the Room 2 AC switch?"),/cannot confirm/);
+console.log("Consumer live read versus execute and scene naming regressions passed");
