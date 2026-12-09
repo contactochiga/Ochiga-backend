@@ -3110,7 +3110,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   // Never override a named current-turn target, active workflow or mutation.
   const explicitReadReference = parseFollowUpIntent(context.input.message)?.type === "prioritize" || /^(?:is (?:it|that|this) (?:on|off)(?: now)?|which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention)[?.!]*$/i.test(text(context.input.message));
   const contextualSubject = maintenanceContextSubject(context.input.message);
-  const subjectSwitch = Boolean(contextualSubject && !parseDomainSwitchIntent(context.input.message) && (!resolvedTurn.semantic_frame.domain || resolvedTurn.semantic_frame.domain === "maintenance") && (!resolvedTurn.target || ["page_context","thread_memory","current_scope","valid_reference"].includes(resolvedTurn.target_source)));
+  const subjectSwitch = Boolean(contextualSubject && !parseDomainSwitchIntent(context.input.message) && (!resolvedTurn.semantic_frame.domain || ["maintenance","rooms"].includes(resolvedTurn.semantic_frame.domain)) && (!resolvedTurn.target || ["page_context","thread_memory","current_scope","valid_reference"].includes(resolvedTurn.target_source)));
   if (resolvedTurn.target && !subjectSwitch && !isMaintenanceLifecycleFollowUp(context.input.message) && (!explicitReadReference || !["page_context", "thread_memory", "valid_reference", "current_scope"].includes(resolvedTurn.target_source))) return null;
   if (!context.input.thread_id) return null;
   // An ordinal embedded in an action request must never be hydrated as a
@@ -3139,7 +3139,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
         if(!allowed.allowed)return null;
         let result:DomainResult;
         if(subjectSwitch && contextualSubject && !factsFromEvidence(evidence).some(f=>f.truth_state==="unavailable")){
-          const chosen=resolveMaintenanceContextSubject(evidence,contextualSubject,item=>{const fact=factsFromEvidence([item])[0];const value=(fact?.value || {}) as Record<string,unknown>;return {id:item.object_id,title:value.title || fact?.object?.label,description:value.description};});
+          const chosen=resolveMaintenanceContextSubject(evidence.filter(item=>factsFromEvidence([item])[0]?.truth_state==="confirmed"),contextualSubject,item=>{const fact=factsFromEvidence([item])[0];const value=(fact?.value || {}) as Record<string,unknown>;return {id:item.object_id,title:value.title || fact?.object?.label,description:value.description};});
           if(!chosen || !chosen.object_id){
             // No confident match: allow the normal domain router to handle the
             // question. Never select the old target or invent a new record.
