@@ -80,6 +80,7 @@ export function parseFollowUpIntent(message: string): FollowUpIntent | null {
   const m = text(message).toLowerCase();
   if (!m) return null;
 
+  if (/^which of (?:those|these|them)(?: ones?)? should (?:i|we) (?:prioriti[sz]e|handle first|deal with first)[?.!]*$/.test(m)) return { type: "prioritize" };
   // Explicit references to the immediately preceding list, including singular/plural agreement.
   if (/^which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention[?.!]*$/.test(m)) return { type: "prioritize" };
 
