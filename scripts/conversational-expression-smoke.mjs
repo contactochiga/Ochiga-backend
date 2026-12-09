@@ -232,3 +232,8 @@ assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,"What happens next?",
 assert.match(buildMaintenanceDetailAnswer([{...lightFact,value:{...lightFact.value,status:"verified"}}],"What happens next?","light"),/work cycle is closed/);
 assert.equal(selectMaintenanceDetailFact(maintenanceFacts,"What is the status of my garage roof maintenance request?"),null);
 console.log("Maintenance named read and lifecycle continuity regressions passed");
+
+for(const q of ["What about the maintenance issue?","Tell me about the maintenance request.","Explain that maintenance issue.","Go back to the maintenance issue."]){
+ assert.equal(isMaintenanceNamedRead(q),false,"generic domain reference must retain cross-domain continuity");
+}
+assert.equal(isMaintenanceNamedRead("Tell me about the faulty bathroom light maintenance request."),true);
