@@ -145,3 +145,22 @@ export function buildCommunitySelectedAnswer(facts: IntelligenceFact[], prompt: 
  }
  return (v.is_official?"Management update":"Community post")+" — "+title+": "+(body||"No further written details were provided.")+" I can only confirm what the post states.";
 }
+
+/** A bounded, original-content presentation. References, not media URLs. */
+export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt: string) {
+  const confirmed=facts.filter(f=>f.truth_state==="confirmed"&&f.fact_type==="community_post");
+  const officialOnly=/\b(?:announcements?|official (?:updates?|posts?)|management (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(prompt);
+  const mediaOnly=/\b(?:photos?|pictures?|images?|videos?|media)\b/i.test(prompt);
+  const comments=/\b(?:comments?|replies|responses)\b/i.test(prompt);
+  const summary=/\b(?:summari[sz]e|summary)\b/i.test(prompt);
+  let eligible=confirmed.filter(f=>!officialOnly||recordOf(f.value).is_official===true);
+  if(mediaOnly)eligible=eligible.filter(f=>Number(recordOf(f.value).media_count)>0);
+  if(summary || comments && confirmed.length!==1) return {facts:eligible,blocks:[],answer:null};
+  const shown=eligible.slice(0,3);
+  const blocks=shown.map(f=>{
+    const v=recordOf(f.value);
+    const media=Array.isArray(v.media)?v.media.map(recordOf).filter(m=>Number.isInteger(m.index)&&Number(m.index)>=0&&["image","video"].includes(text(m.type))).map(m=>({index:m.index,type:m.type,available:m.available===true})):[];
+    return {type:"community_post",version:1,post_id:f.object?.canonical_id,estate_id:f.scope.estate_id,title:text(v.title),body:text(v.body).slice(0,12000),category:text(v.category),official:v.is_official===true,pinned:v.is_pinned===true,urgent:v.is_official===true&&/^(urgent|critical)$/i.test(text(v.priority)),created_at:f.occurred_at,media,media_count:Number(v.media_count)||0,comments_requested:comments};
+  });
+  return {facts:shown,blocks,answer:blocks.length? (blocks.length===1?"Here is the community post.": "Here are "+blocks.length+" "+(officialOnly?"official updates":"community posts")+(eligible.length>blocks.length?" from "+eligible.length+" matching records":"")+"."):null};
+}
