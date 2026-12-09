@@ -36,8 +36,9 @@ export function isMaintenanceLifecycleFollowUp(message:string):boolean {
 // to their existing resolvers. The caller must verify active domain and scope.
 export function maintenanceContextSubject(message:string):string|null {
  const m=message.trim();
- const subject=m.match(/^(?:what about|how about|tell me about|and what about)\s+(?:(?:the|my)\s+)?(.+?)[?.!]*$/i)?.[1]?.trim();
+ const subject=m.match(/^(?:what about|how about|tell me about|and what about)\s+(?:(?:the|my)\s+)?(.+?)[?.!]*$/i)?.[1]?.replace(/\s+(?:again|once more|as before|from earlier|we discussed earlier)$/i,"").trim();
  if(!subject || isMaintenanceLifecycleFollowUp(m) || /^(?:it|this|that|them|these|those|one|the one|another|others?|(?:first|second|third|last|latest|oldest|unresolved|open|failed)(?: one)?|(?:maintenance|repair|work order)(?: (?:issue|request|problem))?)$/i.test(subject)) return null;
+ if(/\b(?:device status|device state|smart device|connected device|switched on|switched off|online|offline|power state|is on|is off)\b/i.test(subject))return null;
  if(/\b(?:cancel\w*|delet\w*|creat\w*|submit\w*|confirm\w*|reschedul\w*|reopen\w*|assign\w*|turn on|turn off|send\w*|pay\w*|buy\w*|schedul\w*)\b/i.test(subject))return null;
  return subject;
 }
