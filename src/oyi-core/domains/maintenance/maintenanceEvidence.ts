@@ -1,3 +1,4 @@
+import { isUnresolvedMaintenanceStatus } from "./maintenanceLifecycle";
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
 import { logger } from "../../../observability/logger";
 import type { OisContext } from "../../../types/oisContext";
@@ -17,9 +18,7 @@ function recordOf(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-export function isUnresolvedMaintenanceStatus(value: unknown) {
-  return !/closed|resolved|completed/i.test(text(value));
-}
+export { isUnresolvedMaintenanceStatus } from "./maintenanceLifecycle";
 
 // Legacy context-derived accessors — retained for any presentation code that
 // still reads maintenance records off the hydrated operational object (e.g.
