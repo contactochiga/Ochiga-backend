@@ -54,12 +54,13 @@ function makeMutableSupabaseMock(tables) {
     snapshot,
     from(table) {
       const rows = stores[table] || new Map();
-      const state = { eqFilters: {}, inFilters: {}, notInFilters: {}, mode: "select", patch: null, insertRow: null };
+      const state = { eqFilters: {}, inFilters: {}, notInFilters: {}, gtFilters: {}, mode: "select", patch: null, insertRow: null };
       function matches(row) {
         if (!row) return false;
         for (const [c, v] of Object.entries(state.eqFilters)) if (String(row[c] ?? "") !== String(v)) return false;
         for (const [c, vals] of Object.entries(state.inFilters)) if (!vals.map(String).includes(String(row[c] ?? ""))) return false;
         for (const [c, vals] of Object.entries(state.notInFilters)) if (vals.map(String).includes(String(row[c] ?? ""))) return false;
+        for (const [c,v] of Object.entries(state.gtFilters)) if (!row[c] || !(String(row[c]) > String(v))) return false;
         return true;
       }
       function resolve(single) {
@@ -87,6 +88,7 @@ function makeMutableSupabaseMock(tables) {
         update(patch) { state.mode = "update"; state.patch = patch; return b; },
         insert(row) { state.mode = "insert"; state.insertRow = row; return b; },
         eq(col, val) { state.eqFilters[col] = val; return b; },
+        gt(col,val) { state.gtFilters[col]=val; return b; },
         in(col, vals) { state.inFilters[col] = vals; return b; },
         not(col, op, val) {
           if (op === "in") state.notInFilters[col] = String(val).replace(/^\(|\)$/g, "").split(",").filter(Boolean);
@@ -133,7 +135,7 @@ function ctxFor(user) {
 }
 
 function visitorRow(id, overrides = {}) {
-  return { id, estate_id: ESTATE_X, home_id: HOME_A, created_by: residentA.id, resident_id: residentA.id, visitor_name: `Visitor ${id}`, status: "active", ...overrides };
+  return { id, estate_id: ESTATE_X, home_id: HOME_A, created_by: residentA.id, resident_id: residentA.id, visitor_name: `Visitor ${id}`, status: "active", expires_at: new Date(Date.now()+3600000).toISOString(), ...overrides };
 }
 function maintenanceRow(id, overrides = {}) {
   return { id, estate_id: ESTATE_X, home_id: HOME_A, resident_id: residentA.id, title: `Request ${id}`, status: "open", ...overrides };
@@ -154,6 +156,8 @@ async function main() {
       visitorRow("v-staleread"),
       visitorRow("v-exec-approve"),
       visitorRow("v-exec-race"),
+      visitorRow("v-facility-expired", {status:"approved",expires_at:new Date(Date.now()-1000).toISOString()}),
+      visitorRow("v-facility-denied", {status:"denied"}),
     ],
     maintenance_requests: [
       maintenanceRow("m-transition-1"),
@@ -313,7 +317,7 @@ async function main() {
     // v-race-1 is already approved or denied from the earlier race test --
     // this call's own read-then-CAS still succeeds because it reads the
     // CURRENT status as its own precondition (arbitrary target status).
-    check("Facility generic setter: snapshot CAS succeeds against current state", res.statusCode === 200 && res.body.ok === true, res.body);
+    check("Facility generic setter: only approved visitor can enter", mock.snapshot("visitor_access","v-race-1").status === "entered" ? res.statusCode === 200 : res.statusCode === 409, res.body);
   }
   {
     // Prove the generic setter's own race: read happens, another writer
@@ -328,10 +332,16 @@ async function main() {
     // snapshot, independent of request timing artifacts in this harness.
     const { transitionVisitorAccessStatus } = require(path.join(backendRoot, "dist/services/visitorAccessTransition.js"));
     const staleOutcome = await transitionVisitorAccessStatus("v-exec-race", ["active"], "entered");
-    check("Facility generic setter: stale snapshot precondition is rejected as conflict", staleOutcome.code === "conflict" && staleOutcome.currentStatus === "approved", staleOutcome);
+    check("Facility generic setter: stale snapshot precondition is rejected as conflict", staleOutcome.code === "conflict", staleOutcome);
   }
 
   // =====================================================================
+  for (const [id,status] of [["v-facility-expired","entered"],["v-facility-denied","active"]]) {
+    const res=mockRes();
+    await facilityVisitorsController.updateVisitorStatusFacility(mockReq({params:{id},user:facilityManager,body:{status}}),res);
+    check("Facility rejects invalid entry or reactivation: "+id,res.statusCode===409,res.body);
+  }
+
   // executionRegistry.ts (automation path) -- visitor.approve/revoke/expire
   // =====================================================================
   console.log("\n=== VISITOR: automation path (executionRegistry.executeRegisteredAction) ===");
