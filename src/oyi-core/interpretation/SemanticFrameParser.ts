@@ -1,3 +1,4 @@
+import { sceneMutationOperation } from "./sceneMutation";
 import type { SemanticFrame, SemanticConstraint, SemanticEntity, SemanticOperation } from "../contracts/semanticFrame";
 import { type OyiDomain, isBusinessDomain } from "../runtime/languageUnderstanding";
 import { isExplicitMaintenanceTurn, maintenanceAppointmentInstruction } from "./conversationIntentRouting";
@@ -113,8 +114,9 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     inboxRead && /\b(?:unread messages?|messages? (?:are )?unread)\b/i.test(inboxText) ? "messages" : null;
   const notificationAck = !isBusinessDomain(normalized.domain) && /^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText);
   const messageSend = /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
-  const operation = messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation)));
-  const domain = messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
+  const sceneOperation = !isBusinessDomain(normalized.domain) ? sceneMutationOperation(normalized.raw_text) : null;
+  const operation = messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation)));
+  const domain = messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : sceneOperation ? "scenes" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
   const primaryEntity = entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
@@ -129,6 +131,6 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     confidence: primaryEntity ? Math.max(0.75, primaryEntity.confidence) : 0.72,
     ambiguity: { required: false, reason: null, candidates: [] },
     corrections: normalized.corrections,
-    mutationIntent: messageSend || notificationAck || Boolean(automationOperation) || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
+    mutationIntent: messageSend || notificationAck || Boolean(sceneOperation) || Boolean(automationOperation) || Boolean(appointmentInstruction) || normalized.mutation_intent || operation.startsWith("device.power."),
   };
 }

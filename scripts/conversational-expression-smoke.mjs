@@ -156,3 +156,16 @@ assert.match(buildMaintenanceRequestsAnswer([{fact_type:"maintenance_request",tr
 assert.deepEqual(utilitySpendingRows([{...electric,value:{...electric.value,type:"wallet_funding"}},{...electric,value:{...electric.value,direction:"credit"}},{...electric,value:{...electric.value,type:"refund"}}]),[]);
 assert.match(buildUtilitySpendingAnswer([electric]),/does not confirm electricity token delivery or consumption/);
 console.log("Consumer intelligence closure regressions passed");
+
+const {parseSceneMutation}=require("../dist/oyi-core/interpretation/sceneMutation.js");
+const {parseSemanticFrame:sceneFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
+for(const [prompt,op] of [["Create a scene called Test Evening that turns off the Room 2 AC switch.","scene.create"],["Rename that scene to Test Night.","scene.edit"],["Run that scene.","scene.run"],["Delete the test scene.","scene.delete"]]){
+ const frame=sceneFrame(prompt);assert.equal(frame.domain,"scenes");assert.equal(frame.operation,op);assert.equal(frame.mutationIntent,true);
+}
+assert.equal(parseSceneMutation("Create a scene called Test Evening that turns off the Room 2 AC switch.").device,"Room 2 AC switch");
+assert.equal(parseSceneMutation("Run that scene.").name,"that");
+assert.equal(parseSceneMutation("Create a scene called Night that turns on Hall switch channel 2.").channel,"switch_2");
+assert.equal(parseSceneMutation("Show me all my scenes."),null);
+assert.match(governedOutcomeExpression("scene","scene.create","Evening","confirmed"),/No device command was sent/);
+assert.match(governedOutcomeExpression("scene","scene.run","Evening","unobservable"),/couldn't verify/);
+console.log("Scene mutation routing and expression regressions passed");
