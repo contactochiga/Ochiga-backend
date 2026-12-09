@@ -24,6 +24,12 @@ function result(status:DomainResult["status"],answer:string):DomainResult{return
 function sameActions(a:any,b:any){
  return Array.isArray(a)&&Array.isArray(b)&&a.length>0&&a.length===b.length&&a.every((x:any,i:number)=>x.device_id===b[i]?.device_id&&Object.keys(x.command||{}).length===Object.keys(b[i]?.command||{}).length&&Object.entries(x.command||{}).every(([k,v])=>b[i]?.command?.[k]===v));
 }
+function friendlySceneAction(a:{device_name?:string;command_code?:string;command:Record<string,unknown>}) {
+ const code=String(a.command_code||Object.keys(a.command)[0]||"");
+ const value=Object.values(a.command)[0];
+ const channel=/^switch_\d+$/.test(code)?" (Channel "+code.slice(7)+")":"";
+ return (a.device_name||"Selected device")+channel+": "+(typeof value==="boolean"&&/^(switch(?:_\d+)?|power|on)$/.test(code)?value?"turn on":"turn off":code.replace(/_/g," ")+": "+String(value));
+}
 async function draft(c:CapabilityContext):Promise<DomainResult>{
  const s=scope(c),p=parseSceneMutation(c.input.message);
  if(!s)return result("permission_restricted","Select an authorized home first.");
@@ -44,7 +50,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
   const device=matches[0];
   const actions=await canonicalizeSceneActions(authority.req,[{device_id:String(device.id),command:{[p.channel||"switch"]:p.desired}}]);
   state={name:p.name,actions};
-  title="Create scene";summary=title+" "+p.name+" with "+device.name+" ("+actions.map(a=>a.command_code+" "+(p.desired?"on":"off")).join(", ")+")? Saving does not operate devices.";
+  title="Create scene";summary=title+" "+p.name+" with "+actions.map(friendlySceneAction).join("; ")+"? Saving does not operate devices.";
  }else{
   let matches=rows.data.filter(r=>norm(r.name)===norm(p.name));
   if(/^(that|this|it)$/i.test(p.name) || (!matches.length && norm(p.name)==="test")){
@@ -63,7 +69,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
    if(row.enabled!==true)return result("answered","This scene is disabled.");
    if(!Array.isArray(row.actions)||!row.actions.length)return result("answered","This scene has no device actions.");
    const actions=await canonicalizeSceneActions(authority.req,row.actions);
-   state.actions=actions;title="Run scene";summary="Run "+row.name+"? This may operate real devices: "+actions.map(a=>a.device_name+" "+a.command_code+" "+String(Object.values(a.command)[0])).join("; ")+".";
+   state.actions=actions;title="Run scene";summary="Run "+row.name+"? This may operate real devices: "+actions.map(friendlySceneAction).join("; ")+".";
   }else{title="Delete scene";summary="Permanently delete "+row.name+"? No device command will be sent.";}
  }
  }catch{return result("unavailable","Could not validate the scene or device channel. Specify an exact device and channel if needed. Nothing was changed.");}
