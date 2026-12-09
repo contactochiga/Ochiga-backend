@@ -22,13 +22,17 @@ export function deviceOutcomeExpression(target: string, status: string, safeErro
 /** Governing capability selects the domain; canonical action status selects the outcome.
  * Confirmation means the domain record was verified, not downstream real-world fulfilment.
  */
-export type GovernedExpressionDomain = "automation" | "maintenance" | "message" | "notification";
+export type GovernedExpressionDomain = "scene" | "automation" | "maintenance" | "message" | "notification";
 
 export function governedOutcomeExpression(domain: GovernedExpressionDomain, operation: string, target: string, status: string, safeError?: unknown): string {
   const label = target.trim() || "the selected record";
   const error = typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : "";
   if (status === "confirmed") {
     switch (domain) {
+      case "scene": {
+        const outcomes: Record<string,string> = {"scene.create": `${label} was created. No device command was sent.`, "scene.edit": `${label} was renamed.`, "scene.delete": `${label} was deleted.`, "scene.run": `All recorded device actions for ${label} completed. Physical appliance effects were not independently verified.`};
+        return outcomes[operation] || `I confirmed the saved scene change for ${label}.`;
+      }
       case "automation": {
         const outcomes: Record<string, string> = {
           "automation.create": `${label} is created and active. Its future scheduled runs have not happened yet.`,
@@ -53,7 +57,7 @@ export function governedOutcomeExpression(domain: GovernedExpressionDomain, oper
       }
     }
   }
-  const location = { automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
+  const location = { scene: "Scenes", automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
   if (status === "unobservable" || status === "timed_out") {
     return `I couldn't verify the outcome for ${label}. Check ${location} before retrying.`;
   }
