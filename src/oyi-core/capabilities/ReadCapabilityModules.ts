@@ -1,3 +1,5 @@
+import { buildResultSetContext } from "../context/resultSetContext";
+import { isMaintenanceLifecycleFollowUp } from "../domains/maintenance/maintenanceTargetResolver";
 import type { CapabilityContext, CapabilityModule, CapabilityPresentationPolicy, CapabilityRolloutStatus, EvidenceRequirement, ScopeRequirement } from "../contracts/capability";
 import type { DomainResult } from "../contracts/domainResult";
 import type { OyiEvidence } from "../contracts/evidence";
@@ -14,7 +16,7 @@ import { loadUtilitySpendingFacts, loadServiceAccountFacts, loadUtilityTariffFac
 import { buildUtilitySpendingAnswer, buildUtilityActiveAnswer, buildUtilityTariffAnswer, buildUtilityPurchasesAnswer } from "../domains/utilities/utilityConversationAnswers";
 import { loadMaintenanceRequestFacts } from "../domains/maintenance/maintenanceEvidence";
 import { loadVisitorAccessFacts } from "../domains/visitors/visitorEvidence";
-import { buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
+import { selectMaintenanceDetailFact, buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
 import { loadSecurityIncidentFacts } from "../domains/security/securityEvidence";
 import { buildSecurityIncidentsAnswer } from "../domains/security/securityConversationAnswers";
 import { loadServicesActiveFacts } from "../domains/services/serviceEvidence";
@@ -817,8 +819,10 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
           };
         }
         const target = targetRecord(context);
-        const detail = target.objectType === "maintenance_request" || /\b(technician|electrician|plumber|appointment|visit|assigned|assignee|when|who|status of|reschedul\w*)\b/i.test(context.input.message || "");
-        return { status: facts.length ? "answered" : "empty", answer: detail ? buildMaintenanceDetailAnswer(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : buildMaintenanceRequestsAnswer(facts), presentation_policy: resultPresentation(detail ? "text" : "list") };
+        const detail = target.objectType === "maintenance_request" || isMaintenanceLifecycleFollowUp(context.input.message || "") || /\b(technician|electrician|plumber|appointment|visit|assigned|assignee|when|who|status of|reschedul\w*)\b/i.test(context.input.message || "");
+        const selected = detail ? selectMaintenanceDetailFact(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : null;
+        const resultSet = selected ? buildResultSetContext({domain:"maintenance",capabilityKey:"maintenance.requests.read",operation:"inspect",facts:[selected],contract:{conversation_request_id:context.resolvedTurn.request_id,thread_id:context.input.thread_id || null,temporal_scope:requestContract(context).temporal_scope},message:context.input.message || ""}) : null;
+        return { status: facts.length ? "answered" : "empty", answer: detail ? buildMaintenanceDetailAnswer(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : buildMaintenanceRequestsAnswer(facts), presentation_policy: resultPresentation(detail ? "text" : "list"), ...(resultSet ? {metadata:{result_set:resultSet}} : {}) };
       },
       primary: "list",
     }),
