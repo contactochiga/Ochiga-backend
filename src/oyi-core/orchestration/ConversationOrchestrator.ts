@@ -3110,7 +3110,16 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   // Never override a named current-turn target, active workflow or mutation.
   const explicitReadReference = parseFollowUpIntent(context.input.message)?.type === "prioritize" || /^(?:is (?:it|that|this) (?:on|off)(?: now)?|which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention)[?.!]*$/i.test(text(context.input.message));
   const contextualSubject = maintenanceContextSubject(context.input.message);
-  const subjectSwitch = Boolean(contextualSubject && !parseDomainSwitchIntent(context.input.message) && (!resolvedTurn.semantic_frame.domain || ["maintenance","rooms"].includes(resolvedTurn.semantic_frame.domain)) && (!resolvedTurn.target || ["page_context","thread_memory","current_scope","valid_reference"].includes(resolvedTurn.target_source)));
+  // Bare object names can be classified as devices solely because of nouns
+  // such as "light". Only an elliptical read, not an explicit state query
+  // or command, may consult the active maintenance context before routing.
+  const ambiguousDeviceSubject = resolvedTurn.semantic_frame.domain === "devices" &&
+    ["inform","inspect","list","device.status"].includes(resolvedTurn.semantic_frame.operation) &&
+    !/\b(?:device|switch|socket|plug|camera|on|off|online|offline|power|status|state|working)\b/i.test(contextualSubject || "");
+  const subjectSwitch = Boolean(contextualSubject && !parseDomainSwitchIntent(context.input.message) &&
+    (!resolvedTurn.semantic_frame.domain || ["maintenance","rooms"].includes(resolvedTurn.semantic_frame.domain) || ambiguousDeviceSubject) &&
+    (!resolvedTurn.target || ["page_context","thread_memory","current_scope","valid_reference"].includes(resolvedTurn.target_source) ||
+      (ambiguousDeviceSubject && resolvedTurn.target_source === "current_turn" && ["device","device_channel"].includes(resolvedTurn.target.object_type))));
   if (resolvedTurn.target && !subjectSwitch && !isMaintenanceLifecycleFollowUp(context.input.message) && (!explicitReadReference || !["page_context", "thread_memory", "valid_reference", "current_scope"].includes(resolvedTurn.target_source))) return null;
   if (!context.input.thread_id) return null;
   // An ordinal embedded in an action request must never be hydrated as a
@@ -3132,7 +3141,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
       if (active?.domain === "maintenance" && (subjectSwitch || ref) && cap && cap.buildReadResponse) {
         const authority = capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
         if (!authority.allowed) return null;
-        let turn:ResolvedTurn = {...resolvedTurn,domain:"maintenance",operation:"inspect",capability_key:cap.key,target:subjectSwitch ? null : ref ? {object_type:"maintenance_request",canonical_id:ref.canonical_id,label:ref.label,home_id:context.oisContext.home_id,estate_id:context.oisContext.estate_id} : null,target_source:subjectSwitch ? "none" : "thread_memory"};
+        let turn:ResolvedTurn = {...resolvedTurn,semantic_frame:{...resolvedTurn.semantic_frame,domain:"maintenance",operation:"inspect",mutationIntent:false},domain:"maintenance",operation:"inspect",capability_key:cap.key,target:subjectSwitch ? null : ref ? {object_type:"maintenance_request",canonical_id:ref.canonical_id,label:ref.label,home_id:context.oisContext.home_id,estate_id:context.oisContext.estate_id} : null,target_source:subjectSwitch ? "none" : "thread_memory"};
         let cc:CapabilityContext = {...context,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"maintenance_followup")};
         const evidence=await cap.collectEvidence(cc);
         const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface,scope:authority.scope || turn.scope});
