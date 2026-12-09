@@ -1,3 +1,4 @@
+import { isUnresolvedMaintenanceStatus } from "../domains/maintenance/maintenanceLifecycle";
 import { resolveMaintenanceCandidate } from "../domains/maintenance/maintenanceTargetResolver";
 import type {
   IntelligenceFact,
@@ -494,7 +495,7 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
 export function buildMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
   const rows = maintenanceRequestRows(facts);
   if (!rows.length) return "I do not see any maintenance requests for this scope.";
-  const unresolved = rows.filter((row) => !/^(closed|resolved|completed|verified|cancelled|canceled)$/i.test(row.status)).length;
+  const unresolved = rows.filter((row) => isUnresolvedMaintenanceStatus(row.status)).length;
   return `${rows.length} maintenance request${rows.length === 1 ? "" : "s"} are on record${unresolved ? `, ${unresolved} still unresolved` : ""}.`;
 }
 
