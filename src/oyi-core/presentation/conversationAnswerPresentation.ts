@@ -514,6 +514,12 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
     else if (status === "open" || status === "pending") next = "Facility needs to review the request, assign an appropriate contact and arrange a visit if required.";
     return title + ": " + status + ". " + appointment + " Next step: " + next;
   }
+  // Concise wording is only for a single appointment question. Compound
+  // questions must retain all requested fields, including identity and status.
+  const asksOtherFields = /\b(?:who|status|priority|category|assigned|assignee|responsible|handling)\b/i.test(message);
+  if (/^(?:when\b|what about (?:the|my) appointment\b)/i.test(message.trim()) && !asksOtherFields) {
+    return "For " + title + ": " + appointment + (state === "confirmed" && valid ? " Attendance has not been independently confirmed." : "");
+  }
   return title + ": " + status + ". " + identity + " " + appointment;
 }
 

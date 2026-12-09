@@ -30,3 +30,26 @@ export function isMaintenanceNamedRead(message: string): boolean {
 export function isMaintenanceLifecycleFollowUp(message:string):boolean {
  return /^(?:what happens next|what should (?:i|we) do next|what(?:'s| is) (?:the )?next step|who (?:is|has been) assigned(?: to (?:it|that|this))?|when (?:is|will) the technician (?:come|arrive|be coming|coming)|when is (?:the|my) appointment|what is (?:its|the) status|what has happened so far|what about (?:the|my) appointment)[?.!]*$/i.test(message.trim());
 }
+
+// An elliptical read may name another record without repeating the domain.
+// Require an explicit subject; leave pronouns, ordinals and domain switches
+// to their existing resolvers. The caller must verify active domain and scope.
+export function maintenanceContextSubject(message:string):string|null {
+ const m=message.trim();
+ const subject=m.match(/^(?:what about|how about|tell me about|and what about)\s+(?:(?:the|my)\s+)?(.+?)[?.!]*$/i)?.[1]?.trim();
+ if(!subject || isMaintenanceLifecycleFollowUp(m) || /^(?:it|this|that|them|these|those|one|the one|another|others?|(?:first|second|third|last|latest|oldest|unresolved|open|failed)(?: one)?|(?:maintenance|repair|work order)(?: (?:issue|request|problem))?)$/i.test(subject)) return null;
+ if(/\b(?:cancel\w*|delet\w*|creat\w*|submit\w*|confirm\w*|reschedul\w*|reopen\w*|assign\w*|turn on|turn off|send\w*|pay\w*|buy\w*|schedul\w*)\b/i.test(subject))return null;
+ return subject;
+}
+// A subject switch is stricter than general fuzzy search: every substantive
+// subject token must match the title or description of the same record.
+// This avoids "bathroom roof" silently selecting the bathroom light.
+export function resolveMaintenanceContextSubject<T>(rows:T[],subject:string,identity:(row:T)=>{id:unknown;title:unknown;description?:unknown}):T|null {
+ const query=tokens(subject);
+ if(!query.length)return null;
+ const eligible=rows.filter(row=>{
+   const candidate=[...tokens(identity(row).title),...tokens(identity(row).description)];
+   return query.every(q=>candidate.some(w=>matches(w,q)));
+ });
+ return resolveMaintenanceCandidate(eligible,subject,identity,undefined,false);
+}

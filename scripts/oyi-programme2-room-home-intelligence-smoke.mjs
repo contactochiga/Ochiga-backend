@@ -335,5 +335,27 @@ await check("reload continuity: the maintenance result set from a home summary s
   assert.match(maintenanceResponse.answer, /open/i);
 });
 
+
+await check("maintenance named subject switches across records with fresh scoped evidence", async () => {
+  const base={...fakeSupabase.db.maintenance_requests[0],room_id:null,category:"electrical",priority:"medium"};
+  fakeSupabase.db.maintenance_requests.push({...base,id:"mr-light",title:"a faulty bathroom light",status:"assigned"},{...base,id:"mr-fan",title:"The bathroom extractor fan has stopped working",status:"open"},{...base,id:"mr-other",home_id:"other-home",title:"garage roof leak",status:"open"});
+  try{
+    const first=await run("What is the current status of my faulty bathroom light maintenance request?");
+    assert.match(first.answer,/faulty bathroom light: assigned/i);
+    const thread=first.thread_id;
+    const next=await run("What about the bathroom extractor fan?",thread);
+    assert.match(next.answer,/bathroom extractor fan has stopped working: open/i);
+    assert.doesNotMatch(next.answer,/faulty bathroom light/i);
+    const row=fakeSupabase.db.oyi_conversation_threads.find(r=>r.id===thread);
+    assert.equal(row.metadata.result_sets.maintenance.selected_object_ref.canonical_id,"mr-fan");
+    const follow=await run("When is the technician coming?",thread);
+    assert.match(follow.answer,/bathroom extractor fan/i);
+    assert.match(follow.answer,/No verified visit window/i);
+    const unknown=await run("What about the garage roof leak?",thread);
+    assert.doesNotMatch(unknown.answer,/garage roof leak: open/i);
+    const home=await run("How is the living room?",thread);
+    assert.equal(home.execution.orchestrator_v2.capability_key,"room.status.read");
+  }finally{fakeSupabase.db.maintenance_requests=fakeSupabase.db.maintenance_requests.filter(r=>!["mr-light","mr-fan","mr-other"].includes(r.id));}
+});
 console.log("oyi-programme2-room-home-intelligence-smoke passed");
 process.exit(0);

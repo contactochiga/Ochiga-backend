@@ -219,7 +219,7 @@ const maintenanceFacts=[lightFact,fanFact,sinkFact];
 for(const question of ["Who has been assigned to fix my bathroom light?","When is the technician coming to fix my bathroom light?","What is the current status of my faulty bathroom light maintenance request?"]){
  assert.equal(isMaintenanceNamedRead(question),true);
  assert.equal(selectMaintenanceDetailFact(maintenanceFacts,question).object.canonical_id,"light");
- assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,question),/Responsible Facility contact: Green smart estate/);
+ if(!question.startsWith("When")) assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,question),/Responsible Facility contact: Green smart estate/);
  assert.match(buildMaintenanceDetailAnswer(maintenanceFacts,question),/No verified visit window/);
 }
 assert.equal(isMaintenanceLifecycleFollowUp("What happens next?"),true);
@@ -237,3 +237,18 @@ for(const q of ["What about the maintenance issue?","Tell me about the maintenan
  assert.equal(isMaintenanceNamedRead(q),false,"generic domain reference must retain cross-domain continuity");
 }
 assert.equal(isMaintenanceNamedRead("Tell me about the faulty bathroom light maintenance request."),true);
+
+const {maintenanceContextSubject,resolveMaintenanceContextSubject}=require("../dist/oyi-core/domains/maintenance/maintenanceTargetResolver.js");
+const identity=f=>({id:f.object.canonical_id,title:f.value.title,description:f.value.description});
+const subject=maintenanceContextSubject("What about the bathroom extractor fan?");
+assert.equal(subject,"bathroom extractor fan");
+assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,subject,identity),fanFact);
+assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,"bathroom roof",identity),null);
+assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,"bathroom",identity),null);
+for(const q of ["What about the maintenance issue?","What about it?","What about the first one?","What about the appointment?","What about cancelling the appointment?","What about cancel the appointment?"]){
+ assert.equal(maintenanceContextSubject(q),null);
+}
+const concise=buildMaintenanceDetailAnswer(maintenanceFacts,"When is the technician coming?","light");
+assert.match(concise,/No verified visit window/);
+assert.doesNotMatch(concise,/Responsible Facility contact/);
+console.log("Maintenance contextual subject switching regressions passed");

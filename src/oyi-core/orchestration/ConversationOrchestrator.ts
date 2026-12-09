@@ -1,4 +1,5 @@
-import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp } from "../domains/maintenance/maintenanceTargetResolver";
+import { factsFromEvidence } from "../capabilities/ReadCapabilityModules";
+import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp, maintenanceContextSubject, resolveMaintenanceContextSubject } from "../domains/maintenance/maintenanceTargetResolver";
 import { visitorCreateKey, buildConsumerVisitorCreateCapability, ConsumerVisitorCreateAdapter, visitorCreateSummary } from "../capabilities/ConsumerVisitorCreateCapability";
 import { buildDeviceFollowUpAnswer } from "../presentation/deviceFollowUpAnswer";
 import { isConfirmationText } from "../interpretation/confirmationText";
@@ -3108,7 +3109,9 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   // Only explicit, bounded read references may override an implicit page target.
   // Never override a named current-turn target, active workflow or mutation.
   const explicitReadReference = parseFollowUpIntent(context.input.message)?.type === "prioritize" || /^(?:is (?:it|that|this) (?:on|off)(?: now)?|which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention)[?.!]*$/i.test(text(context.input.message));
-  if (resolvedTurn.target && !isMaintenanceLifecycleFollowUp(context.input.message) && (!explicitReadReference || !["page_context", "thread_memory", "valid_reference", "current_scope"].includes(resolvedTurn.target_source))) return null;
+  const contextualSubject = maintenanceContextSubject(context.input.message);
+  const subjectSwitch = Boolean(contextualSubject && !parseDomainSwitchIntent(context.input.message) && (!resolvedTurn.semantic_frame.domain || ["maintenance","rooms"].includes(resolvedTurn.semantic_frame.domain)) && (!resolvedTurn.target || ["page_context","thread_memory","current_scope","valid_reference"].includes(resolvedTurn.target_source)));
+  if (resolvedTurn.target && !subjectSwitch && !isMaintenanceLifecycleFollowUp(context.input.message) && (!explicitReadReference || !["page_context", "thread_memory", "valid_reference", "current_scope"].includes(resolvedTurn.target_source))) return null;
   if (!context.input.thread_id) return null;
   // An ordinal embedded in an action request must never be hydrated as a
   // read from an unrelated active result set (e.g. wallet after devices).
@@ -3120,21 +3123,35 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   if (isMaintenanceNamedRead(context.input.message) && resolvedTurn.semantic_frame.domain === "maintenance") return null;
   // Bounded read-only continuation: check thread ownership AND current home/estate,
   // then run the ordinary capability authority and scoped evidence path again.
-  if (context.input.surface === "consumer" && isMaintenanceLifecycleFollowUp(context.input.message) && context.actor?.id && context.oisContext?.home_id && context.oisContext?.estate_id) {
+  if (context.input.surface === "consumer" && (subjectSwitch || isMaintenanceLifecycleFollowUp(context.input.message)) && context.actor?.id && context.oisContext?.home_id && context.oisContext?.estate_id) {
     const {data:ownedThread,error} = await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("home_id",context.oisContext.home_id).eq("estate_id",context.oisContext.estate_id).maybeSingle();
     if (!error && ownedThread) {
       const active = await loadThreadResultSetContext(context.input.thread_id);
       const ref = active?.domain === "maintenance" && active.selected_object_ref?.object_type === "maintenance_request" ? active.selected_object_ref : null;
       const cap = capabilityRegistry.get("maintenance.requests.read");
-      if (ref && cap && cap.buildReadResponse) {
+      if (active?.domain === "maintenance" && (subjectSwitch || ref) && cap && cap.buildReadResponse) {
         const authority = capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
         if (!authority.allowed) return null;
-        const turn:ResolvedTurn = {...resolvedTurn,domain:"maintenance",operation:"inspect",capability_key:cap.key,target:{object_type:"maintenance_request",canonical_id:ref.canonical_id,label:ref.label,home_id:context.oisContext.home_id,estate_id:context.oisContext.estate_id},target_source:"thread_memory"};
-        const cc:CapabilityContext = {...context,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"maintenance_followup")};
+        let turn:ResolvedTurn = {...resolvedTurn,domain:"maintenance",operation:"inspect",capability_key:cap.key,target:subjectSwitch ? null : ref ? {object_type:"maintenance_request",canonical_id:ref.canonical_id,label:ref.label,home_id:context.oisContext.home_id,estate_id:context.oisContext.estate_id} : null,target_source:subjectSwitch ? "none" : "thread_memory"};
+        let cc:CapabilityContext = {...context,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"maintenance_followup")};
         const evidence=await cap.collectEvidence(cc);
         const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface,scope:authority.scope || turn.scope});
         if(!allowed.allowed)return null;
-        const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
+        let result:DomainResult;
+        if(subjectSwitch && contextualSubject && !factsFromEvidence(evidence).some(f=>f.truth_state==="unavailable")){
+          const chosen=resolveMaintenanceContextSubject(evidence.filter(item=>factsFromEvidence([item])[0]?.truth_state==="confirmed"),contextualSubject,item=>{const fact=factsFromEvidence([item])[0];const value=(fact?.value || {}) as Record<string,unknown>;return {id:item.object_id,title:value.title || fact?.object?.label,description:value.description};});
+          if(!chosen || !chosen.object_id){
+            // No confident match: allow the normal domain router to handle the
+            // question. Never select the old target or invent a new record.
+            return null;
+          }
+          turn={...turn,target:{object_type:"maintenance_request",canonical_id:chosen.object_id,label:chosen.object_ref?.label || null,home_id:context.oisContext.home_id,estate_id:context.oisContext.estate_id},target_source:"current_turn"};
+          cc={...cc,resolvedTurn:turn};
+          result=await cap.buildReadResponse(cc,[chosen]) as DomainResult;
+          evidence.splice(0,evidence.length,chosen);
+        }else{
+          result=await cap.buildReadResponse(cc,evidence) as DomainResult;
+        }
         let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
         response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
         tracer.finish({thread_id:response.thread_id || null,response_state:response.persistence_saved===false?"unsaved":"returned"});
