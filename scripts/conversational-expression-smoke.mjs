@@ -246,7 +246,6 @@ assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,subject,identity)
 assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,"bathroom roof",identity),null);
 assert.equal(resolveMaintenanceContextSubject(maintenanceFacts,"bathroom",identity),null);
 for(const q of ["What about the maintenance issue?","What about it?","What about the first one?","What about the appointment?","What about cancelling the appointment?","What about cancel the appointment?"]){
- if(q.includes("cancelling"))continue;
  assert.equal(maintenanceContextSubject(q),null);
 }
 const concise=buildMaintenanceDetailAnswer(maintenanceFacts,"When is the technician coming?","light");
