@@ -197,7 +197,29 @@ const automationsContributor: Contributor = {
       loadAutomationRunFacts(context.input, context.oisContext, context.contract),
     ]);
     const recentRuns = runFacts.slice(0, 20);
-    const failedRuns = recentRuns.filter((fact) => text(recordOf(fact.value).status).toLowerCase() === "failed");
+    // Run history is newest-first. A historical failure is not an active
+    // issue when a more recent run has succeeded. Keep one latest run
+    // per canonical automation, not one attention item per execution.
+    const seen = new Set<string>();
+    const latestRuns = recentRuns.filter(fact => {
+      if (fact.truth_state === "unavailable") return true;
+      const id = text(recordOf(fact.value).automation_id);
+      const key = id ? (fact.scope.home_id || "") + ":" + id : fact.fact_id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const failedRuns = latestRuns.filter(fact => {
+      if (fact.truth_state === "unavailable") return true;
+      const id = text(recordOf(fact.value).automation_id);
+      const definition = definitionFacts.find(item => item.object?.canonical_id === id && item.scope.home_id === fact.scope.home_id);
+      return recordOf(definition?.value).enabled !== false && text(recordOf(fact.value).status).toLowerCase() === "failed";
+    }).map(fact => {
+      if (fact.truth_state === "unavailable") return fact;
+      const value = recordOf(fact.value);
+      const name = text(value.automation_name) || "An automation";
+      return {...fact, statement: name + ": latest recorded run failed; current device state is not established."};
+    });
     return buildContributorSummary({
       domain: "automations",
       facts: [...definitionFacts, ...failedRuns],
