@@ -25,6 +25,24 @@ export type VisitorTransitionOutcome =
   | { code: "not_found" }
   | { code: "db_error"; message: string };
 
+// A credential must have a known, strictly future expiry and a pre-entry status.
+export function visitorCredentialValid(row: {status?:unknown;expires_at?:unknown}|null|undefined, now = Date.now()): boolean {
+  return !!row && ["active","pending","approved"].includes(String(row.status)) &&
+    typeof row.expires_at === "string" && Date.parse(row.expires_at) > now;
+}
+
+// Existing legitimate lifecycle: active/pending -> approved/denied/expired,
+// approved -> entered/denied/expired, entered -> exited. Terminal passes
+// cannot be reactivated. Same-state requests are idempotent only.
+export function visitorTransitionAllowed(from: string, to: string): boolean {
+  const next: Record<string,string[]> = {
+    active:["approved","denied","expired"], pending:["approved","denied","expired"],
+    approved:["entered","denied","expired"], entered:["exited"],
+    denied:[], expired:[], exited:[]
+  };
+  return Object.prototype.hasOwnProperty.call(next,from) && (from===to || next[from].includes(to));
+}
+
 function missingUpdatedAtColumn(error: any) {
   const message = String(error?.message || error?.details || error?.hint || "").toLowerCase();
   return /updated_at/.test(message) && /column|schema cache|could not find/.test(message);
@@ -42,24 +60,24 @@ export async function transitionVisitorAccessStatus(
   to: string,
   extraPatch: Record<string, unknown> = {}
 ): Promise<VisitorTransitionOutcome> {
-  const patch = { status: to, ...extraPatch, updated_at: new Date().toISOString() };
-  let { data: claimed, error } = await supabaseAdmin
-    .from("visitor_access")
-    .update(patch as any)
-    .eq("id", id)
-    .in("status", fromAny)
-    .select("*")
-    .maybeSingle();
+  // Filter supplied snapshots centrally so no caller can bypass lifecycle
+  // rules through an arbitrary target or terminal-state reactivation.
+  const permitted = fromAny.filter(from => from !== to && visitorTransitionAllowed(from,to));
+  if (!permitted.length) return {code:"conflict",currentStatus:"transition_not_allowed"};
+  const patch = { ...extraPatch, status: to, updated_at: new Date().toISOString() };
+  // Guard at write time, not just at the preliminary lookup. Exits and
+  // revocations must remain possible even when the credential expired.
+  const requiresValidity = to === "approved" || to === "entered";
+  const update = (values: Record<string, unknown>) => {
+    let query = supabaseAdmin.from("visitor_access").update(values as any).eq("id", id).in("status", permitted);
+    if (requiresValidity) query = query.gt("expires_at", new Date().toISOString());
+    return query.select("*").maybeSingle();
+  };
+  let { data: claimed, error } = await update(patch);
 
   if (error && missingUpdatedAtColumn(error)) {
     const { updated_at, ...withoutUpdatedAt } = patch;
-    ({ data: claimed, error } = await supabaseAdmin
-      .from("visitor_access")
-      .update(withoutUpdatedAt as any)
-      .eq("id", id)
-      .in("status", fromAny)
-      .select("*")
-      .maybeSingle());
+    ({ data: claimed, error } = await update(withoutUpdatedAt));
   }
 
   if (error) return { code: "db_error", message: error.message };
@@ -72,6 +90,7 @@ export async function transitionVisitorAccessStatus(
   const { data: current, error: readError } = await supabaseAdmin.from("visitor_access").select("*").eq("id", id).maybeSingle();
   if (readError) return { code: "db_error", message: readError.message };
   if (!current) return { code: "not_found" };
+  if (to === "approved" && !visitorCredentialValid(current)) return { code: "conflict", currentStatus: String(current.status) };
   if (String(current.status) === to) return { code: "already_in_target", row: current };
   return { code: "conflict", currentStatus: String(current.status) };
 }

@@ -3,7 +3,7 @@ import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { normalizeNotificationRouting, routingColumns } from "../services/notifications/notificationRoutingService";
 import { publishSourceIntelligenceEvent } from "../intelligence-core";
-import { transitionVisitorAccessStatus } from "../services/visitorAccessTransition";
+import { transitionVisitorAccessStatus, visitorCredentialValid, visitorTransitionAllowed } from "../services/visitorAccessTransition";
 
 type AuthReq = Request & { user?: { id: string; estate_id?: string; role?: string } };
 
@@ -102,7 +102,7 @@ export async function verifyVisitorCodeFacility(req: AuthReq, res: Response) {
       .maybeSingle();
 
     if (error) return res.status(500).json({ error: error.message });
-    if (!data) return res.status(404).json({ error: "Invalid access code" });
+    if (!visitorCredentialValid(data)) return res.status(404).json({ error: "Invalid or expired access code" });
 
     return res.json({ valid: true, visitor: data });
   } catch (e: any) {
@@ -127,7 +127,7 @@ export async function updateVisitorStatusFacility(req: AuthReq, res: Response) {
     // Ensure the visitor belongs to this estate
     const { data: existing, error: exErr } = await supabaseAdmin
       .from("visitor_access")
-      .select("id, estate_id, status")
+      .select("id, estate_id, status, expires_at")
       .eq("id", id)
       .maybeSingle();
 
@@ -135,16 +135,10 @@ export async function updateVisitorStatusFacility(req: AuthReq, res: Response) {
     if (!existing) return res.status(404).json({ error: "Visitor not found" });
     if (existing.estate_id !== estateId) return res.status(403).json({ error: "Forbidden" });
 
-    // Wave 6 Slice 11 -- this endpoint accepts an arbitrary caller-supplied
-    // target status (no fixed lifecycle enum exists for it), so its CAS
-    // precondition is the snapshot just read above rather than a named
-    // fromAny set: the write only lands if the row is still in that exact
-    // state, closing the same stale-read-then-write race as every other
-    // writer without judging which target statuses are legitimate here.
-    // A target identical to the snapshot is a genuine no-op -- the CAS
-    // below would trivially win against its own just-read precondition
-    // every time, defeating idempotency detection. Short-circuit here,
-    // same as updateMaintenance.
+    // Facility updates obey the same forward-only visitor lifecycle as the
+    // dedicated approval/entry endpoints. Never reactivate a used pass.
+    if (!visitorTransitionAllowed(String(existing.status), status)) return res.status(409).json({ error: "Visitor lifecycle transition is not permitted." });
+    if (status === "approved" && !visitorCredentialValid(existing)) return res.status(409).json({ error: "Visitor credential is expired or invalid." });
     let data;
     let applied;
     if (String(existing.status) === String(status)) {

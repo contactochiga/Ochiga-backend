@@ -181,3 +181,31 @@ const namedStatus={...device("Room 2 AC switch",false),truth_state:"confirmed"};
 assert.match(buildDeviceAvailabilityInventoryAnswer([namedStatus],undefined,"Is the Room 2 AC switch off now?"),/currently switched off/);
 assert.match(buildDeviceAvailabilityInventoryAnswer([{...namedStatus,value:{operating_state:null}}],undefined,"What is the current state of the Room 2 AC switch?"),/cannot confirm/);
 console.log("Consumer live read versus execute and scene naming regressions passed");
+
+const {parseVisitorCreate,visitorCreateIntent}=require("../dist/oyi-core/interpretation/visitorMutation.js");
+const visitorPrompt="Create a visitor pass for Test Visitor with phone 00000000000 valid for 2 hours.";
+assert.deepEqual(parseVisitorCreate(visitorPrompt),{name:"Test Visitor",phone:"00000000000",hours:2});
+assert.equal(sceneFrame(visitorPrompt).operation,"visitor.create");
+assert.equal(sceneFrame(visitorPrompt).domain,"visitors");
+assert.equal(sceneFrame(visitorPrompt).mutationIntent,true);
+assert.equal(visitorCreateIntent("Show me my visitors."),false);
+for(const prompt of ["Create a visitor pass for James.","Create a visitor pass for James tomorrow with phone 00000000000.","Create a visitor pass for James with phone 00000000000 valid for 24 hours.","Create a visitor pass for James with phone 00000000000 and open the gate."]) {
+ assert.equal(parseVisitorCreate(prompt),null);
+ assert.equal(visitorCreateIntent(prompt),true);
+}
+assert.match(governedOutcomeExpression("visitor","visitor.create","James","confirmed"),/No physical entry or invitation delivery has been verified/);
+assert.match(governedOutcomeExpression("visitor","visitor.create","James","unobservable"),/Check Visitors before retrying/);
+console.log("Visitor governed creation routing and outcome regressions passed");
+
+const {visitorCredentialValid}=require("../dist/services/visitorAccessTransition.js");
+const visitorNow=Date.parse("2026-12-09T10:00:00Z");
+for(const status of ["active","pending","approved"]) assert.equal(visitorCredentialValid({status,expires_at:"2026-12-09T11:00:00Z"},visitorNow),true);
+for(const status of ["denied","expired","entered","exited","revoked","cancelled","unknown"]) assert.equal(visitorCredentialValid({status,expires_at:"2026-12-09T11:00:00Z"},visitorNow),false);
+for(const expires_at of [null,"","invalid","2026-12-09T09:59:59Z","2026-12-09T10:00:00Z"]) assert.equal(visitorCredentialValid({status:"active",expires_at},visitorNow),false);
+assert.equal(visitorCredentialValid(null,visitorNow),false);
+console.log("Visitor credential status and expiry regressions passed");
+
+const {visitorTransitionAllowed}=require("../dist/services/visitorAccessTransition.js");
+for(const [from,to] of [["active","approved"],["pending","approved"],["approved","entered"],["entered","exited"],["approved","denied"],["active","expired"]])assert.equal(visitorTransitionAllowed(from,to),true);
+for(const [from,to] of [["denied","active"],["expired","approved"],["entered","approved"],["exited","active"],["active","entered"],["approved","exited"],["active","arbitrary"],["unknown","approved"]])assert.equal(visitorTransitionAllowed(from,to),false);
+console.log("Facility visitor lifecycle guard regressions passed");

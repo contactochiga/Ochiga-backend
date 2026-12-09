@@ -22,13 +22,14 @@ export function deviceOutcomeExpression(target: string, status: string, safeErro
 /** Governing capability selects the domain; canonical action status selects the outcome.
  * Confirmation means the domain record was verified, not downstream real-world fulfilment.
  */
-export type GovernedExpressionDomain = "scene" | "automation" | "maintenance" | "message" | "notification";
+export type GovernedExpressionDomain = "visitor" | "scene" | "automation" | "maintenance" | "message" | "notification";
 
 export function governedOutcomeExpression(domain: GovernedExpressionDomain, operation: string, target: string, status: string, safeError?: unknown): string {
   const label = target.trim() || "the selected record";
   const error = typeof safeError === "string" && safeError.trim() ? " " + safeError.trim() : "";
   if (status === "confirmed") {
     switch (domain) {
+      case "visitor": return `Visitor pass created and verified for ${label}. Open Visitors to view or share the access credential. No physical entry or invitation delivery has been verified.`;
       case "scene": {
         const outcomes: Record<string,string> = {"scene.create": `${label} was created. No device command was sent.`, "scene.edit": `${label} was renamed.`, "scene.delete": `${label} was deleted.`, "scene.run": `All recorded device actions for ${label} completed. Physical appliance effects were not independently verified.`};
         return outcomes[operation] || `I confirmed the saved scene change for ${label}.`;
@@ -57,7 +58,7 @@ export function governedOutcomeExpression(domain: GovernedExpressionDomain, oper
       }
     }
   }
-  const location = { scene: "Scenes", automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
+  const location = { visitor: "Visitors", scene: "Scenes", automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
   if (status === "unobservable" || status === "timed_out") {
     return `I couldn't verify the outcome for ${label}. Check ${location} before retrying.`;
   }

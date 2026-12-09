@@ -6,7 +6,7 @@ import { createQrForLink } from "../services/qrService";
 import { notifyUser, NotificationPayload } from "../services/NotificationService";
 import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { createPublicApiError, sendPublicApiError } from "../services/publicApi";
-import { transitionVisitorAccessStatus } from "../services/visitorAccessTransition";
+import { transitionVisitorAccessStatus, visitorCredentialValid } from "../services/visitorAccessTransition";
 
 // Wave 6 Slice 11 -- the observed prior-state vocabulary a decision can
 // legitimately act on. Matches facilityAutomationService.ts's own existing
@@ -129,6 +129,16 @@ function publishVisitorAccessEvent(visitor: any, eventType: string, actorId?: st
  * - body only carries visitor details
  */
 export async function createVisitor(req: Request, res: Response) {
+  return createVisitorRecord(req, res);
+}
+
+// Server-only entry point. Never accept a governed identifier from the HTTP body.
+export async function createGovernedVisitor(req: Request, res: Response, visitorId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(visitorId)) throw new Error("Invalid governed visitor identifier");
+  return createVisitorRecord(req, res, visitorId);
+}
+
+async function createVisitorRecord(req: Request, res: Response, governedId?: string) {
   const ctx = readUserContext(req);
   try {
     const { userId, estateId, homeId } = requireUserContext(req);
@@ -165,6 +175,7 @@ export async function createVisitor(req: Request, res: Response) {
       .from("visitor_access")
       .insert([
         {
+          ...(governedId ? { id: governedId } : {}),
           estate_id: estateId,
           home_id: homeId,
           created_by: userId,
@@ -273,8 +284,8 @@ export async function verifyVisitor(req: Request, res: Response) {
       .eq("estate_id", estateId)
       .single();
 
-    if (error || !data) {
-      throw createPublicApiError(404, "invalid_access_code", "Invalid access code");
+    if (error || !visitorCredentialValid(data)) {
+      throw createPublicApiError(404, "invalid_access_code", "Invalid or expired access code");
     }
 
     return res.json({ valid: true, visitor: data });
