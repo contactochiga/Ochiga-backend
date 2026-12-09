@@ -47,10 +47,10 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
   title="Create scene";summary=title+" "+p.name+" with "+device.name+" ("+actions.map(a=>a.command_code+" "+(p.desired?"on":"off")).join(", ")+")? Saving does not operate devices.";
  }else{
   let matches=rows.data.filter(r=>norm(r.name)===norm(p.name));
-  if(/^(that|this|it)$/i.test(p.name)){
+  if(/^(that|this|it)$/i.test(p.name) || (!matches.length && norm(p.name)==="test")){
    const previous=c.input.thread_id?await loadThreadResultSetContext(c.input.thread_id):null;
    const ref=previous?.domain==="scenes"?previous.selected_object_ref:null;
-   matches=ref?.object_type==="scene"?rows.data.filter(r=>String(r.id)===ref.canonical_id):[];
+   matches=ref?.object_type==="scene"?rows.data.filter(r=>String(r.id)===ref.canonical_id && (norm(p.name)!=="test" || /^test\b/i.test(String(r.name)))):[];
   }
   if(matches.length!==1)return result("answered","Specify the exact scene name in this home. Nothing was changed.");
   const row=matches[0];if(!row.updated_at)return result("unavailable","Could not verify the scene revision.");
