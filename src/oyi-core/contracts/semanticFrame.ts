@@ -4,6 +4,7 @@ export type SemanticOperation =
   | "memory.recall"
   | "plan.review"
   | "integrations.status"
+  | "visitor.create"
   | "scene.create"
   | "scene.edit"
   | "scene.run"
