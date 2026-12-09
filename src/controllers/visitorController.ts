@@ -6,7 +6,7 @@ import { createQrForLink } from "../services/qrService";
 import { notifyUser, NotificationPayload } from "../services/NotificationService";
 import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { createPublicApiError, sendPublicApiError } from "../services/publicApi";
-import { transitionVisitorAccessStatus } from "../services/visitorAccessTransition";
+import { transitionVisitorAccessStatus, visitorCredentialValid } from "../services/visitorAccessTransition";
 
 // Wave 6 Slice 11 -- the observed prior-state vocabulary a decision can
 // legitimately act on. Matches facilityAutomationService.ts's own existing
@@ -284,8 +284,8 @@ export async function verifyVisitor(req: Request, res: Response) {
       .eq("estate_id", estateId)
       .single();
 
-    if (error || !data) {
-      throw createPublicApiError(404, "invalid_access_code", "Invalid access code");
+    if (error || !visitorCredentialValid(data)) {
+      throw createPublicApiError(404, "invalid_access_code", "Invalid or expired access code");
     }
 
     return res.json({ valid: true, visitor: data });
