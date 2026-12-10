@@ -162,5 +162,13 @@ export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt
     const media=Array.isArray(v.media)?v.media.map(recordOf).filter(m=>Number.isInteger(m.index)&&Number(m.index)>=0&&["image","video"].includes(text(m.type))).map(m=>({index:m.index,type:m.type,available:m.available===true})):[];
     return {type:"community_post",version:1,post_id:f.object?.canonical_id,estate_id:f.scope.estate_id,title:text(v.title),body:text(v.body).slice(0,12000),category:text(v.category),official:v.is_official===true,pinned:v.is_pinned===true,urgent:v.is_official===true&&/^(urgent|critical)$/i.test(text(v.priority)),created_at:f.occurred_at,media,media_count:Number(v.media_count)||0,comments_requested:comments};
   });
-  return {facts:shown,blocks,answer:blocks.length? (blocks.length===1?"Here is the community post.": "Here are "+blocks.length+" "+(officialOnly?"official updates":"community posts")+(eligible.length>blocks.length?" from "+eligible.length+" matching records":"")+"."):null};
+  // Keep the spoken/text fallback meaningful even when rich cards are not rendered.
+  // Only name the displayed records; do not duplicate their body or media.
+  const titles=blocks.map(block=>block.title||"Community update").join("; ");
+  const answer=blocks.length===1
+    ? (blocks[0].official?"Official update: ":"Community post: ")+titles+"."
+    : blocks.length>1
+      ? "Here are "+blocks.length+" "+(officialOnly?"official updates":"community posts")+(eligible.length>blocks.length?" from "+eligible.length+" matching records":"")+": "+titles+"."
+      : null;
+  return {facts:shown,blocks,answer};
 }
