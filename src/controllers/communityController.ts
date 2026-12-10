@@ -226,110 +226,22 @@ function normalizePostOutput(row: any, extra: Record<string, any> = {}) {
 }
 
 async function loadPostViewSummary(postIds: string[], userId?: string | null) {
-  const ids = Array.from(new Set(postIds.map((id) => String(id || "")).filter(Boolean)));
+  const ids = Array.from(new Set(postIds.map(id => String(id || "")).filter(Boolean)));
   const counts: Record<string, number> = {};
   const viewedByMe = new Set<string>();
-
-  if (!ids.length) return { counts, viewedByMe };
-
-  const countFromRows = (rows: any[] | null | undefined, postKey = "post_id") => {
-    for (const row of rows || []) {
-      const pid = String((row as any)?.[postKey] || "");
-      if (!pid) continue;
-      counts[pid] = (counts[pid] || 0) + 1;
-      if (userId && String((row as any)?.user_id || "") === String(userId)) viewedByMe.add(pid);
-    }
-  };
-
-  const viewsTable = await supabaseAdmin
-    .from("community_post_views")
-    .select("post_id,user_id")
-    .in("post_id", ids);
-
-  if (!viewsTable.error) {
-    countFromRows(viewsTable.data);
-    return { counts, viewedByMe };
-  }
-
-  if (!isMissingTable(viewsTable.error, "community_post_views")) {
-    throw new Error(viewsTable.error.message);
-  }
-
-  const { data: posts, error: postErr } = await supabaseAdmin
-    .from("community_posts")
-    .select("id,view_count,views")
-    .in("id", ids);
-
-  if (postErr) {
-    if (isMissingColumn(postErr, "view_count")) {
-      const { data: fallback, error: fallbackErr } = await supabaseAdmin
-        .from("community_posts")
-        .select("id,views")
-        .in("id", ids);
-      if (fallbackErr && !isMissingColumn(fallbackErr, "views")) {
-        throw new Error(fallbackErr.message);
+  for (let offset = 0; offset < ids.length; offset += 8) {
+    await Promise.all(ids.slice(offset, offset + 8).map(async postId => {
+      const result = await supabaseAdmin.from("community_post_views").select("post_id", { count: "exact", head: true }).eq("post_id", postId);
+      if (result.error || result.count == null) throw new Error(result.error?.message || "Post view count unavailable");
+      counts[postId] = result.count;
+      if (userId) {
+        const mine = await supabaseAdmin.from("community_post_views").select("post_id").eq("post_id", postId).eq("user_id", userId).maybeSingle();
+        if (mine.error) throw new Error(mine.error.message);
+        if (mine.data) viewedByMe.add(postId);
       }
-      for (const row of fallback || []) {
-        const pid = String((row as any)?.id || "");
-        if (!pid) continue;
-        counts[pid] = Number((row as any)?.views || 0);
-      }
-      return { counts, viewedByMe };
-    }
-    throw new Error(postErr.message);
+    }));
   }
-
-  for (const row of posts || []) {
-    const pid = String((row as any)?.id || "");
-    if (!pid) continue;
-    counts[pid] = Number((row as any)?.view_count ?? (row as any)?.views ?? 0);
-  }
-
   return { counts, viewedByMe };
-}
-
-async function incrementPostViewCounter(postId: string) {
-  const { data: post, error } = await supabaseAdmin
-    .from("community_posts")
-    .select("id,view_count,views")
-    .eq("id", postId)
-    .single();
-
-  if (error) {
-    if (isMissingColumn(error, "view_count")) {
-      const { data: fallback, error: fallbackErr } = await supabaseAdmin
-        .from("community_posts")
-        .select("id,views")
-        .eq("id", postId)
-        .single();
-      if (fallbackErr) throw new Error(fallbackErr.message);
-      const nextViews = Number((fallback as any)?.views || 0) + 1;
-      const { data: updated, error: updErr } = await supabaseAdmin
-        .from("community_posts")
-        .update({ views: nextViews, updated_at: new Date().toISOString() } as any)
-        .eq("id", postId)
-        .select("id,views")
-        .single();
-      if (updErr) throw new Error(updErr.message);
-      return Number((updated as any)?.views || nextViews);
-    }
-    throw new Error(error.message);
-  }
-
-  const nextCount = Number((post as any)?.view_count ?? (post as any)?.views ?? 0) + 1;
-  const patch: Record<string, any> = { updated_at: new Date().toISOString() };
-  if ((post as any)?.view_count !== undefined) patch.view_count = nextCount;
-  else patch.views = nextCount;
-
-  const { data: updated, error: updErr } = await supabaseAdmin
-    .from("community_posts")
-    .update(patch)
-    .eq("id", postId)
-    .select("id,view_count,views")
-    .single();
-
-  if (updErr) throw new Error(updErr.message);
-  return Number((updated as any)?.view_count ?? (updated as any)?.views ?? nextCount);
 }
 
 async function insertCommunityPostWithFallback(payload: Record<string, any>) {
@@ -982,7 +894,7 @@ export async function getPostById(req: Request, res: Response) {
   let viewedByMe = false;
   try {
     const summary = await loadPostViewSummary([String(postId)], String(user.id || ""));
-    viewCount = Number(summary.counts[String(postId)] || viewCount);
+    viewCount = summary.counts[String(postId)] ?? viewCount;
     viewedByMe = summary.viewedByMe.has(String(postId));
   } catch {
     // fail-soft
@@ -1033,47 +945,16 @@ export async function trackPostView(req: Request, res: Response) {
   }
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from("community_post_views")
-      .upsert(
-        {
-          post_id: postId,
-          user_id: String(user.id),
-          estate_id: String(post.estate_id || user.estate_id || ""),
-          viewed_at: new Date().toISOString(),
-        } as any,
-        { onConflict: "post_id,user_id" }
-      )
-      .select("post_id,user_id");
-
-    if (!error) {
-      const count = (data || []).length
-        ? await loadPostViewSummary([String(postId)], String(user.id || "")).then((x) => Number(x.counts[String(postId)] || 0))
-        : await loadPostViewSummary([String(postId)], String(user.id || "")).then((x) => Number(x.counts[String(postId)] || 0));
-      return res.json({
-        ok: true,
-        post_id: postId,
-        view_count: count,
-        views: count,
-        viewed_by_me: true,
-      });
-    }
-
-    if (!isMissingTable(error, "community_post_views")) {
-      return res.status(500).json({ error: error.message });
-    }
-
-    const nextCount = await incrementPostViewCounter(String(postId));
-    return res.json({
-      ok: true,
-      post_id: postId,
-      view_count: nextCount,
-      views: nextCount,
-      viewed_by_me: true,
-      fallback: true,
-    });
-  } catch (e: any) {
-    return res.status(500).json({ error: e?.message || "Failed to track post view" });
+    const { error } = await supabaseAdmin.from("community_post_views").upsert({
+      post_id: postId, user_id: String(user.id), estate_id: String(post.estate_id), viewed_at: new Date().toISOString(),
+    }, { onConflict: "post_id,user_id", ignoreDuplicates: true });
+    if (error) return res.status(503).json({ error: "Post view could not be recorded" });
+    const summary = await loadPostViewSummary([String(postId)], String(user.id));
+    const count = summary.counts[String(postId)];
+    return res.json({ ok: true, post_id: postId, view_count: count, views: count, viewed_by_me: summary.viewedByMe.has(String(postId)) });
+  } catch (err) {
+    console.warn("[community.views] verification failed", { postId, message: err instanceof Error ? err.message : "unknown" });
+    return res.status(503).json({ error: "Post view could not be verified" });
   }
 }
 
