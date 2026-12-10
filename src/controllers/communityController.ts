@@ -1616,7 +1616,7 @@ export async function uploadMedia(req: Request, res: Response) {
   } catch (e: any) {
     const rawCode=String(e?.code||e?.name||"UnknownError");
     const code=/^[a-zA-Z0-9_-]{1,64}$/.test(rawCode)?rawCode:"UnknownError";
-    logger.warn("community_media_upload_failed",{stage:storageStage,code,estate_id:requestedEstate,media_type:kind,bytes:buffer.length});
+    logger.warn("community_media_upload_failed",{stage:e?.storageStage||storageStage,code,estate_id:requestedEstate,media_type:kind,bytes:buffer.length});
     return res.status(503).json({error:storageStage==="upload"?"Community media storage could not accept the attachment. Contact support or retry.":"Attachment uploaded but storage verification failed. Contact support or retry.",code:"COMMUNITY_MEDIA_UNAVAILABLE"});
   }
 }
@@ -1631,6 +1631,19 @@ export async function getCommunityMediaAccess(req:Request,res:Response){
  const index=Number(req.params.index);
  if(!Number.isInteger(index)||index<0||index>=normalized.media.length)return res.status(404).json({error:"Attachment unavailable"});
  const item=normalized.media[index];
- if(!communityMediaKey(item.url,String(post.estate_id)))return res.status(404).json({error:"Attachment storage reference unavailable"});
- try{const url=await signedCommunityMediaUrl(item.url,String(post.estate_id));if(!url)return res.status(404).json({error:"Attachment unavailable"});res.setHeader("Cache-Control","no-store");return res.json({url,expires_in:300,post_id:post.id,index});}catch{return res.status(404).json({error:"Attachment missing or unavailable"});}
+ const diagnostic={estate_id:post.estate_id,post_id:post.id,index};
+ if(!communityMediaKey(item.url,String(post.estate_id))){
+  logger.warn("community_media_retrieval_failed",{...diagnostic,stage:"reference_validation",code:"InvalidStorageReference"});
+  return res.status(404).json({error:"Attachment storage reference unavailable"});
+ }
+ try{
+  const url=await signedCommunityMediaUrl(item.url,String(post.estate_id));
+  if(!url){logger.warn("community_media_retrieval_failed",{...diagnostic,stage:"reference_validation",code:"InvalidStorageReference"});return res.status(404).json({error:"Attachment unavailable"});}
+  res.setHeader("Cache-Control","no-store");return res.json({url,expires_in:300,post_id:post.id,index});
+ }catch(e:any){
+  const rawCode=String(e?.code||e?.name||"UnknownError");
+  const code=/^[a-zA-Z0-9_-]{1,64}$/.test(rawCode)?rawCode:"UnknownError";
+  logger.warn("community_media_retrieval_failed",{...diagnostic,stage:e?.storageStage||"storage_access",code});
+  return res.status(404).json({error:"Attachment missing or unavailable"});
+ }
 }
