@@ -773,32 +773,53 @@ export async function getManagedCommunityPosts(req:Request,res:Response){
  const {data,error}=await supabaseAdmin.from("community_posts").select("*").eq("estate_id",estateId).neq("status","deleted").order("created_at",{ascending:false}).limit(200);
  if(error)return res.status(503).json({error:"Community management unavailable"});
  const posts = data || [];
+ // Authorization and the registry remain mandatory. Individual projections are
+ // independently nullable: an unavailable metric must never become a zero.
+ let authors = new Map<string, { name: string; avatar_url: string | null; role: string }>();
+ let authorsVerified = true;
  try {
-   const authors = await loadCommunityAuthors(estateId, Array.from(new Set(posts.map(row => String(row.author_id || "")).filter(Boolean))));
-   const enriched = [];
-   for (let offset = 0; offset < posts.length; offset += 8) {
-     const batch = await Promise.all(posts.slice(offset, offset + 8).map(async row => {
-       const postId = String(row.id);
-       const [likes, comments, views] = await Promise.all([
-         supabaseAdmin.from("community_reactions").select("post_id", { count: "exact", head: true }).eq("post_id", postId).eq("type", "like"),
-         supabaseAdmin.from("community_comments").select("id", { count: "exact", head: true }).eq("post_id", postId),
-         supabaseAdmin.from("community_post_views").select("post_id", { count: "exact", head: true }).eq("post_id", postId),
-       ]);
-       if (likes.error || comments.error || views.error || likes.count == null || comments.count == null || views.count == null) throw new Error("Community metrics unavailable");
-       const author = authors.get(String(row.author_id || ""));
-       return normalizePostOutput(row, {
-         author_name: author?.name || null, author_avatar_url: author?.avatar_url || null, author_role: author?.role || "resident",
-         like_count: likes.count, likes: likes.count, reactions_count: likes.count,
-         comment_count: comments.count, comments: comments.count, reply_count: comments.count, replies_count: comments.count,
-         view_count: views.count, views: views.count,
-       });
-     }));
-     enriched.push(...batch);
-   }
-   return res.json(enriched);
- } catch {
-   return res.status(503).json({error:"Community reporting data could not be verified"});
+   authors = await loadCommunityAuthors(estateId, Array.from(new Set(posts.map(row => String(row.author_id || "")).filter(Boolean))));
+ } catch (err) {
+   authorsVerified = false;
+   console.warn("[community.reporting] author authority unavailable", { estateId, error: err instanceof Error ? err.message : "unknown" });
  }
+ const metric = async (postId: string, name: string, query: PromiseLike<{count: number | null; error: any}>): Promise<number | null> => {
+   try {
+     const result = await query;
+     if (!result.error && typeof result.count === "number") return result.count;
+     console.warn("[community.reporting] metric unavailable", { estateId, postId, metric: name, code: result.error?.code, message: result.error?.message });
+   } catch (err) {
+     console.warn("[community.reporting] metric request failed", { estateId, postId, metric: name, error: err instanceof Error ? err.message : "unknown" });
+   }
+   return null;
+ };
+ const enriched: any[] = [];
+ for (let offset = 0; offset < posts.length; offset += 4) {
+   const batch = await Promise.all(posts.slice(offset, offset + 4).map(async row => {
+     const postId = String(row.id);
+     const [likes, comments, views] = await Promise.all([
+       metric(postId, "likes", supabaseAdmin.from("community_reactions").select("post_id", { count: "exact", head: true }).eq("post_id", postId).eq("type", "like")),
+       metric(postId, "comments", supabaseAdmin.from("community_comments").select("id", { count: "exact", head: true }).eq("post_id", postId)),
+       metric(postId, "views", supabaseAdmin.from("community_post_views").select("post_id", { count: "exact", head: true }).eq("post_id", postId)),
+     ]);
+     const author = authors.get(String(row.author_id || ""));
+     const projected = normalizePostOutput(row, {
+       author_name: author?.name || null, author_avatar_url: author?.avatar_url || null, author_role: authorsVerified ? author?.role || "resident" : null,
+       like_count: likes, likes, reactions_count: likes,
+       comment_count: comments, comments, reply_count: comments, replies_count: comments,
+       view_count: views, views,
+       reporting_status: likes === null || comments === null || views === null || !authorsVerified ? "partial" : "verified",
+     });
+     if (!authorsVerified) {
+       projected.is_official = false;
+       projected.source_type = null;
+       projected.source_label = null;
+     }
+     return projected;
+   }));
+   enriched.push(...batch);
+ }
+ return res.json(enriched);
 }
 
 export async function getPostsForEstate(req: Request, res: Response) {
