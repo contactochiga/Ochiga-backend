@@ -40,3 +40,22 @@ assert.equal(mergeHomeSuggestions([],current,now,projected).at(-1).id,"predictio
 assert.ok(!mergeHomeSuggestions([],live,now,projected).some(x=>x.id==="prediction:p1"));
 assert.equal(mergeHomeSuggestions([],[],now+60000,projected).length,0);
 console.log("Home predictive suggestion regression passed");
+
+const {projectRoutineSuggestions}=require("../dist/oyi-core/read/homeRoutineSuggestionProjection.js");
+const resident={...scope,actorId:"resident-a"};
+const lamp={id:"lamp-a",estate_id:scope.estateId,home_id:scope.homeId,category:"light",is_virtual:false};
+const events=Array.from({length:5},(_,i)=>({id:"e"+i,actor_user_id:resident.actorId,initiator_id:resident.actorId,estate_id:scope.estateId,home_id:scope.homeId,device_id:lamp.id,origin:"app",execution_source:"app",execution_status:"executed",verified:true,requested_at:iso(now-i*24*hour-10*60000),metadata:{result:{source:"app",final_status:"state_confirmed",confirmation_status:"state_confirmed",physical_effect_status:"confirmed",target_type:"device",normalized_command:{switch:true},previous_state:{switch:false},observed_state:{switch:true}}}}));
+const routines=projectRoutineSuggestions(events,[lamp],[],resident,now);
+assert.equal(routines.length,1);
+assert.equal(projectRoutineSuggestions(events.slice(0,4),[lamp],[],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(Array(10).fill(events[0]),[lamp],[],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(events,[lamp],[{actions:[{device_id:lamp.id}]}],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(events,[{...lamp,category:"lock"}],[],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(events,[lamp],[],{...resident,actorId:"other"},now).length,0);
+assert.equal(projectRoutineSuggestions(events.map(e=>({...e,origin:"automation"})),[lamp],[],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(events.map(e=>({...e,verified:false})),[lamp],[],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(events.map(e=>({...e,metadata:{result:{...e.metadata.result,previous_state:{switch:true}}}})),[lamp],[],resident,now).length,0);
+assert.equal(projectRoutineSuggestions(events.map((e,i)=>({...e,requested_at:iso(now-i*24*hour-i*hour)})),[lamp],[],resident,now).length,0);
+assert.deepEqual(mergeHomeSuggestions([],current.slice(0,1),now,projected,routines).map(x=>x.id),[current[0].id,projected[0].id,routines[0].id]);
+assert.equal(mergeHomeSuggestions([],[],now+60000,[],routines).length,0);
+console.log("Home behavioural suggestion regression passed");
