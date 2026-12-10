@@ -263,3 +263,26 @@ for(const q of ["Is my bathroom light on?","Turn on my bathroom light.","What ab
 }
 assert.equal(sceneFrame("Turn on my bathroom light.").mutationIntent,true);
 assert.equal(sceneFrame("Is my bathroom light on?").domain,"devices");
+
+const {buildCommunityPostPresentation}=require("../dist/oyi-core/domains/community/communityConversationAnswers.js");
+const post=(id,official,media=[])=>({fact_type:"community_post",truth_state:"confirmed",object:{canonical_id:id},scope:{estate_id:"estate-1"},value:{title:id,body:"Original post",is_official:official,media,media_count:media.length}});
+const posts=[post("notice",true,[{index:0,type:"image",available:true,url:"https://private.example/secret"},{index:1,type:"video",available:true}]),post("resident",false)];
+const presentation=buildCommunityPostPresentation(posts,"Show community posts");
+assert.equal(presentation.blocks.length,2);
+assert.equal(presentation.blocks[0].media[1].type,"video");
+assert.doesNotMatch(JSON.stringify(presentation.blocks),/private.example|https:/);
+assert.equal(buildCommunityPostPresentation(posts,"Show announcements").blocks.length,1);
+assert.equal(buildCommunityPostPresentation(posts,"Show photos").blocks.length,1);
+assert.equal(buildCommunityPostPresentation(posts,"Summarize community posts").blocks.length,0);
+assert.equal(buildCommunityPostPresentation([{...posts[0],truth_state:"unavailable"}],"Show community posts").blocks.length,0);
+console.log("Community multimedia response contract regressions passed");
+
+const namedNotice=post("Water shutdown notice",true,[{index:0,type:"image",available:true}]);
+const officialPresentation=buildCommunityPostPresentation([namedNotice,posts[1]],"Any important community announcements?");
+assert.match(officialPresentation.answer,/Water shutdown notice/);
+assert.doesNotMatch(officialPresentation.answer,/Original post|resident/);
+assert.equal(officialPresentation.blocks.length,1);
+assert.equal(officialPresentation.facts.length,1);
+assert.match(presentation.answer,/notice; resident/);
+assert.doesNotMatch(presentation.answer,/Original post/);
+assert.equal(buildCommunityPostPresentation([],"Show community posts").answer,null);
