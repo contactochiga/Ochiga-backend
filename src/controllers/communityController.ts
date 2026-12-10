@@ -942,17 +942,18 @@ export async function getPostById(req: Request, res: Response) {
   }
 
   const authorId = String((data as any).author_id || "");
-  let author: Awaited<ReturnType<typeof loadCommunityAuthors>> extends Map<string, infer T> ? T | undefined : never;
+  let author: { name: string; avatar_url: string | null; role: string } | undefined;
   try { author = (await loadCommunityAuthors(String((data as any).estate_id), [authorId].filter(Boolean))).get(authorId); }
   catch { return res.status(503).json({ error: "Community author authority could not be verified" }); }
-  const [reactions, comments] = await Promise.all([
-    supabaseAdmin.from("community_reactions").select("user_id").eq("post_id", postId).eq("type", "like"),
+  const [reactions, comments, myReaction] = await Promise.all([
+    supabaseAdmin.from("community_reactions").select("post_id", { count: "exact", head: true }).eq("post_id", postId).eq("type", "like"),
     supabaseAdmin.from("community_comments").select("id", { count: "exact", head: true }).eq("post_id", postId),
+    supabaseAdmin.from("community_reactions").select("post_id", { count: "exact", head: true }).eq("post_id", postId).eq("type", "like").eq("user_id", String(user.id)),
   ]);
-  if (reactions.error || comments.error) return res.status(503).json({ error: "Community interactions could not be verified" });
-  const likeCount = (reactions.data || []).length;
-  const commentCount = comments.count ?? 0;
-  const liked = (reactions.data || []).some((row: any) => String(row.user_id) === String(user.id));
+  if (reactions.error || comments.error || myReaction.error || reactions.count == null || comments.count == null || myReaction.count == null) return res.status(503).json({ error: "Community interactions could not be verified" });
+  const likeCount = reactions.count;
+  const commentCount = comments.count;
+  const liked = myReaction.count > 0;
   return res.json(
     normalizePostOutput(data, {
       author_name: author?.name || null,
