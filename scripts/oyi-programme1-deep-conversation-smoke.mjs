@@ -33,7 +33,11 @@ function createFakeSupabase() {
     facility_incidents: [
       { id: "fi-1", estate_id: "estate-1", home_id: "home-1", room_id: null, title: "Gate sensor fault", incident_type: "access", severity: "medium", status: "open", location: "Main gate", opened_at: daysAgo(3), acknowledged_at: null, resolved_at: null, closed_at: null, updated_at: daysAgo(3) },
     ],
-    estate_memberships: [{id:"membership-1",estate_id:"estate-1",user_id:"resident-1",role:"resident",status:"active"}],
+    estate_memberships: [
+      {id:"membership-1",estate_id:"estate-1",user_id:"resident-1",role:"resident",status:"active"},
+      {id:"membership-manager",estate_id:"estate-1",user_id:"manager-1",role:"facility_manager",status:"active"},
+      {id:"membership-resident-2",estate_id:"estate-1",user_id:"resident-2",role:"resident",status:"active"},
+    ],
     community_posts: [
       { id: "cp-1", estate_id: "estate-1", author_id: "manager-1", title: "Water shutdown notice", body: "Water will be off 9am-11am.", status: "active", category: "notice", is_pinned: true, priority: "high", audience_type: "all_estate", created_at: daysAgo(1), updated_at: daysAgo(1) },
       { id: "cp-2", estate_id: "estate-1", author_id: "resident-2", title: "Lost cat", body: "Has anyone seen a grey cat?", status: "active", category: "general", is_pinned: false, priority: "low", audience_type: "all_estate", created_at: daysAgo(2), updated_at: daysAgo(2) },
