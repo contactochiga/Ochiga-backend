@@ -212,7 +212,7 @@ function normalizePostOutput(row: any, extra: Record<string, any> = {}) {
           }
         : null,
     category: row?.category || normalizeCategory(null, row?.title, row?.author_role),
-    is_pinned: Boolean(row?.is_pinned || row?.status === "pinned" || row?.status === "announcement_pinned"),
+    is_pinned: Boolean((row?.is_pinned || row?.status === "pinned" || row?.status === "announcement_pinned")&&(!row?.pinned_until||Date.parse(row.pinned_until)>Date.now())),
     pinned_until: row?.pinned_until || null,
     audience_type: row?.audience_type || "all_estate",
     audience_ref: row?.audience_ref || null,
@@ -760,6 +760,19 @@ export async function getLiveRtcConfig(_req: Request, res: Response) {
   });
 }
 
+async function canManageEstateCommunity(user:any,estateId:string):Promise<boolean>{
+ if(!user?.id||!hasPermission(user,"community.manage_announcements"))return false;
+ const {data,error}=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",user.id).eq("status","active").maybeSingle();
+ return !error&&!!data&&rankOfMembershipRole(data.role)>=80;
+}
+export async function getManagedCommunityPosts(req:Request,res:Response){
+ const estateId=String(req.params.estateId||"");
+ if(!await canManageEstateCommunity(req.user,estateId))return res.status(403).json({error:"Estate community management restricted"});
+ const {data,error}=await supabaseAdmin.from("community_posts").select("*").eq("estate_id",estateId).neq("status","deleted").order("created_at",{ascending:false}).limit(200);
+ if(error)return res.status(503).json({error:"Community management unavailable"});
+ return res.json((data||[]).map(row=>normalizePostOutput(row)));
+}
+
 export async function getPostsForEstate(req: Request, res: Response) {
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
@@ -791,7 +804,7 @@ export async function getPostsForEstate(req: Request, res: Response) {
     return res.status(500).json({ error: error.message });
   }
 
-  const posts = ((data || []) as any[]).filter(visibleCommunityPost);
+  const posts = ((data || []) as any[]).filter(visibleCommunityPost).sort((a,b)=>Date.parse(b.scheduled_at||b.created_at||"")-Date.parse(a.scheduled_at||a.created_at||""));
   if (!posts.length) return res.json([]);
 
   const postIds = posts.map((p) => String(p.id)).filter(Boolean);
@@ -1605,7 +1618,8 @@ export async function getCommunityMediaAccess(req:Request,res:Response){
  const user=req.user;
  if(!user?.id||!hasPermission(user,"community.read"))return res.status(403).json({error:"Community read restricted"});
  const {data:post,error}=await supabaseAdmin.from("community_posts").select("*").eq("id",req.params.postId).maybeSingle();
- if(error||!post||!visibleCommunityPost(post)||!(await hasEstateAccess(user,String(post.estate_id||""))))return res.status(404).json({error:"Attachment unavailable"});
+ if(error||!post||!(await hasEstateAccess(user,String(post.estate_id||""))))return res.status(404).json({error:"Attachment unavailable"});
+ if(!visibleCommunityPost(post)&&!(["draft","scheduled","archived","flagged"].includes(String(post.status))&&await canManageEstateCommunity(user,String(post.estate_id))))return res.status(404).json({error:"Attachment unavailable"});
  const normalized=normalizePostOutput(post);
  const index=Number(req.params.index);
  if(!Number.isInteger(index)||index<0||index>=normalized.media.length)return res.status(404).json({error:"Attachment unavailable"});
