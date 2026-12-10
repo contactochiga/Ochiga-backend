@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { listActiveAwareness } from "../oyi-core/read/canonicalAwarenessReadService";
+import { projectHomeSuggestions } from "../oyi-core/read/homeSuggestionProjection";
 import { requireAuth } from "../middleware/auth";
 import { resolveRequestContext } from "../middleware/contextResolver";
 import { getOyiConversationMessages, listOyiConversationThreads } from "../services/oyiUnifiedIntelligenceService";
@@ -81,6 +83,24 @@ router.get("/awareness", requireAuth, resolveRequestContext, async (req, res) =>
     return res.status(body.ok === false ? 400 : 200).json(body);
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || "Unable to build Oyi awareness" });
+  }
+});
+
+// Read-only Home presentation; no conversation, workflow, notification or
+// execution is created by loading suggestions.
+router.get("/home/suggestions", requireAuth, resolveRequestContext, async (req,res) => {
+  res.setHeader("Cache-Control","private, no-store");
+  const actor=req.user, context=req.oisContext;
+  if(!actor || !context || context.surface!=="consumer" || context.actor_id!==actor.id || !context.estate_id || !context.home_id ||
+     String(req.query.estate_id||"")!==context.estate_id || String(req.query.home_id||"")!==context.home_id) {
+    return res.status(403).json({ok:false,error:"Home suggestion context unavailable"});
+  }
+  const scope={estateId:context.estate_id,homeId:context.home_id};
+  try {
+    const result=await listActiveAwareness(actor,context,{limit:200});
+    return res.json({ok:result.ok,scope:{actor_id:actor.id,estate_id:scope.estateId,home_id:scope.homeId},status:!result.ok?"unavailable":result.coverageGap.scopeUnresolvedExcluded?"partial":"available",suggestions:result.ok?projectHomeSuggestions(result.items,scope,context.permissions):[]});
+  } catch {
+    return res.status(503).json({ok:false,error:"Home suggestions unavailable"});
   }
 });
 
