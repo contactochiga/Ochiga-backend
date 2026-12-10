@@ -149,7 +149,7 @@ export function buildCommunitySelectedAnswer(facts: IntelligenceFact[], prompt: 
 /** A bounded, original-content presentation. References, not media URLs. */
 export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt: string) {
   const confirmed=facts.filter(f=>f.truth_state==="confirmed"&&f.fact_type==="community_post");
-  const officialOnly=/\b(?:announcements?|official (?:updates?|posts?)|management (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(prompt);
+  const officialOnly=/\b(?:announcements?|notices?|official (?:updates?|posts?)|management (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(prompt);
   const mediaOnly=/\b(?:photos?|pictures?|images?|videos?|media)\b/i.test(prompt);
   const wantsVideo=/\bvideos?\b/i.test(prompt), wantsImage=/\b(?:photos?|pictures?|images?)\b/i.test(prompt);
   const comments=/\b(?:comments?|replies|responses)\b/i.test(prompt);
@@ -157,7 +157,7 @@ export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt
   let eligible=confirmed.filter(f=>!officialOnly||recordOf(f.value).is_official===true);
   if(mediaOnly)eligible=eligible.filter(f=>{const v=recordOf(f.value);return Array.isArray(v.media)&&v.media.some(item=>{const m=recordOf(item);return wantsVideo&&!wantsImage?m.type==="video":wantsImage&&!wantsVideo?m.type==="image":["image","video"].includes(text(m.type));});});
   if(/\b(?:latest|newest|most recent)\b/i.test(prompt)&&/\b(?:post|announcement|notice|update)\b/i.test(prompt)&&! /\b(?:posts|announcements|notices|updates)\b/i.test(prompt))eligible=eligible.slice().sort((a,b)=>String(b.occurred_at||"").localeCompare(String(a.occurred_at||""))).slice(0,1);
-  if(summary || comments && eligible.length!==1) return {facts:eligible,blocks:[],answer:null};
+  if(summary || comments) return {facts:eligible,blocks:[],answer:null};
   const shown=eligible.slice(0,3);
   const blocks=shown.map(f=>{
     const v=recordOf(f.value);
