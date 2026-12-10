@@ -2878,32 +2878,6 @@ async function buildAmbiguousFollowUpResponse(context: CanonicalConversationRequ
     metadata: { followup_ambiguous: true, candidate_count: candidates.length },
   };
   const capabilityForAdapter = followUpCapabilityFor(resultSet);
-  // Community references require the same fresh estate-authorized evidence as
-  // a normal community read, rather than a generic status-only hydration.
-  if(resultSet.domain==="community"&&ref.object_type==="community_post"&&context.input.surface==="consumer"){
-    const cap=capabilityRegistry.get("community.latest.read");
-    const authority=cap&&capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
-    const owned=context.actor?.id&&context.input.thread_id&&context.oisContext?.estate_id&&context.oisContext?.home_id
-      ? await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("estate_id",context.oisContext.estate_id).eq("home_id",context.oisContext.home_id).maybeSingle():null;
-    if(cap&&cap.buildReadResponse&&authority&&authority.allowed&&owned?.data&&!owned.error){
-      const turn:ResolvedTurn={...resolvedTurn,semantic_frame:{...resolvedTurn.semantic_frame,domain:"community",operation:"inspect",mutationIntent:false},domain:"community",operation:"inspect",capability_key:cap.key,target:{object_type:"community_post",canonical_id:ref.canonical_id,label:ref.label,estate_id:context.oisContext?.estate_id||null},target_source:"thread_memory"};
-      const cc:CapabilityContext={...context,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"community_followup")};
-      const evidence=await cap.collectEvidence(cc);
-      const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface,scope:authority.scope||turn.scope});
-      if(allowed.allowed){
-        const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
-        let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
-        if(result.status==="answered")response.result_set={...resultSet,selected_object_ref:ref,source_request_id:turn.request_id,source_message:context.input.message,created_at:new Date().toISOString()} as unknown as Record<string,unknown>;
-        response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
-        tracer.finish({thread_id:response.thread_id||null,response_state:response.persistence_saved===false?"unsaved":"returned"});
-        return response;
-      }
-    }
-    const capability=syntheticFollowUpCapability("community");
-    const result:DomainResult={status:"unavailable",answer:"I cannot verify access to that community post right now.",presentation_policy:NO_ACTIONS_TEXT_PRESENTATION};
-    const response=capabilityDomainResultToConversationResponse({context:{...context,resolvedTurn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn},"community_followup_denied")},capability,result,evidence:[]});
-    return persistCapabilityResponse(context,response,response.truth,resolvedTurn,capability);
-  }
 
   let response = capabilityDomainResultToConversationResponse({ context: { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "followup_resolution") }, capability: capabilityForAdapter, result, evidence: [] });
   response.execution = {
@@ -2938,6 +2912,33 @@ async function buildOutOfRangeOrdinalResponse(context: CanonicalConversationRequ
 
 async function resolveAndHydrateSingleObject(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, resultSet: ResultSetContext, intent: FollowUpIntent, ref: import("../context/resultSetContext").ResultSetObjectRef, tracer: ConversationTracer): Promise<ConversationRunResult> {
   const capabilityForAdapter = followUpCapabilityFor(resultSet);
+  // Community references require the same fresh estate-authorized evidence as
+  // a normal community read, rather than a generic status-only hydration.
+  if(resultSet.domain==="community"&&ref.object_type==="community_post"&&context.input.surface==="consumer"){
+    const cap=capabilityRegistry.get("community.latest.read");
+    const authority=cap&&capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
+    const owned=context.actor?.id&&context.input.thread_id&&context.oisContext?.estate_id&&context.oisContext?.home_id
+      ? await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("estate_id",context.oisContext.estate_id).eq("home_id",context.oisContext.home_id).maybeSingle():null;
+    if(cap&&cap.buildReadResponse&&authority&&authority.allowed&&owned?.data&&!owned.error){
+      const turn:ResolvedTurn={...resolvedTurn,semantic_frame:{...resolvedTurn.semantic_frame,domain:"community",operation:"inspect",mutationIntent:false},domain:"community",operation:"inspect",capability_key:cap.key,target:{object_type:"community_post",canonical_id:ref.canonical_id,label:ref.label,estate_id:context.oisContext?.estate_id||null},target_source:"thread_memory"};
+      const cc:CapabilityContext={...context,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"community_followup")};
+      const evidence=await cap.collectEvidence(cc);
+      const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface,scope:authority.scope||turn.scope});
+      if(allowed.allowed){
+        const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
+        let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
+        if(result.status==="answered")response.result_set={...resultSet,selected_object_ref:ref,source_request_id:turn.request_id,source_message:context.input.message,created_at:new Date().toISOString()} as unknown as Record<string,unknown>;
+        response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
+        tracer.finish({thread_id:response.thread_id||null,response_state:response.persistence_saved===false?"unsaved":"returned"});
+        return response;
+      }
+    }
+    const capability=syntheticFollowUpCapability("community");
+    const result:DomainResult={status:"unavailable",answer:"I cannot verify access to that community post right now.",presentation_policy:NO_ACTIONS_TEXT_PRESENTATION};
+    const response=capabilityDomainResultToConversationResponse({context:{...context,resolvedTurn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn},"community_followup_denied")},capability,result,evidence:[]});
+    return persistCapabilityResponse(context,response,response.truth,resolvedTurn,capability);
+  }
+
   // Phase 4, PR 3 -- office_* result sets have no hydrateCanonicalTarget
   // path (Backend has no DB connection to Office's tables); answer
   // directly from the ref's own already-persisted label/status/
