@@ -80,9 +80,9 @@ export function communityThreadBoundarySummary() {
 // is_pinned and author role are the real discriminators (there is no
 // is_official/type column). community_posts is estate-scoped only (no
 // home_id column), so both surfaces read the same estate-wide rows.
-const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event"]);
+const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event", "live"]);
 function isOfficialCommunityPost(category: string, isPinned: boolean, authorRole: string) {
-  return OFFICIAL_CATEGORIES.has(category) && ["manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
+  return OFFICIAL_CATEGORIES.has(category) && ["owner","manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
 }
 
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
@@ -146,6 +146,16 @@ export async function loadCommunityPostFacts(
       const { data: authorRows, error: authorError } = await supabaseAdmin.from("users").select("id,role").in("id", authorIds);
       if (!authorError && Array.isArray(authorRows)) {
         for (const row of authorRows as any[]) roleByAuthor.set(String(row.id), text(row.role).toLowerCase());
+      }
+    }
+    // Global owner/admin roles alone do not prove estate authority.
+    if(authorIds.length){
+      const memberships=await supabaseAdmin.from("estate_memberships").select("user_id,role").eq("estate_id",scope.estate_id).eq("status","active").in("user_id",authorIds);
+      const scopedRoles=new Map((memberships.data||[]).map((m:any)=>[String(m.user_id),text(m.role).toLowerCase()]));
+      for(const id of authorIds){
+        const role=scopedRoles.get(id);
+        if(role==="owner"||role==="admin")roleByAuthor.set(id,role);
+        else if(!role||role==="resident")roleByAuthor.set(id,"resident");
       }
     }
     const replyByPost=new Map<string,{replies:any[];replies_available:boolean}>();
