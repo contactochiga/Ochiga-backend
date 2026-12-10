@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { listActiveAwareness } from "../oyi-core/read/canonicalAwarenessReadService";
-import { projectHomeSuggestions } from "../oyi-core/read/homeSuggestionProjection";
+import { readHomeOperationalSuggestions } from "../oyi-core/read/homeOperationalSuggestionService";
+import { projectHomeSuggestions, mergeHomeSuggestions } from "../oyi-core/read/homeSuggestionProjection";
 import { requireAuth } from "../middleware/auth";
 import { resolveRequestContext } from "../middleware/contextResolver";
 import { getOyiConversationMessages, listOyiConversationThreads } from "../services/oyiUnifiedIntelligenceService";
@@ -97,8 +98,13 @@ router.get("/home/suggestions", requireAuth, resolveRequestContext, async (req,r
   }
   const scope={estateId:context.estate_id,homeId:context.home_id};
   try {
-    const result=await listActiveAwareness(actor,context,{limit:200});
-    return res.json({ok:result.ok,scope:{actor_id:actor.id,estate_id:scope.estateId,home_id:scope.homeId},status:!result.ok?"unavailable":result.coverageGap.scopeUnresolvedExcluded?"partial":"available",suggestions:result.ok?projectHomeSuggestions(result.items,scope,context.permissions):[]});
+    const [awareness,operational]=await Promise.allSettled([listActiveAwareness(actor,context,{limit:200}),readHomeOperationalSuggestions(context)]);
+    const canonical=awareness.status==="fulfilled"?awareness.value:null;
+    const live=operational.status==="fulfilled"?operational.value:null;
+    const ok=Boolean(canonical?.ok||live&&!live.partial||live?.suggestions.length);
+    const partial=!canonical?.ok||Boolean(canonical.coverageGap.scopeUnresolvedExcluded)||!live||live.partial;
+    const suggestions=mergeHomeSuggestions(canonical?.ok?projectHomeSuggestions(canonical.items,scope,context.permissions):[],live?.suggestions||[]);
+    return res.json({ok,scope:{actor_id:actor.id,estate_id:scope.estateId,home_id:scope.homeId},status:!ok?"unavailable":partial?"partial":"available",suggestions});
   } catch {
     return res.status(503).json({ok:false,error:"Home suggestions unavailable"});
   }
