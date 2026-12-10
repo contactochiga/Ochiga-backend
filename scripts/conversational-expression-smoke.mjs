@@ -276,3 +276,13 @@ assert.equal(buildCommunityPostPresentation(posts,"Show photos").blocks.length,1
 assert.equal(buildCommunityPostPresentation(posts,"Summarize community posts").blocks.length,0);
 assert.equal(buildCommunityPostPresentation([{...posts[0],truth_state:"unavailable"}],"Show community posts").blocks.length,0);
 console.log("Community multimedia response contract regressions passed");
+
+const namedNotice=post("Water shutdown notice",true,[{index:0,type:"image",available:true}]);
+const officialPresentation=buildCommunityPostPresentation([namedNotice,posts[1]],"Any important community announcements?");
+assert.match(officialPresentation.answer,/Water shutdown notice/);
+assert.doesNotMatch(officialPresentation.answer,/Original post|resident/);
+assert.equal(officialPresentation.blocks.length,1);
+assert.equal(officialPresentation.facts.length,1);
+assert.match(presentation.answer,/notice; resident/);
+assert.doesNotMatch(presentation.answer,/Original post/);
+assert.equal(buildCommunityPostPresentation([],"Show community posts").answer,null);
