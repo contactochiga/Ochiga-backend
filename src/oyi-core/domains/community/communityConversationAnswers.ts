@@ -138,7 +138,7 @@ export function buildCommunitySelectedAnswer(facts: IntelligenceFact[], prompt: 
  if(!facts.length)return "I cannot find an authorized community post matching your request.";
  if(facts.length!==1)return "Which community post would you like me to summarize? "+facts.slice(0,5).map(f=>text(recordOf(f.value).title)).join("; ")+".";
  const v=recordOf(facts[0].value),title=text(v.title),body=communityBody(v.body);
- if(/\b(replies|comments|responses)\b/i.test(prompt)){
+ if(/\b(repl(?:y|ies)|comments?|responses?)\b/i.test(prompt)){
   if(v.replies_available!==true)return "I cannot verify replies to "+title+" right now.";
   const replies=Array.isArray(v.replies)?v.replies.map(r=>text(recordOf(r).content)).filter(Boolean):[];
   return replies.length?"Recent replies to "+title+": "+replies.join("; "):"There are no replies to "+title+".";
@@ -151,11 +151,13 @@ export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt
   const confirmed=facts.filter(f=>f.truth_state==="confirmed"&&f.fact_type==="community_post");
   const officialOnly=/\b(?:announcements?|official (?:updates?|posts?)|management (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(prompt);
   const mediaOnly=/\b(?:photos?|pictures?|images?|videos?|media)\b/i.test(prompt);
+  const wantsVideo=/\bvideos?\b/i.test(prompt), wantsImage=/\b(?:photos?|pictures?|images?)\b/i.test(prompt);
   const comments=/\b(?:comments?|replies|responses)\b/i.test(prompt);
   const summary=/\b(?:summari[sz]e|summary)\b/i.test(prompt);
   let eligible=confirmed.filter(f=>!officialOnly||recordOf(f.value).is_official===true);
-  if(mediaOnly)eligible=eligible.filter(f=>Number(recordOf(f.value).media_count)>0);
-  if(summary || comments && confirmed.length!==1) return {facts:eligible,blocks:[],answer:null};
+  if(mediaOnly)eligible=eligible.filter(f=>{const v=recordOf(f.value);return Array.isArray(v.media)&&v.media.some(item=>{const m=recordOf(item);return wantsVideo&&!wantsImage?m.type==="video":wantsImage&&!wantsVideo?m.type==="image":["image","video"].includes(text(m.type));});});
+  if(/\b(?:latest|newest|most recent)\b/i.test(prompt)&&/\b(?:post|announcement|notice|update)\b/i.test(prompt)&&! /\b(?:posts|announcements|notices|updates)\b/i.test(prompt))eligible=eligible.slice().sort((a,b)=>String(b.occurred_at||"").localeCompare(String(a.occurred_at||""))).slice(0,1);
+  if(summary || comments && eligible.length!==1) return {facts:eligible,blocks:[],answer:null};
   const shown=eligible.slice(0,3);
   const blocks=shown.map(f=>{
     const v=recordOf(f.value);
