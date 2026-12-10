@@ -286,3 +286,12 @@ assert.equal(officialPresentation.facts.length,1);
 assert.match(presentation.answer,/notice; resident/);
 assert.doesNotMatch(presentation.answer,/Original post/);
 assert.equal(buildCommunityPostPresentation([],"Show community posts").answer,null);
+
+const imageOnly=post("Photo only",false,[{index:0,type:"image",available:true}]);
+const videoOnly=post("Video only",false,[{index:0,type:"video",available:true}]);
+assert.deepEqual(buildCommunityPostPresentation([imageOnly,videoOnly],"Show community posts with videos").blocks.map(b=>b.post_id),["Video only"]);
+assert.deepEqual(buildCommunityPostPresentation([imageOnly,videoOnly],"Show community posts with photos").blocks.map(b=>b.post_id),["Photo only"]);
+const datedNotices=[{...namedNotice,occurred_at:"2026-06-01T00:00:00Z"},{...post("New official notice",true),occurred_at:"2026-12-01T00:00:00Z"},{...posts[1],occurred_at:"2026-12-02T00:00:00Z"}];
+assert.equal(buildCommunityPostPresentation(datedNotices,"Summarize the latest community announcement").facts[0].object.canonical_id,"New official notice");
+assert.equal(buildCommunityPostPresentation(datedNotices,"Summarize the latest community announcement").facts.length,1);
+console.log("Community media and latest official summary regressions passed");
