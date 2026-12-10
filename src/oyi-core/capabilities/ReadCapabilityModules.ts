@@ -921,7 +921,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
           return {status:"answered",answer:presentation.answer || "Community updates",blocks:presentation.blocks,presentation_policy:{...resultPresentation("list"),allowed_supporting_blocks:["text","list","community_post"]},metadata:{result_set:resultSet}};
         }
         const selected=/\b(summarize|summarise|summary|replies|comments|responses)\b/i.test(prompt)||requestContract(context).target?.object_type==="community_post"&&Boolean(requestContract(context).target?.canonical_id);
-        return { status: facts.length ? "answered" : "empty", answer: selected ? buildCommunitySelectedAnswer(facts,prompt) : presentation.facts.length===0&&facts.length>0 ? "No matching community posts were found in the available records." : buildCommunityLatestAnswer(facts), presentation_policy: resultPresentation("list") };
+        return { status: presentation.facts.length ? "answered" : "empty", answer: selected ? buildCommunitySelectedAnswer(presentation.facts,prompt) : presentation.facts.length===0&&facts.length>0 ? "No matching community posts were found in the available records." : buildCommunityLatestAnswer(facts), presentation_policy: resultPresentation("text") };
       },
       primary: "list",
     }),
