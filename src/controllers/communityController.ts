@@ -772,7 +772,33 @@ export async function getManagedCommunityPosts(req:Request,res:Response){
  if(!await canManageEstateCommunity(req.user,estateId))return res.status(403).json({error:"Estate community management restricted"});
  const {data,error}=await supabaseAdmin.from("community_posts").select("*").eq("estate_id",estateId).neq("status","deleted").order("created_at",{ascending:false}).limit(200);
  if(error)return res.status(503).json({error:"Community management unavailable"});
- return res.json((data||[]).map(row=>normalizePostOutput(row)));
+ const posts = data || [];
+ try {
+   const authors = await loadCommunityAuthors(estateId, Array.from(new Set(posts.map(row => String(row.author_id || "")).filter(Boolean))));
+   const enriched = [];
+   for (let offset = 0; offset < posts.length; offset += 8) {
+     const batch = await Promise.all(posts.slice(offset, offset + 8).map(async row => {
+       const postId = String(row.id);
+       const [likes, comments, views] = await Promise.all([
+         supabaseAdmin.from("community_reactions").select("post_id", { count: "exact", head: true }).eq("post_id", postId).eq("type", "like"),
+         supabaseAdmin.from("community_comments").select("id", { count: "exact", head: true }).eq("post_id", postId),
+         supabaseAdmin.from("community_post_views").select("post_id", { count: "exact", head: true }).eq("post_id", postId),
+       ]);
+       if (likes.error || comments.error || views.error || likes.count == null || comments.count == null || views.count == null) throw new Error("Community metrics unavailable");
+       const author = authors.get(String(row.author_id || ""));
+       return normalizePostOutput(row, {
+         author_name: author?.name || null, author_avatar_url: author?.avatar_url || null, author_role: author?.role || "resident",
+         like_count: likes.count, likes: likes.count, reactions_count: likes.count,
+         comment_count: comments.count, comments: comments.count, reply_count: comments.count, replies_count: comments.count,
+         view_count: views.count, views: views.count,
+       });
+     }));
+     enriched.push(...batch);
+   }
+   return res.json(enriched);
+ } catch {
+   return res.status(503).json({error:"Community reporting data could not be verified"});
+ }
 }
 
 export async function getPostsForEstate(req: Request, res: Response) {
@@ -1364,6 +1390,8 @@ export async function reactToPost(req: Request, res: Response) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
+  const previous = await supabaseAdmin.from("community_reactions").select("type").eq("post_id", postId).eq("user_id", user.id).maybeSingle();
+  if (previous.error) return res.status(503).json({error:"Existing reaction could not be verified"});
   const { data, error } = await supabaseAdmin
     .from("community_reactions")
     .upsert(
@@ -1392,7 +1420,7 @@ export async function reactToPost(req: Request, res: Response) {
   }
 
   try {
-    if (String(type).toLowerCase() === "like") {
+    if (String(type).toLowerCase() === "like" && String(previous.data?.type || "").toLowerCase() !== "like") {
       const ownerId = String(post?.author_id || "");
       if (ownerId && ownerId !== user.id) {
         await NotificationService.sendToUser(ownerId, {
