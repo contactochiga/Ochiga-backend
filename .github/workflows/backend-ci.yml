@@ -110,6 +110,9 @@ jobs:
           node scripts/maintenance-intelligence-appointment-regression.mjs
           node scripts/maintenance-intelligence-execution-regression.mjs
 
+      - name: Home operational suggestion regression
+        run: node scripts/home-operational-suggestion-regression.mjs
+
       - name: Household permission regression
         run: node scripts/household-permission-regression-smoke.mjs
 

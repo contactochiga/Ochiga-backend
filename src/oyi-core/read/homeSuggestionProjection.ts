@@ -37,7 +37,22 @@ export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estat
     // Deliberately use bounded read-only prompts; do not relay stored action
     // text, entity names, or executable commands into the conversation.
     result.push({id:item.awarenessId,domain,label:action.label,prompt:action.prompt,urgency,expires_at:new Date(Math.min(expiry,now+60_000)).toISOString()});
-    if(result.length===3) break;
+    // Limit only after merging with operational candidates.
   }
   return result;
+}
+
+/** One display rank across both evidence sources. Live records take precedence
+ * for the same domain at equal urgency; all candidates must still be current. */
+export function mergeHomeSuggestions(canonical:HomeSuggestion[],live:HomeSuggestion[],now=Date.now()):HomeSuggestion[]{
+ const ranked=[...live,...canonical].filter(x=>Number.isFinite(Date.parse(x.expires_at))&&Date.parse(x.expires_at)>now&&urgencyRank[x.urgency])
+ .sort((a,b)=>urgencyRank[b.urgency]-urgencyRank[a.urgency]||(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain)));
+ const domains=new Set<string>(),promptsSeen=new Set<string>(),out:HomeSuggestion[]=[];
+ for(const item of ranked){
+   const domain=item.domain==="camera"?"security":item.domain;
+   if(domains.has(domain)||promptsSeen.has(item.prompt))continue;
+   domains.add(domain);promptsSeen.add(item.prompt);out.push(item);
+   if(out.length===3)break;
+ }
+ return out;
 }
