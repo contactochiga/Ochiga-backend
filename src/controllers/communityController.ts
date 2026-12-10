@@ -37,17 +37,7 @@ function isMissingTable(err: any, table: string) {
   );
 }
 
-const OPTIONAL_POST_COLUMNS = [
-  "media",
-  "live_link",
-  "category",
-  "is_pinned",
-  "pinned_until",
-  "audience_type",
-  "audience_ref",
-  "scheduled_at",
-  "priority",
-] as const;
+const OPTIONAL_POST_COLUMNS = [] as readonly string[];
 
 function stripMissingOptionalColumn(error: any, row: Record<string, any>) {
   for (const column of OPTIONAL_POST_COLUMNS) {
@@ -177,6 +167,18 @@ function normalizeMediaItems(value: any) {
     .filter((item: any) => item.url);
 }
 
+async function validateCommunityAttachments(value:any,estateId:string):Promise<boolean>{
+ if(value==null)return true;
+ if(!Array.isArray(value)||value.length>12)return false;
+ const normalized=normalizeMediaItems(value);
+ if(normalized.length!==value.length)return false;
+ for(const item of normalized){
+   if(!communityMediaKey(item.url,estateId))return false;
+   try{if(!await signedCommunityMediaUrl(item.url,estateId))return false;}catch{return false;}
+ }
+ return true;
+}
+
 function normalizePostOutput(row: any, extra: Record<string, any> = {}) {
   const structured = parseStructuredBody(row?.body);
   const media = normalizeMediaItems(row?.media ?? structured?.attachments ?? []);
@@ -210,7 +212,7 @@ function normalizePostOutput(row: any, extra: Record<string, any> = {}) {
           }
         : null,
     category: row?.category || normalizeCategory(null, row?.title, row?.author_role),
-    is_pinned: Boolean(row?.is_pinned || row?.status === "pinned" || row?.status === "announcement_pinned"),
+    is_pinned: Boolean((row?.is_pinned || row?.status === "pinned" || row?.status === "announcement_pinned")&&(!row?.pinned_until||Date.parse(row.pinned_until)>Date.now())),
     pinned_until: row?.pinned_until || null,
     audience_type: row?.audience_type || "all_estate",
     audience_ref: row?.audience_ref || null,
@@ -460,7 +462,7 @@ export async function createPost(req: Request, res: Response) {
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
 
-  const { title, content, body, estateId, estate_id, media, liveLink, live_link, category, is_pinned, pinned_until, audience, audience_type, audience_ref, scheduled_at, priority } = req.body || {};
+  const { title, content, body, status, estateId, estate_id, media, liveLink, live_link, category, is_pinned, pinned_until, audience, audience_type, audience_ref, scheduled_at, priority } = req.body || {};
 
   const resolvedEstateId = estate_id || estateId || user?.estate_id;
   const resolvedBody = body ?? content ?? null;
@@ -493,6 +495,7 @@ export async function createPost(req: Request, res: Response) {
     status: "active",
   };
 
+  if(!await validateCommunityAttachments(media,String(resolvedEstateId)))return res.status(400).json({error:"One or more attachments could not be verified in this estate. Retry the upload before publishing."});
   const normalizedMedia = normalizeMediaItems(media);
   if (normalizedMedia.length) payload.media = normalizedMedia;
   payload.category = canModerate(user.role) ? normalizeCategory(category, derivedTitle, String(user?.role || "")) : residentCategory(category);
@@ -503,9 +506,16 @@ export async function createPost(req: Request, res: Response) {
     : { type: "all_estate", ref: null };
   payload.audience_type = audienceValue.type;
   if (audienceValue.ref) payload.audience_ref = audienceValue.ref;
-  if (scheduled_at && canModerate(user.role)) {
-    payload.scheduled_at = new Date(scheduled_at).toISOString();
-    payload.status = "scheduled";
+  if(canModerate(user.role)){
+    const requestedStatus=String(status||"active");
+    if(!["active","draft","scheduled","archived"].includes(requestedStatus))return res.status(400).json({error:"Invalid publication status"});
+    payload.status=requestedStatus;
+    if(scheduled_at){
+      const scheduled=Date.parse(String(scheduled_at));
+      if(!Number.isFinite(scheduled)||scheduled<=Date.now())return res.status(400).json({error:"Publication time must be in the future"});
+      payload.scheduled_at=new Date(scheduled).toISOString();
+      if(requestedStatus!=="draft"&&requestedStatus!=="archived")payload.status="scheduled";
+    }else if(requestedStatus==="scheduled")return res.status(400).json({error:"Scheduled publication requires a date"});
   }
   if (priority && canModerate(user.role)) payload.priority = String(priority);
   const nextLiveLink = String(live_link || liveLink || "").trim();
@@ -750,6 +760,19 @@ export async function getLiveRtcConfig(_req: Request, res: Response) {
   });
 }
 
+async function canManageEstateCommunity(user:any,estateId:string):Promise<boolean>{
+ if(!user?.id||!hasPermission(user,"community.manage_announcements"))return false;
+ const {data,error}=await supabaseAdmin.from("estate_memberships").select("role").eq("estate_id",estateId).eq("user_id",user.id).eq("status","active").maybeSingle();
+ return !error&&!!data&&rankOfMembershipRole(data.role)>=80;
+}
+export async function getManagedCommunityPosts(req:Request,res:Response){
+ const estateId=String(req.params.estateId||"");
+ if(!await canManageEstateCommunity(req.user,estateId))return res.status(403).json({error:"Estate community management restricted"});
+ const {data,error}=await supabaseAdmin.from("community_posts").select("*").eq("estate_id",estateId).neq("status","deleted").order("created_at",{ascending:false}).limit(200);
+ if(error)return res.status(503).json({error:"Community management unavailable"});
+ return res.json((data||[]).map(row=>normalizePostOutput(row)));
+}
+
 export async function getPostsForEstate(req: Request, res: Response) {
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
@@ -781,7 +804,7 @@ export async function getPostsForEstate(req: Request, res: Response) {
     return res.status(500).json({ error: error.message });
   }
 
-  const posts = ((data || []) as any[]).filter(visibleCommunityPost);
+  const posts = ((data || []) as any[]).filter(visibleCommunityPost).sort((a,b)=>Date.parse(b.scheduled_at||b.created_at||"")-Date.parse(a.scheduled_at||a.created_at||""));
   if (!posts.length) return res.json([]);
 
   const postIds = posts.map((p) => String(p.id)).filter(Boolean);
@@ -1017,9 +1040,18 @@ export async function updatePost(req: Request, res: Response) {
     patch.audience_type = audienceValue.type;
     patch.audience_ref = audienceValue.ref;
   }
-  if (scheduled_at !== undefined && canModerate(user.role)) patch.scheduled_at = scheduled_at ? new Date(scheduled_at).toISOString() : null;
+  if (scheduled_at !== undefined && canModerate(user.role)) {
+    const scheduled=scheduled_at?Date.parse(String(scheduled_at)):null;
+    if(scheduled!==null&&(!Number.isFinite(scheduled)||scheduled<=Date.now()))return res.status(400).json({error:"Publication time must be in the future"});
+    patch.scheduled_at=scheduled===null?null:new Date(scheduled).toISOString();
+    if(scheduled!==null&&!["draft","archived","flagged","deleted"].includes(String(patch.status||post.status)))patch.status="scheduled";
+  }
+  if((patch.status||post.status)==="scheduled"&&!(patch.scheduled_at===undefined?post.scheduled_at:patch.scheduled_at))return res.status(400).json({error:"Scheduled publication requires a date"});
   if (priority !== undefined && canModerate(user.role)) patch.priority = priority ? String(priority) : null;
-  if (media !== undefined) patch.media = normalizeMediaItems(media);
+  if (media !== undefined) {
+    if(!await validateCommunityAttachments(media,String(post.estate_id)))return res.status(400).json({error:"One or more attachments could not be verified in this estate."});
+    patch.media = normalizeMediaItems(media);
+  }
   if (live_link !== undefined || liveLink !== undefined) {
     const nextLiveLink = String(live_link ?? liveLink ?? "").trim();
     patch.live_link = nextLiveLink || null;
@@ -1586,7 +1618,8 @@ export async function getCommunityMediaAccess(req:Request,res:Response){
  const user=req.user;
  if(!user?.id||!hasPermission(user,"community.read"))return res.status(403).json({error:"Community read restricted"});
  const {data:post,error}=await supabaseAdmin.from("community_posts").select("*").eq("id",req.params.postId).maybeSingle();
- if(error||!post||!visibleCommunityPost(post)||!(await hasEstateAccess(user,String(post.estate_id||""))))return res.status(404).json({error:"Attachment unavailable"});
+ if(error||!post||!(await hasEstateAccess(user,String(post.estate_id||""))))return res.status(404).json({error:"Attachment unavailable"});
+ if(!visibleCommunityPost(post)&&!(["draft","scheduled","archived","flagged"].includes(String(post.status))&&await canManageEstateCommunity(user,String(post.estate_id))))return res.status(404).json({error:"Attachment unavailable"});
  const normalized=normalizePostOutput(post);
  const index=Number(req.params.index);
  if(!Number.isInteger(index)||index<0||index>=normalized.media.length)return res.status(404).json({error:"Attachment unavailable"});

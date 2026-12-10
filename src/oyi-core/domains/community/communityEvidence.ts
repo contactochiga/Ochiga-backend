@@ -80,9 +80,9 @@ export function communityThreadBoundarySummary() {
 // is_pinned and author role are the real discriminators (there is no
 // is_official/type column). community_posts is estate-scoped only (no
 // home_id column), so both surfaces read the same estate-wide rows.
-const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event"]);
+const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event", "live"]);
 function isOfficialCommunityPost(category: string, isPinned: boolean, authorRole: string) {
-  return OFFICIAL_CATEGORIES.has(category) && ["manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
+  return OFFICIAL_CATEGORIES.has(category) && ["owner","manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
 }
 
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
@@ -147,6 +147,12 @@ export async function loadCommunityPostFacts(
       if (!authorError && Array.isArray(authorRows)) {
         for (const row of authorRows as any[]) roleByAuthor.set(String(row.id), text(row.role).toLowerCase());
       }
+    }
+    // Owner authority is estate-scoped; preserve existing staff-role behavior.
+    if(authorIds.some(id=>roleByAuthor.get(id)==="owner")){
+      const memberships=await supabaseAdmin.from("estate_memberships").select("user_id,role").eq("estate_id",scope.estate_id).eq("status","active").in("user_id",authorIds);
+      const scopedRoles=new Map((memberships.data||[]).map((m:any)=>[String(m.user_id),text(m.role).toLowerCase()]));
+      for(const id of authorIds)if(roleByAuthor.get(id)==="owner"&&scopedRoles.get(id)!=="owner")roleByAuthor.set(id,"resident");
     }
     const replyByPost=new Map<string,{replies:any[];replies_available:boolean}>();
     if(selected&&rows.length===1){const result=await supabaseAdmin.from("community_comments").select("id,content,created_at").eq("post_id",selected).order("created_at",{ascending:false}).limit(10);replyByPost.set(selected,{replies:result.error?[]:result.data||[],replies_available:!result.error});}

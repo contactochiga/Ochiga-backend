@@ -29,6 +29,7 @@ import { authenticateSocket, canUseSocket, denySocket } from "./socketAuth";
 
 // ✅ INTENT WORKER (BullMQ)
 import { startIntentWorker } from "./workers/intentWorker";
+import {startCommunityPublicationScheduler,stopCommunityPublicationScheduler} from "./services/communityPublicationScheduler";
 import { CommunityLiveService } from "./services/communityLiveService";
 import {
   emitCommunicationSocketDisconnect,
@@ -250,6 +251,7 @@ httpServer.listen(PORT, async () => {
     deviceRuntimeStateService.start();
     startAutomationRuntimeV2Scheduler();
     startGoalRuntimeScheduler();
+    startCommunityPublicationScheduler();
     await CommunityLiveService.init();
     logger.info("community_live_initialized");
 
@@ -300,6 +302,7 @@ async function gracefulShutdown(signal: NodeJS.Signals) {
     deviceRuntimeStateService.stop();
     stopAutomationRuntimeV2Scheduler();
     stopGoalRuntimeScheduler();
+    stopCommunityPublicationScheduler();
     io.close();
     await shutdownMqttBridge().catch((error) => logger.warn("mqtt_bridge_shutdown_failed", { error }));
     if (redis.isOpen) await redis.quit().catch((error) => logger.warn("redis_shutdown_failed", { error }));
