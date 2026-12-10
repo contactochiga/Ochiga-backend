@@ -55,8 +55,16 @@ export function communityMediaKey(url:string,estateId:string):string|null {
 export async function signedCommunityMediaUrl(url:string,estateId:string):Promise<string|null>{
  const key=communityMediaKey(url,estateId);
  if(!key||!bucket)return null;
- await s3.headObject({Bucket:bucket,Key:key}).promise();
- return s3.getSignedUrlPromise("getObject",{Bucket:bucket,Key:key,Expires:300});
+ try {
+  await s3.headObject({Bucket:bucket,Key:key}).promise();
+ } catch(error) {
+  throw Object.assign(new Error("Community object verification failed"),{code:(error as any)?.code||"HeadObjectFailed",storageStage:"head_object"});
+ }
+ try {
+  return await s3.getSignedUrlPromise("getObject",{Bucket:bucket,Key:key,Expires:300});
+ } catch(error) {
+  throw Object.assign(new Error("Community media signing failed"),{code:(error as any)?.code||"SigningFailed",storageStage:"sign_url"});
+ }
 }
 export async function uploadPrivateCommunityMedia(key:string,buffer:Buffer,mime:string):Promise<string>{
  if(!bucket)throw new Error("Community media storage unavailable");
