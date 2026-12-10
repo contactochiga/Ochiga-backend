@@ -2878,6 +2878,33 @@ async function buildAmbiguousFollowUpResponse(context: CanonicalConversationRequ
     metadata: { followup_ambiguous: true, candidate_count: candidates.length },
   };
   const capabilityForAdapter = followUpCapabilityFor(resultSet);
+  // Community references require the same fresh estate-authorized evidence as
+  // a normal community read, rather than a generic status-only hydration.
+  if(resultSet.domain==="community"&&ref.object_type==="community_post"&&context.input.surface==="consumer"){
+    const cap=capabilityRegistry.get("community.latest.read");
+    const authority=cap&&capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
+    const owned=context.actor?.id&&context.input.thread_id&&context.oisContext?.estate_id&&context.oisContext?.home_id
+      ? await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("estate_id",context.oisContext.estate_id).eq("home_id",context.oisContext.home_id).maybeSingle():null;
+    if(cap&&cap.buildReadResponse&&authority&&authority.allowed&&owned?.data&&!owned.error){
+      const turn:ResolvedTurn={...resolvedTurn,semantic_frame:{...resolvedTurn.semantic_frame,domain:"community",operation:"inspect",mutationIntent:false},domain:"community",operation:"inspect",capability_key:cap.key,target:{object_type:"community_post",canonical_id:ref.canonical_id,label:ref.label,estate_id:context.oisContext?.estate_id||null},target_source:"thread_memory"};
+      const cc:CapabilityContext={...context,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"community_followup")};
+      const evidence=await cap.collectEvidence(cc);
+      const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface,scope:authority.scope||turn.scope});
+      if(allowed.allowed){
+        const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
+        let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
+        if(result.status==="answered")response.result_set={...resultSet,selected_object_ref:ref,source_request_id:turn.request_id,source_message:context.input.message,created_at:new Date().toISOString()} as unknown as Record<string,unknown>;
+        response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
+        tracer.finish({thread_id:response.thread_id||null,response_state:response.persistence_saved===false?"unsaved":"returned"});
+        return response;
+      }
+    }
+    const capability=syntheticFollowUpCapability("community");
+    const result:DomainResult={status:"unavailable",answer:"I cannot verify access to that community post right now.",presentation_policy:NO_ACTIONS_TEXT_PRESENTATION};
+    const response=capabilityDomainResultToConversationResponse({context:{...context,resolvedTurn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn},"community_followup_denied")},capability,result,evidence:[]});
+    return persistCapabilityResponse(context,response,response.truth,resolvedTurn,capability);
+  }
+
   let response = capabilityDomainResultToConversationResponse({ context: { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "followup_resolution") }, capability: capabilityForAdapter, result, evidence: [] });
   response.execution = {
     ...(response.execution || {}),
@@ -3106,6 +3133,27 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
 }
 
 async function attemptFollowUpResolution(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, tracer: ConversationTracer): Promise<ConversationRunResult | null> {
+  // Explicit new community queries must not inherit an ordinal from another
+  // domain (e.g. "latest community posts" after a maintenance question).
+  const communityPrompt=text(context.input.message);
+  const explicitCommunityRead=/\b(?:community|announcements?|facility notices?)\b/i.test(communityPrompt)&&/\b(?:show|list|display|summari[sz]e|any|latest|what|give me)\b/i.test(communityPrompt)&&! /\b(?:first|second|third|that|this|previous)\s+(?:post|announcement)\b/i.test(communityPrompt);
+  if(explicitCommunityRead&&!resolvedTurn.semantic_frame.mutationIntent)return null;
+  // Handle post-specific reference wording before stale current-turn targets.
+  const postReference=/\b(?:first|second|third|latest|newest|last|oldest|that|this)\s+(?:post|announcement)\b/i.test(communityPrompt)||/\b(?:comments?|replies|responses|pictures?|photos?|videos?)\b/i.test(communityPrompt)&&/\b(?:that|this|it|post)\b/i.test(communityPrompt);
+  if(postReference&&context.input.thread_id&&!resolvedTurn.semantic_frame.mutationIntent&&context.input.surface==="consumer"&&context.actor?.id&&context.oisContext?.home_id&&context.oisContext?.estate_id){
+    const owned=await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("estate_id",context.oisContext.estate_id).eq("home_id",context.oisContext.home_id).maybeSingle();
+    if(!owned.error&&owned.data){
+      const active=await loadThreadResultSetContext(context.input.thread_id);
+      if(active?.domain==="community"){
+        const intent=parseFollowUpIntent(communityPrompt)||{type:"pronoun" as const};
+        const resolution=resolveFollowUpReference(active,intent);
+        if(resolution.status==="resolved")return resolveAndHydrateSingleObject(context,resolvedTurn,active,intent,resolution.ref,tracer);
+        if(resolution.status==="ambiguous")return buildAmbiguousFollowUpResponse(context,resolvedTurn,active,intent.type,resolution.candidates,tracer);
+        if(intent.type==="ordinal")return buildOutOfRangeOrdinalResponse(context,resolvedTurn,active,intent.ordinal,tracer);
+      }
+    }
+    return null;
+  }
   // Only explicit, bounded read references may override an implicit page target.
   // Never override a named current-turn target, active workflow or mutation.
   const explicitReadReference = parseFollowUpIntent(context.input.message)?.type === "prioritize" || /^(?:is (?:it|that|this) (?:on|off)(?: now)?|which of (?:those|these|them)(?: ones?)? (?:needs?|requires?) (?:my |our )?attention)[?.!]*$/i.test(text(context.input.message));
