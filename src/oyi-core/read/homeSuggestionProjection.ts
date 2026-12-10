@@ -44,9 +44,9 @@ export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estat
 
 /** One display rank across both evidence sources. Live records take precedence
  * for the same domain at equal urgency; all candidates must still be current. */
-export function mergeHomeSuggestions(canonical:HomeSuggestion[],live:HomeSuggestion[],now=Date.now()):HomeSuggestion[]{
- const ranked=[...live,...canonical].filter(x=>Number.isFinite(Date.parse(x.expires_at))&&Date.parse(x.expires_at)>now&&urgencyRank[x.urgency])
- .sort((a,b)=>urgencyRank[b.urgency]-urgencyRank[a.urgency]||(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain)));
+export function mergeHomeSuggestions(canonical:HomeSuggestion[],live:HomeSuggestion[],now=Date.now(),predictive:HomeSuggestion[]=[]):HomeSuggestion[]{
+ const ranked=[...live,...canonical,...predictive].filter(x=>Number.isFinite(Date.parse(x.expires_at))&&Date.parse(x.expires_at)>now&&urgencyRank[x.urgency])
+ .sort((a,b)=>Number(a.id.startsWith("prediction:"))-Number(b.id.startsWith("prediction:"))||urgencyRank[b.urgency]-urgencyRank[a.urgency]||(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain)));
  const domains=new Set<string>(),promptsSeen=new Set<string>(),out:HomeSuggestion[]=[];
  for(const item of ranked){
    const domain=item.domain==="camera"?"security":item.domain;

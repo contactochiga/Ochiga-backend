@@ -27,3 +27,16 @@ assert.equal(merged.filter(x=>x.domain==="maintenance").length,1);
 assert.equal(merged.find(x=>x.domain==="maintenance").label,"Upcoming maintenance appointment");
 assert.equal(mergeHomeSuggestions(canonical,live,now+60000).length,0);
 console.log("Home operational suggestion regression passed");
+
+const {projectPredictiveSuggestions}=require("../dist/oyi-core/read/homePredictiveSuggestionProjection.js");
+const prediction={prediction_id:"p1",prediction_type:"device_reliability_risk",scope:{estate_id:scope.estateId,home_id:scope.homeId},status:"active",confidence:.7,severity:"warning",evidence_ids:["event1","event2"],generated_at:iso(now),expires_at:iso(now+hour)};
+const projected=projectPredictiveSuggestions([prediction],scope,permissions,now);
+assert.equal(projected.length,1);
+assert.equal(projected[0].urgency,"review");
+assert.equal(projectPredictiveSuggestions([{...prediction,confidence:.64},{...prediction,evidence_ids:[]},{...prediction,status:"dismissed"},{...prediction,expires_at:iso(now)},{...prediction,generated_at:iso(now+hour)},{...prediction,scope:{...prediction.scope,home_id:"other"}}],scope,permissions,now).length,0);
+assert.equal(projectPredictiveSuggestions([prediction],scope,[],now).length,0);
+const current=live.filter(x=>x.domain!=="device").slice(0,2);
+assert.equal(mergeHomeSuggestions([],current,now,projected).at(-1).id,"prediction:p1");
+assert.ok(!mergeHomeSuggestions([],live,now,projected).some(x=>x.id==="prediction:p1"));
+assert.equal(mergeHomeSuggestions([],[],now+60000,projected).length,0);
+console.log("Home predictive suggestion regression passed");
