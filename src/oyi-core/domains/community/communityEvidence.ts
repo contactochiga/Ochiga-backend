@@ -1,3 +1,4 @@
+import { isOfficialCommunityPublication, loadCommunityEstateRoles } from "../../../services/communityPublicationAuthority";
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
 import { communityMediaKey } from "../../../services/s3Service";
 import { logger } from "../../../observability/logger";
@@ -75,16 +76,6 @@ export function communityThreadBoundarySummary() {
   };
 }
 
-// Reuses the exact official-vs-chatter test from
-// src/controllers/communityController.ts's communitySourceFor — category,
-// is_pinned and author role are the real discriminators (there is no
-// is_official/type column). community_posts is estate-scoped only (no
-// home_id column), so both surfaces read the same estate-wide rows.
-const OFFICIAL_CATEGORIES = new Set(["announcement", "notice", "maintenance", "security", "service", "event", "live"]);
-function isOfficialCommunityPost(category: string, isPinned: boolean, authorRole: string) {
-  return OFFICIAL_CATEGORIES.has(category) && ["owner","manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(authorRole);
-}
-
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
   return { estate_id: oisContext?.estate_id || null };
 }
@@ -142,29 +133,17 @@ export async function loadCommunityPostFacts(
     if (error) throw error;
     const rows = (Array.isArray(data) ? data : []).filter((row:any)=>String(row.audience_type||"all_estate")==="all_estate"&&!row.audience_ref&&["active","pinned","announcement_pinned"].includes(String(row.status||""))&&(!row.scheduled_at||(Number.isFinite(Date.parse(row.scheduled_at))&&Date.parse(row.scheduled_at)<=Date.now())));
     const authorIds = Array.from(new Set(rows.map((row: any) => text(row.author_id)).filter(Boolean)));
-    const roleByAuthor = new Map<string, string>();
-    if (authorIds.length) {
-      const { data: authorRows, error: authorError } = await supabaseAdmin.from("users").select("id,role").in("id", authorIds);
-      if (!authorError && Array.isArray(authorRows)) {
-        for (const row of authorRows as any[]) roleByAuthor.set(String(row.id), text(row.role).toLowerCase());
-      }
-    }
-    // Owner authority is estate-scoped; preserve existing staff-role behavior.
-    if(authorIds.some(id=>roleByAuthor.get(id)==="owner")){
-      const memberships=await supabaseAdmin.from("estate_memberships").select("user_id,role").eq("estate_id",scope.estate_id).eq("status","active").in("user_id",authorIds);
-      const scopedRoles=new Map((memberships.data||[]).map((m:any)=>[String(m.user_id),text(m.role).toLowerCase()]));
-      for(const id of authorIds)if(roleByAuthor.get(id)==="owner"&&scopedRoles.get(id)!=="owner")roleByAuthor.set(id,"resident");
-    }
+    const roleByAuthor = await loadCommunityEstateRoles(scope.estate_id, authorIds);
     const replyByPost=new Map<string,{replies:any[];replies_available:boolean}>();
     const wantsOfficial=/\b(?:announcements?|notices?|official (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(input.message||"");
-    const eligibleLatest=latestComments?rows.filter((row:any)=>!wantsOfficial||isOfficialCommunityPost(text(row.category),Boolean(row.is_pinned),roleByAuthor.get(text(row.author_id))||"")).sort((a:any,b:any)=>Date.parse(b.scheduled_at||b.created_at||"")-Date.parse(a.scheduled_at||a.created_at||""))[0]:null;
+    const eligibleLatest=latestComments?rows.filter((row:any)=>!wantsOfficial||isOfficialCommunityPublication(row.category,roleByAuthor.get(text(row.author_id)))).sort((a:any,b:any)=>Date.parse(b.scheduled_at||b.created_at||"")-Date.parse(a.scheduled_at||a.created_at||""))[0]:null;
     const replyTarget=latestComments?text(eligibleLatest?.id):selected&&rows.length===1?selected:"";
     if(replyTarget){const result=await supabaseAdmin.from("community_comments").select("id,content,created_at").eq("post_id",replyTarget).order("created_at",{ascending:false}).limit(10);replyByPost.set(replyTarget,{replies:result.error?[]:result.data||[],replies_available:!result.error});}
     const facts = rows.map((row: any): IntelligenceFact => {
       const category = text(row.category) || "resident";
       const isPinned = Boolean(row.is_pinned);
       const authorRole = roleByAuthor.get(text(row.author_id)) || "";
-      const official = isOfficialCommunityPost(category, isPinned, authorRole);
+      const official = isOfficialCommunityPublication(category, authorRole);
       const title = text(row.title) || "Community update";
       const rawBody = text(row.body);
       let structured: Record<string,unknown> = {};
