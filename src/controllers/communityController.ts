@@ -1,3 +1,4 @@
+import { isOfficialCommunityPublication, loadCommunityEstateRoles } from "../services/communityPublicationAuthority";
 // src/controllers/communityController.ts
 import { Request, Response } from "express";
 import { randomBytes } from "crypto";
@@ -101,20 +102,20 @@ function looksLikeAnnouncement(title?: string | null, role?: string | null) {
 function communitySourceFor(row: any, extra: Record<string, any> = {}) {
   const category = normalizeCategory(row?.category, row?.title, row?.author_role || extra.author_role);
   const priority = String(row?.priority || "").toLowerCase();
-  const role = String(row?.author_role || extra.author_role || "").toLowerCase();
+  const role = String(extra.author_role ?? row?.author_role ?? "").toLowerCase();
   const status = String(row?.status || "").toLowerCase();
-  const isOfficial = ["manager","estate_admin","admin","operator","facility_manager","security_operator","maintenance_operator"].includes(role) && ["announcement","notice","maintenance","security","service","event","live"].includes(category);
+  const isOfficial = isOfficialCommunityPublication(row?.category, role);
   const isUrgent = isOfficial && (priority === "urgent" || priority === "critical");
 
   let sourceLabel = "Resident";
-  if (/security/.test(role) || category === "security") sourceLabel = "Security Desk";
-  else if (/maintenance/.test(role) || category === "maintenance") sourceLabel = "Maintenance Team";
+  if (isOfficial && (/security/.test(role) || category === "security")) sourceLabel = "Security Desk";
+  else if (isOfficial && (/maintenance/.test(role) || category === "maintenance")) sourceLabel = "Maintenance Team";
   else if (/moderator/.test(role)) sourceLabel = "Community Moderator";
   else if (/admin|owner/.test(role)) sourceLabel = "Administration";
   else if (/manager|operator|staff/.test(role) || isOfficial) sourceLabel = "Estate Operations";
 
   return {
-    author_role: row?.author_role || extra.author_role || null,
+    author_role: role || null,
     source_type: isOfficial ? "facility" : "resident",
     source_label: sourceLabel,
     is_official: isOfficial,
@@ -868,18 +869,9 @@ export async function getPostsForEstate(req: Request, res: Response) {
   }
 
   const authorIds = Array.from(new Set(posts.map((p) => String(p.author_id || "")).filter(Boolean)));
-  const authorMap = new Map<string, { name: string; avatar_url: string | null; role: string | null }>();
-  if (authorIds.length) {
-    const { data: users } = await supabaseAdmin
-      .from("users")
-      .select("id,username,full_name,avatar_url,profile_image_url,role")
-      .in("id", authorIds);
-    for (const u of users || []) {
-      const id = String((u as any).id || "");
-      const name = String((u as any).username || (u as any).full_name || "").trim();
-      if (id) authorMap.set(id, { name, avatar_url: String((u as any).profile_image_url || (u as any).avatar_url || "").trim() || null, role: String((u as any).role || "").trim() || null });
-    }
-  }
+  let authorMap: Awaited<ReturnType<typeof loadCommunityAuthors>>;
+  try { authorMap = await loadCommunityAuthors(String(estateId), authorIds); }
+  catch { return res.status(503).json({ error: "Community author authority could not be verified" }); }
 
   const enriched = posts.map((p) => {
     const pid = String(p.id || "");
@@ -908,6 +900,21 @@ export async function getPostsForEstate(req: Request, res: Response) {
   return res.json(enriched);
 }
 
+async function loadCommunityAuthors(estateId: string, authorIds: string[]) {
+  const roles = await loadCommunityEstateRoles(estateId, authorIds);
+  const authors = new Map<string, { name: string; avatar_url: string | null; role: string }>();
+  if (!authorIds.length) return authors;
+  const primary = await supabaseAdmin.from("users").select("id,username,full_name,avatar_url,profile_image_url").in("id", authorIds);
+  const result = primary.error
+    ? await supabaseAdmin.from("users").select("id,username,full_name,avatar_url").in("id", authorIds)
+    : primary;
+  for (const id of authorIds) {
+    const profile: any = (result.data || []).find((row: any) => String(row.id) === id);
+    authors.set(id, { name: String(profile?.username || profile?.full_name || "").trim(), avatar_url: String(profile?.profile_image_url || profile?.avatar_url || "").trim() || null, role: roles.get(id) || "resident" });
+  }
+  return authors;
+}
+
 export async function getPostById(req: Request, res: Response) {
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
@@ -934,8 +941,26 @@ export async function getPostById(req: Request, res: Response) {
     // fail-soft
   }
 
+  const authorId = String((data as any).author_id || "");
+  let author: Awaited<ReturnType<typeof loadCommunityAuthors>> extends Map<string, infer T> ? T | undefined : never;
+  try { author = (await loadCommunityAuthors(String((data as any).estate_id), [authorId].filter(Boolean))).get(authorId); }
+  catch { return res.status(503).json({ error: "Community author authority could not be verified" }); }
+  const [reactions, comments] = await Promise.all([
+    supabaseAdmin.from("community_reactions").select("user_id").eq("post_id", postId).eq("type", "like"),
+    supabaseAdmin.from("community_comments").select("id", { count: "exact", head: true }).eq("post_id", postId),
+  ]);
+  if (reactions.error || comments.error) return res.status(503).json({ error: "Community interactions could not be verified" });
+  const likeCount = (reactions.data || []).length;
+  const commentCount = comments.count ?? 0;
+  const liked = (reactions.data || []).some((row: any) => String(row.user_id) === String(user.id));
   return res.json(
     normalizePostOutput(data, {
+      author_name: author?.name || null,
+      author_avatar_url: author?.avatar_url || null,
+      author_role: author?.role || "resident",
+      like_count: likeCount, likes: likeCount, reactions_count: likeCount,
+      comment_count: commentCount, comments: commentCount, reply_count: commentCount, replies_count: commentCount,
+      reacted_by_me: liked, liked_by_me: liked,
       view_count: viewCount,
       views: viewCount,
       viewed_by_me: viewedByMe,
