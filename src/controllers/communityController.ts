@@ -1390,6 +1390,8 @@ export async function reactToPost(req: Request, res: Response) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
+  const previous = await supabaseAdmin.from("community_reactions").select("type").eq("post_id", postId).eq("user_id", user.id).maybeSingle();
+  if (previous.error) return res.status(503).json({error:"Existing reaction could not be verified"});
   const { data, error } = await supabaseAdmin
     .from("community_reactions")
     .upsert(
@@ -1418,7 +1420,7 @@ export async function reactToPost(req: Request, res: Response) {
   }
 
   try {
-    if (String(type).toLowerCase() === "like") {
+    if (String(type).toLowerCase() === "like" && String(previous.data?.type || "").toLowerCase() !== "like") {
       const ownerId = String(post?.author_id || "");
       if (ownerId && ownerId !== user.id) {
         await NotificationService.sendToUser(ownerId, {
