@@ -130,7 +130,8 @@ export async function loadCommunityPostFacts(
   if(membership.error||!membership.data)return [unavailableCommunityFact({scope,reason:"community_membership_unverified",contract})];
     const requested=contract.target?.object_type==="community_post"?text(contract.target.canonical_id):"";
     const explicit=recordOf(input.operational_object);
-    const selected=requested||(explicit.object_type==="community_post"?text(explicit.canonical_id):"");
+    const latestComments=/\b(?:comments?|replies|responses)\b/i.test(input.message||"")&&/\b(?:latest|newest|most recent)\s+(?:community\s+)?(?:post|announcement|notice)\b/i.test(input.message||"");
+    const selected=latestComments?"":requested||(explicit.object_type==="community_post"?text(explicit.canonical_id):"");
     let query = supabaseAdmin
       .from("community_posts")
       .select("id,estate_id,author_id,title,body,status,category,is_pinned,priority,audience_type,audience_ref,scheduled_at,created_at,updated_at,media")
@@ -155,7 +156,10 @@ export async function loadCommunityPostFacts(
       for(const id of authorIds)if(roleByAuthor.get(id)==="owner"&&scopedRoles.get(id)!=="owner")roleByAuthor.set(id,"resident");
     }
     const replyByPost=new Map<string,{replies:any[];replies_available:boolean}>();
-    if(selected&&rows.length===1){const result=await supabaseAdmin.from("community_comments").select("id,content,created_at").eq("post_id",selected).order("created_at",{ascending:false}).limit(10);replyByPost.set(selected,{replies:result.error?[]:result.data||[],replies_available:!result.error});}
+    const wantsOfficial=/\b(?:announcements?|notices?|official (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(input.message||"");
+    const eligibleLatest=latestComments?rows.filter((row:any)=>!wantsOfficial||isOfficialCommunityPost(text(row.category),Boolean(row.is_pinned),roleByAuthor.get(text(row.author_id))||"")).sort((a:any,b:any)=>Date.parse(b.scheduled_at||b.created_at||"")-Date.parse(a.scheduled_at||a.created_at||""))[0]:null;
+    const replyTarget=latestComments?text(eligibleLatest?.id):selected&&rows.length===1?selected:"";
+    if(replyTarget){const result=await supabaseAdmin.from("community_comments").select("id,content,created_at").eq("post_id",replyTarget).order("created_at",{ascending:false}).limit(10);replyByPost.set(replyTarget,{replies:result.error?[]:result.data||[],replies_available:!result.error});}
     const facts = rows.map((row: any): IntelligenceFact => {
       const category = text(row.category) || "resident";
       const isPinned = Boolean(row.is_pinned);
@@ -195,7 +199,7 @@ export async function loadCommunityPostFacts(
           audience_type: text(row.audience_type) || null,
         },
         previous_value: null,
-        occurred_at: text(row.created_at) || null,
+        occurred_at: text(row.scheduled_at || row.created_at) || null,
         observed_at: new Date().toISOString(),
         source_type: "database",
         source_id: String(row.id),
