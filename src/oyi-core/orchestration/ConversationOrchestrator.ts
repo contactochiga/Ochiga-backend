@@ -3137,6 +3137,28 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   // Explicit new community queries must not inherit an ordinal from another
   // domain (e.g. "latest community posts" after a maintenance question).
   const communityPrompt=text(context.input.message);
+  // Explicit latest-post comment reads refer to the current estate feed,
+  // never the preceding filtered result set (which may be empty).
+  const freshLatestComments=/^\s*(?:(?:please\s+)?(?:show|list|read|display|give)\s+(?:me\s+)?(?:the\s+)?(?:recent\s+)?(?:comments?|replies|responses)\s+(?:on|to|for|under)\s+(?:the\s+)?(?:latest|newest|most recent)\s+(?:community\s+)?(?:post|announcement|notice)|what\s+are\s+the\s+comments\s+on\s+the\s+latest\s+(?:community\s+)?post)[?.!\s]*$/i.test(communityPrompt);
+  if(freshLatestComments&&!resolvedTurn.semantic_frame.mutationIntent&&["consumer","facility"].includes(context.input.surface)){
+    const cap=capabilityRegistry.get("community.latest.read");
+    if(cap?.buildReadResponse){
+      const authority=capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
+      if(!authority.allowed)return null;
+      const turn:ResolvedTurn={...resolvedTurn,semantic_frame:{...resolvedTurn.semantic_frame,domain:"community",operation:"inspect",mutationIntent:false},domain:"community",operation:"inspect",capability_key:cap.key,target:null,target_source:"none"};
+      const freshContext={...context,input:{...context.input,operational_object:null}};
+      const cc:CapabilityContext={...freshContext,resolvedTurn:turn,legacyFallback:()=>canonicalUnavailableFallback({...freshContext,resolvedTurn:turn},"community_latest_comments")};
+      const evidence=await cap.collectEvidence(cc);
+      const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface,scope:authority.scope||turn.scope});
+      if(!allowed.allowed)return null;
+      const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
+      let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
+      response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
+      tracer.finish({thread_id:response.thread_id||null,response_state:response.persistence_saved===false?"unsaved":"returned"});
+      return response;
+    }
+  }
+
   const explicitCommunityRead=/\b(?:community|announcements?|facility notices?)\b/i.test(communityPrompt)&&/\b(?:show|list|display|summari[sz]e|any|latest|what|give me)\b/i.test(communityPrompt)&&! /\b(?:first|second|third|that|this|previous)\s+(?:post|announcement)\b/i.test(communityPrompt);
   if(explicitCommunityRead&&!resolvedTurn.semantic_frame.mutationIntent)return null;
   // Handle post-specific reference wording before stale current-turn targets.
