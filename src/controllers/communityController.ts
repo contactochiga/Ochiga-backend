@@ -1,6 +1,7 @@
 // src/controllers/communityController.ts
 import { Request, Response } from "express";
 import { randomBytes } from "crypto";
+import { logger } from "../observability/logger";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { UserRole } from "../types/user";
 import { uploadPrivateCommunityMedia, signedCommunityMediaUrl, communityMediaKey } from "../services/s3Service";
@@ -1598,9 +1599,12 @@ export async function uploadMedia(req: Request, res: Response) {
   const ext = extFromMime(String(mime), String(filename || "").split(".").pop() || "bin");
   const key = `community/${estate}/${uid}/${kind}/${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
+  let storageStage="upload";
   try {
     const url = await uploadPrivateCommunityMedia(key, buffer, String(mime));
+    storageStage="verification";
     const preview_url=await signedCommunityMediaUrl(url,requestedEstate);
+    if(!preview_url)throw Object.assign(new Error("Storage reference could not be verified"),{code:"InvalidStorageReference"});
     return res.json({
       ok: true,
       url,
@@ -1610,7 +1614,10 @@ export async function uploadMedia(req: Request, res: Response) {
       key,
     });
   } catch (e: any) {
-    return res.status(500).json({ error: e?.message || "Upload failed" });
+    const rawCode=String(e?.code||e?.name||"UnknownError");
+    const code=/^[a-zA-Z0-9_-]{1,64}$/.test(rawCode)?rawCode:"UnknownError";
+    logger.warn("community_media_upload_failed",{stage:storageStage,code,estate_id:requestedEstate,media_type:kind,bytes:buffer.length});
+    return res.status(503).json({error:storageStage==="upload"?"Community media storage could not accept the attachment. Contact support or retry.":"Attachment uploaded but storage verification failed. Contact support or retry.",code:"COMMUNITY_MEDIA_UNAVAILABLE"});
   }
 }
 
