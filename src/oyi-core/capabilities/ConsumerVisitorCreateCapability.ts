@@ -10,7 +10,7 @@ import { hasPermission, permissionsForRole, emitAuditEvent } from "../../core/fo
 import { householdDeniedPermissions } from "../../core/foundation/householdPermissions";
 import { resolveOisContext } from "../../services/context/contextResolutionService";
 import type { AuthUser } from "../../middleware/auth";
-import { createGovernedVisitor, approveVisitor } from "../../controllers/visitorController";
+import { createGovernedVisitor, approveGovernedVisitor } from "../../controllers/visitorController";
 import { workflowService, actionService } from "../workflows/defaultWorkflowActionServices";
 import { resultPresentation } from "./ReadCapabilityModules";
 import { parseVisitorApproval, parseVisitorDraftStart, visitorDraftMissing, visitorDraftInput, type VisitorDraftFields } from "../interpretation/visitorMutation";
@@ -134,7 +134,7 @@ export class ConsumerVisitorCreateAdapter implements OyiDomainActionAdapter{
     let code=200,ok=false;
     const req={user:auth.actor,oisContext:auth.context,body:{},params:{id:a.target.canonical_id}} as unknown as Request;
     const res={status(n:number){code=n;return this;},json(body:any){ok=body?.ok===true&&body?.visitor?.id===a.target.canonical_id;return this;}} as unknown as Response;
-    await approveVisitor(req,res);
+    await approveGovernedVisitor(req,res,{estate_id:s.estateId,home_id:s.homeId,visitor_name:a.target.label!,status:p.expected_status,expires_at:p.expected_expires_at});
     if(code>=200&&code<300&&ok){
      await emitAuditEvent({actorId:s.actorId,actorRole:auth.actor.role,actorEmail:auth.actor.email||"",action:"visitor.approved",resourceType:"visitor",resourceId:a.target.canonical_id,estateId:s.estateId,homeId:s.homeId,status:"success",metadata:{source:"oyi_conversation"}} as any);
      return {status:"provider_accepted",result:{visitor_id:a.target.canonical_id}};
