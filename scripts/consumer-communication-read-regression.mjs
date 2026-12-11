@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require=createRequire(import.meta.url);
-const {parseSemanticFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
+const {parseSemanticFrame,parseContextualMessageReply}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
 const {buildPhaseBReadCapabilities}=require("../dist/oyi-core/capabilities/ReadCapabilityModules.js");
 const {supabaseAdmin}=require("../dist/supabase/supabaseClient.js");
 const caps=buildPhaseBReadCapabilities();
 const messages=caps.find(c=>c.key==="messages.unread.read");
 const notifications=caps.find(c=>c.key==="notifications.inbox.read");
 assert.ok(messages && notifications);
+assert.equal(parseContextualMessageReply("Reply to the first message: Yes").body,"Yes");
+assert.equal(parseSemanticFrame("Reply to the first message: Turn on the light").operation,"messages.send");
+assert.equal(parseContextualMessageReply("Reply to the first post: Yes"),null);
 for(const [prompt,cap] of [["Do I have unread messages?",messages],["Show my recent messages",messages],["Show my conversation with Jane",messages],["Summarize my conversation with Jane",messages],["Show my latest messages",messages],["Do I have any new messages?",messages],["Any new messages?",messages],["Show my important notifications",notifications],["Show my device notifications",notifications],["List notifications for my home",notifications]]){
  const frame=parseSemanticFrame(prompt);
  assert.equal(frame.domain,cap.domain,prompt);
@@ -39,6 +42,8 @@ try{
  const recentCtx={...ctx,input:{message:"Show my recent messages"}};
  const recent=await messages.buildReadResponse(recentCtx,await messages.collectEvidence(recentCtx));
  assert.equal(recent.status,"answered");assert.match(recent.answer,/Jane.*Hello from the estate/);assert.match(recent.answer,/Nothing was marked as read/);
+ assert.equal(recent.metadata.result_set.object_refs[0].canonical_id,"m1");
+ assert.equal(recent.metadata.result_set.object_refs[0].object_type,"direct_message");
  const detail=calls.find(c=>c.table==="dm_messages").filters;
  assert.equal(detail.home_id,"home");assert.equal(detail.estate_id,"estate");assert.equal(detail.is_hidden,false);assert.deepEqual(detail["in:thread_id"],["t1"]);
  calls=[];

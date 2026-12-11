@@ -107,6 +107,11 @@ function constraintsFor(text: string, domain: OyiDomain | null): SemanticConstra
   return constraints;
 }
 
+export function parseContextualMessageReply(raw:string){
+ const match=raw.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?/i,"").match(/^reply to (?:the )?(first|second|third|fourth|fifth|that|this) message:\s*([\s\S]{1,2000})$/i);
+ return match&&match[2].trim()?{reference:match[1].toLowerCase(),body:match[2].trim()}:null;
+}
+
 export function namedConversationRead(raw: string): string | null {
  const text=raw.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?/i,"");
  const match=text.match(/^(?:show(?: me)?|summari[sz]e|review)\s+(?:my\s+)?(?:recent\s+)?conversation\s+with\s+([^\n.!?:;]{1,120})[?.!]?$/i);
@@ -135,11 +140,12 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const inboxDomain: OyiDomain | null = inboxRead && /\bnotifications?\b/i.test(inboxText) ? "notifications" :
     inboxRead && (namedConversationRead(inboxText) || /\b(?:(?:unread|new|recent|latest) messages?|messages? (?:are )?(?:unread|new))\b/i.test(inboxText)) ? "messages" : null;
   const notificationAck = !isBusinessDomain(normalized.domain) && /^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText);
-  const messageSend = /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
+  const contextualReply = !isBusinessDomain(normalized.domain) && Boolean(parseContextualMessageReply(inboxText));
+  const messageSend = contextualReply || /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
   const sceneOperation = !isBusinessDomain(normalized.domain) ? sceneMutationOperation(normalized.raw_text) : null;
   const visitorCreate = !isBusinessDomain(normalized.domain) && visitorCreateIntent(normalized.raw_text);
   const visitorDecision = !isBusinessDomain(normalized.domain) ? parseVisitorDecision(normalized.raw_text) : null;
-  const statusTarget = !isBusinessDomain(normalized.domain) && !sceneOperation && !automationOperation && !maintenance ? explicitDeviceStatusQuestion(normalized.raw_text) : null;
+  const statusTarget = !contextualReply && !isBusinessDomain(normalized.domain) && !sceneOperation && !automationOperation && !maintenance ? explicitDeviceStatusQuestion(normalized.raw_text) : null;
   const telemetry = !isBusinessDomain(normalized.domain) ? utilityTelemetryIntent(normalized.raw_text) : null;
   const communityInteraction=parseCommunityInteraction(normalized.raw_text);
   const communityPublish=communityPublishIntent(normalized.raw_text);

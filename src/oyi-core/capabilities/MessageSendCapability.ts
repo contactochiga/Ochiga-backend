@@ -1,3 +1,5 @@
+import { parseContextualMessageReply } from "../interpretation/SemanticFrameParser";
+import { loadThreadResultSetContext } from "../context/resultSetContext";
 import type { CapabilityContext, CapabilityModule } from "../contracts/capability";
 import type { DomainResult } from "../contracts/domainResult";
 import type { OyiAction } from "../contracts/action";
@@ -20,9 +22,9 @@ export function parseDirectMessage(text:string){
  return match&&match[1].trim()&&match[2].trim()?{recipient:match[1].trim(),body:match[2].trim()}:null;
 }
 async function draft(context:CapabilityContext):Promise<DomainResult>{
- const s=scope(context),parsed=parseDirectMessage(context.input.message||"");
+ const s=scope(context),parsed=parseDirectMessage(context.input.message||""),reply=parseContextualMessageReply(context.input.message||"");
  if(!s||context.resolvedTurn.scope.home_id!==s.homeId||context.resolvedTurn.scope.estate_id!==s.estateId)return result("permission_restricted","Select an authorized home first.");
- if(!parsed)return result("answered","Specify the recipient and message, for example: Send a message to Jane: I will be home soon. Nothing has been sent.");
+ if(!parsed&&!reply)return result("answered","Specify the recipient and message, for example: Send a message to Jane: I will be home soon. Nothing has been sent.");
  try{
   const home=await supabaseAdmin.from("homes").select("id").eq("id",s.homeId).eq("estate_id",s.estateId).maybeSingle();
   const members=await supabaseAdmin.from("home_memberships").select("user_id").eq("home_id",s.homeId).eq("status","active").limit(201);
@@ -33,24 +35,41 @@ async function draft(context:CapabilityContext):Promise<DomainResult>{
   if(!ids.length)return result("answered","No other active household member was found.");
   const peers=await supabaseAdmin.from("users").select("id,username,full_name").eq("estate_id",s.estateId).in("id",ids);
   if(peers.error)return result("unavailable","Recipient records are unavailable.");
-  const name=parsed.recipient.toLowerCase();
-  const matches=(peers.data||[]).filter(p=>[p.username,p.full_name].some(n=>String(n||"").trim().toLowerCase()===name));
+  let referencedThread:string|null=null, referencedPeer:string|null=null;
+  if(reply){
+   const conversationId=context.input.thread_id;
+   if(!conversationId)return result("answered","First show your recent messages in this conversation.");
+   const owned=await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",conversationId).eq("user_id",s.actorId).eq("surface","consumer").eq("estate_id",s.estateId).eq("home_id",s.homeId).maybeSingle();
+   if(owned.error||!owned.data)return result("permission_restricted","Conversation scope could not be verified.");
+   const active=await loadThreadResultSetContext(conversationId);
+   if(active?.domain!=="messages"||active.source_thread_id!==conversationId||!Number.isFinite(Date.parse(active.created_at))||Date.now()-Date.parse(active.created_at)>600000)return result("answered","Show your recent messages again before replying.");
+   const ordinal=["first","second","third","fourth","fifth"].indexOf(reply.reference);
+   const ref=ordinal>=0?active.object_refs[ordinal]:active.selected_object_ref||(active.object_refs.length===1?active.object_refs[0]:null);
+   if(!ref||ref.object_type!=="direct_message")return result("answered","Select exactly one incoming message before replying.");
+   const original=await supabaseAdmin.from("dm_messages").select("id,thread_id,sender_id").eq("id",ref.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("is_hidden",false).neq("sender_id",s.actorId).maybeSingle();
+   if(original.error||!original.data)return result("unavailable","That message is no longer available.");
+   referencedThread=String(original.data.thread_id);referencedPeer=String(original.data.sender_id);
+  }
+  const name=parsed?.recipient.toLowerCase();
+  const matches=(peers.data||[]).filter(p=>reply?String(p.id)===referencedPeer:[p.username,p.full_name].some(n=>String(n||"").trim().toLowerCase()===name));
   if(matches.length!==1)return result("answered","I could not identify exactly one active household member with that name. Use Messages to select the recipient.");
   const peer=matches[0],pair=[s.actorId,peer.id].sort();
   const threads=await supabaseAdmin.from("dm_threads").select("id").eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("kind","direct").eq("is_archived",false).eq("user_a_id",pair[0]).eq("user_b_id",pair[1]).limit(2);
   if(threads.error)return result("unavailable","Conversation records are unavailable.");
   if(threads.data?.length!==1)return result("answered","Open Messages and start a conversation with this resident first. Nothing has been sent.");
   const threadId=String(threads.data[0].id);
+  if(reply&&threadId!==referencedThread)return result("permission_restricted","The referenced conversation is no longer available.");
   const threadMembers=await supabaseAdmin.from("dm_thread_members").select("user_id,muted_until").eq("thread_id",threadId).eq("home_id",s.homeId).eq("estate_id",s.estateId).eq("is_active",true);
   if(threadMembers.error)return result("unavailable","Conversation membership could not be verified.");
   if(threadMembers.data?.length!==2||!threadMembers.data.some(m=>m.user_id===peer.id)||!threadMembers.data.some(m=>m.user_id===s.actorId&&(!m.muted_until||Date.parse(m.muted_until)<=Date.now())))return result("permission_restricted","This conversation is not currently available.");
   const target={object_type:"message_thread",canonical_id:threadId,label:String(peer.full_name||peer.username),estate_id:s.estateId,home_id:s.homeId};
-  const state={peer_id:peer.id,body:parsed.body,message_id:randomUUID()};
+  const body=reply?.body||parsed?.body||"";
+  const state={peer_id:peer.id,body,message_id:randomUUID()};
   const workflow=await workflowService.create({...context.resolvedTurn,capability_key:messageSendKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+10*60_000).toISOString()});
   const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:messageSendKey,requestedState:state});
   if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent action is already pending.");
   await workflowService.attachAction(workflow,action.action_id);
-  return {status:"awaiting_confirmation",answer:"Send this message to "+target.label+"? "+parsed.body,actions:[{action_type:"approval",label:"Send message",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:messageSendKey,target_id:threadId,target_type:target.object_type,label:target.label,title:"Send message",summary:parsed.body,command:messageSendKey,confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
+  return {status:"awaiting_confirmation",answer:"Send this message to "+target.label+"? "+body,actions:[{action_type:"approval",label:"Send message",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:messageSendKey,target_id:threadId,target_type:target.object_type,label:target.label,title:"Send message",summary:body,command:messageSendKey,confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
  }catch{return result("unavailable","I could not safely prepare the message. Nothing was sent.");}
 }
 export class MessageSendAdapter implements OyiDomainActionAdapter{

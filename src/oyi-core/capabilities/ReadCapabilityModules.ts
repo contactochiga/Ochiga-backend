@@ -365,7 +365,13 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
           const preview = body ? body.slice(0,300) + (body.length > 300 ? "…" : "") : "[No text preview; open Messages to view]";
           return (i+1) + ". " + (names.get(row.sender_id) || "Sender unavailable") + ": " + JSON.stringify(preview);
         });
-        return [fact("Latest incoming messages (up to five, newest first):\n" + lines.join("\n") + "\nNothing was marked as read.", true)];
+        const summary=fact("Latest incoming messages (up to five, newest first):\n" + lines.join("\n") + "\nNothing was marked as read.", true);
+        const refs=messages.map(row=>evidenceFromFact({
+          ...factsFromEvidence([summary])[0],fact_id:"message-ref:"+row.id,
+          object:{object_type:"direct_message",canonical_id:String(row.id),label:names.get(row.sender_id)||"Sender unavailable"},
+          statement:"Incoming message reference",value:null,occurred_at:row.created_at
+        }));
+        return [summary,...refs];
       }
       let unread = 0, unreadThreads = 0;
       const scoped = rows.filter(row=>authorized.has(row.thread_id));
@@ -408,9 +414,11 @@ function communicationReadModule(domain: "messages" | "notifications") {
       && !/\b(?:delete|remove|clear|dismiss|acknowledge|mark|send|reply|archive|mute|unsubscribe)\b/i.test(frame.normalizedText)
       && (domain==="notifications" || Boolean(namedConversationRead(frame.rawText)) || /\b(?:unread|new|recent|latest)\b|\bhow many\b/i.test(frame.normalizedText)),
     collect: context=>communicationEvidence(context,domain),
-    answer: (_context,evidence)=>{
-      const fact=factsFromEvidence(evidence)[0];
-      return {status:!fact?"permission_restricted":fact.truth_state==="unavailable"?"unavailable":"answered",answer:fact?.statement||"Select an authorized home to review this information.",presentation_policy:resultPresentation("text")};
+    answer: (context,evidence)=>{
+      const facts=factsFromEvidence(evidence);
+      const fact=facts[0];
+      const resultSet=domain==="messages"?buildResultSetContext({domain,capabilityKey:"messages.unread.read",operation:"list",facts:facts.filter(f=>f.object?.object_type==="direct_message"),contract:{conversation_request_id:context.resolvedTurn.request_id,thread_id:context.input.thread_id||null,temporal_scope:requestContract(context).temporal_scope},message:context.input.message||""}):null;
+      return {status:!fact?"permission_restricted":fact.truth_state==="unavailable"?"unavailable":"answered",answer:fact?.statement||"Select an authorized home to review this information.",presentation_policy:resultPresentation("text"),...(resultSet?{metadata:{result_set:resultSet}}:{})};
     },
     primary:"text",
   });
