@@ -368,4 +368,23 @@ await check("maintenance named subject switches across records with fresh scoped
   }finally{fakeSupabase.db.maintenance_requests=fakeSupabase.db.maintenance_requests.filter(r=>!["mr-light","mr-fan","mr-other"].includes(r.id));}
 });
 console.log("oyi-programme2-room-home-intelligence-smoke passed");
+
+// Current-state coverage cannot silently treat stale evidence as verified.
+{
+ const {coverageFromContributors,overallStateFor,coverageGapClause}=await import("./../dist/oyi-core/domains/roomHome/aggregateContract.js");
+ const {buildAggregateSummary}=await import("./../dist/oyi-core/domains/roomHome/roomHomeAnswers.js");
+ const stale={domain:"devices",status:"stale",attention_items:[]};
+ const unavailable={domain:"security",status:"unavailable",attention_items:[]};
+ const coverage=coverageFromContributors([stale,unavailable]);
+ assert.equal(coverage.answered,0);
+ assert.equal(coverage.degraded,1);
+ assert.equal(overallStateFor("none",coverage),"partial");
+ assert.match(coverageGapClause([stale]),/device/);
+ const result={scope_type:"home",scope_ref:{label:"home"},status:"unavailable",overall_state:"partial",attention_items:[],contributors:[stale,unavailable]};
+ assert.match(buildAggregateSummary(result),/cannot establish the current condition/);
+ assert.doesNotMatch(buildAggregateSummary(result),/stable|normal|no issues/i);
+ assert.equal(overallStateFor("critical",coverage),"critical");
+ console.log("PASS stale and unavailable cross-module coverage truth");
+}
+
 process.exit(0);
