@@ -1,3 +1,4 @@
+import { facilityContactIds } from "../../controllers/messagesController";
 import { namedConversationRead } from "../interpretation/SemanticFrameParser";
 import { buildResultSetContext } from "../context/resultSetContext";
 import { isMaintenanceLifecycleFollowUp } from "../domains/maintenance/maintenanceTargetResolver";
@@ -310,10 +311,25 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
       const rows = members.data || [];
       if (rows.length > 200) return [fact("There are more than 200 conversations; I cannot verify a complete unread count.", false)];
       if (!rows.length) return [fact("You have no active conversations in this home.", true)];
-      const threads = await supabaseAdmin.from("dm_threads").select("id")
+      const threads = await supabaseAdmin.from("dm_threads").select("id,kind,user_a_id,user_b_id")
         .eq("estate_id", estate).eq("home_id", home).eq("is_archived", false).in("id", rows.map(row=>row.thread_id));
       if (threads.error) throw threads.error;
-      const authorized = new Set((threads.data || []).map(row=>row.id));
+      const homeMembers=await supabaseAdmin.from("home_memberships").select("user_id").eq("home_id",home).eq("status","active");
+      if(homeMembers.error)throw homeMembers.error;
+      const homeIds=new Set((homeMembers.data||[]).map(row=>String(row.user_id)));
+      const candidates=(threads.data||[]).filter(row=>row.kind==="direct"&&row.user_a_id!==row.user_b_id&&(row.user_a_id===actor.id||row.user_b_id===actor.id));
+      const peerFor=(row:typeof candidates[number])=>String(row.user_a_id===actor.id?row.user_b_id:row.user_a_id);
+      const facilityIds=await facilityContactIds(estate,Array.from(new Set(candidates.map(peerFor).filter(id=>!homeIds.has(id)))));
+      const authorized=new Set<string>();
+      for(const thread of candidates){
+        const peer=peerFor(thread);
+        if(!homeIds.has(peer)&&!facilityIds.has(peer))continue;
+        const participants=await supabaseAdmin.from("dm_thread_members").select("user_id").eq("thread_id",thread.id).eq("estate_id",estate).eq("home_id",home).eq("is_active",true);
+        if(participants.error)throw participants.error;
+        const ids=new Set((participants.data||[]).map(row=>String(row.user_id)));
+        if(ids.size===2&&ids.has(actor.id)&&ids.has(peer))authorized.add(thread.id);
+      }
+      // Group messages are not included until their participant policy is defined.
       const prompt = context.input.message || "";
       const namedPeer = namedConversationRead(prompt);
       const wantsSummary = /^(?:oyi[,:]?\s*)?(?:please\s+)?summari[sz]e\b/i.test(prompt.trim());
