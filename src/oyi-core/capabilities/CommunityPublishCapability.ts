@@ -37,7 +37,8 @@ async function authority(s:Scope){
  return context.home_id===s.homeId&&context.estate_id===s.estateId&&hasPermission(actor,"community.write")?{actor,context}:null;
 }
 const result=(status:DomainResult["status"],answer:string):DomainResult=>({status,answer,presentation_policy:resultPresentation("text")});
-export function communityPublishSummary(body:string,operation=communityPublishKey,label="Community post"){return operation==="community.comment.create"?"Reply to "+label+"? "+body:operation==="community.reaction.like"?"Like "+label+"?":"Publish this resident post to your entire active estate community? "+body;}
+export function communityInteractionLabel(operation:string){return operation==="community.comment.create"?"Reply":operation==="community.reaction.like"?"Like":"Publish";}
+export function communityPublishSummary(body:string,operation:string=communityPublishKey,label="Community post"){return operation==="community.comment.create"?"Reply to "+label+"? "+body:operation==="community.reaction.like"?"Like "+label+"?":"Publish this resident post to your entire active estate community? "+body;}
 async function draft(c:CapabilityContext):Promise<DomainResult>{
  const s=scope(c),parsed=parseCommunityPublish(c.input.message||"");
  if(!s)return result("permission_restricted","Select an authorized home first.");
@@ -46,7 +47,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
  try{
   if(!await authority(s))return result("permission_restricted","Community publication permission could not be verified.");
   let target={object_type:"community_post",canonical_id:randomUUID(),label:"Community post",estate_id:s.estateId,home_id:s.homeId};
-  let state:Record<string,unknown>,operation=communityPublishKey;
+  let state:Record<string,unknown>,operation:string=communityPublishKey;
   if(interaction){
    if(interaction.operation==="community.comment.create"&&!interaction.body)return result("answered","Provide the exact reply after the colon.");
    const threadId=c.input.thread_id;
@@ -72,7 +73,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
   if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent publication is already pending.");
   await workflowService.attachAction(workflow,action.action_id);
   const summary=communityPublishSummary(String(state.body||""),operation,target.label);
-  const label=operation==="community.comment.create"?"Reply":operation==="community.reaction.like"?"Like":"Publish";
+  const label=communityInteractionLabel(operation);
   return {status:"awaiting_confirmation",answer:summary,actions:[{action_type:"approval",label,workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:communityPublishKey,target_id:target.canonical_id,target_type:target.object_type,label:target.label,title:label+" community post",summary,command:operation,confirm_label:label,cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
  }catch{return result("unavailable","I could not prepare the reviewed post. Nothing was published.");}
 }
