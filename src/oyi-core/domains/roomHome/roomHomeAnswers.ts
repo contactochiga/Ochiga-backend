@@ -20,6 +20,11 @@ export function buildAggregateSummary(result: AggregateResult): string {
   const subject = subjectFor(result);
   const parts: string[] = [];
 
+  if (result.status === "unavailable" && !result.attention_items.length) {
+    const gap = coverageGapClause(result.contributors);
+    return ["I cannot establish the current condition of "+(result.scope_type === "home" ? "your home" : subject.toLowerCase())+" from the available evidence.", gap].filter(Boolean).join(" ");
+  }
+
   if (result.overall_state === "critical") {
     parts.push(`${subject} needs immediate attention.`);
   } else if (result.overall_state === "warning") {
@@ -27,7 +32,7 @@ export function buildAggregateSummary(result: AggregateResult): string {
   } else if (result.overall_state === "attention_needed") {
     parts.push(`${subject} is generally stable, but a few things need attention.`);
   } else if (result.overall_state === "partial") {
-    parts.push(`Most things look stable in ${subject === "Your home" ? "your home" : subject.toLowerCase()} from the evidence I can access.`);
+    parts.push(`I have only partial coverage of ${subject === "Your home" ? "your home" : subject.toLowerCase()}.`);
   } else {
     parts.push(`${subject} is generally stable.`);
   }
@@ -40,7 +45,7 @@ export function buildAggregateSummary(result: AggregateResult): string {
       parts.push("Everything else I could verify looks normal.");
     }
   } else if (!stateNeedsAttentionCallout) {
-    parts.push("No issues were found in the evidence I could verify.");
+    if (result.overall_state !== "partial") parts.push("No issues were found in the evidence I could verify.");
   }
 
   const gap = coverageGapClause(result.contributors);

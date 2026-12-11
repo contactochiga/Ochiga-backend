@@ -85,9 +85,9 @@ export function attentionItemsFromContributor(contributor: ContributorSummary): 
 export function coverageFromContributors(contributors: ContributorSummary[]): CoverageSummary {
   const coverage: CoverageSummary = { requested: contributors.length, answered: 0, empty: 0, degraded: 0, unavailable: 0 };
   for (const contributor of contributors) {
-    if (contributor.status === "answered" || contributor.status === "stale") coverage.answered += 1;
+    if (contributor.status === "answered") coverage.answered += 1;
     else if (contributor.status === "empty") coverage.empty += 1;
-    else if (contributor.status === "permission_restricted" || contributor.status === "unsupported") coverage.degraded += 1;
+    else if (contributor.status === "permission_restricted" || contributor.status === "unsupported" || contributor.status === "stale") coverage.degraded += 1;
     else coverage.unavailable += 1;
   }
   return coverage;
@@ -102,7 +102,7 @@ export function overallStateFor(overallSeverity: ContributorSeverity, coverage: 
   if (overallSeverity === "critical") return "critical";
   if (overallSeverity === "warning") return "warning";
   if (overallSeverity === "attention") return "attention_needed";
-  if (coverage.degraded + coverage.unavailable > 0) return "partial";
+  if (coverage.requested === 0 || coverage.degraded + coverage.unavailable > 0) return "partial";
   return "stable";
 }
 
@@ -138,7 +138,7 @@ export function domainLabel(domain: string): string {
 }
 
 export function coverageGapClause(contributors: ContributorSummary[]): string | null {
-  const gaps = contributors.filter((c) => c.status === "unavailable" || c.status === "permission_restricted" || c.status === "unsupported");
+  const gaps = contributors.filter((c) => c.status === "unavailable" || c.status === "permission_restricted" || c.status === "unsupported" || c.status === "stale");
   if (!gaps.length) return null;
   const names = gaps.map((c) => domainLabel(c.domain)).join(", ");
   return gaps.length === 1
