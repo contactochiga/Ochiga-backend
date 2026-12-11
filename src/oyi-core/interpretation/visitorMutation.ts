@@ -52,3 +52,12 @@ export function parseVisitorApproval(message:string):string|null{
  if(!name||/\b(?:and|then|tomorrow|tonight|today|all|everyone|it|them|entry|exit|gate|access code|request|requests)\b/i.test(name))return null;
  return name;
 }
+
+export function parseVisitorDecision(message:string):{operation:"visitor.approve"|"visitor.deny"|"visitor.revoke";name:string}|null{
+ const match=message.trim().replace(/[.!?]+$/,"").match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(approve|deny|revoke)\s+(?:the\s+|my\s+)?visitor(?:\s+(?:pass|access))?\s+(?:for\s+|named\s+|called\s+)?(.+)$/iu);
+ if(!match)return null;
+ const name=parseVisitorApproval("Approve visitor "+match[2]);
+ if(!name||/\b(?:approve|deny|revoke|cancel|extend|open|close|switch|turn|with|before|after)\b/i.test(name))return null;
+ const verb=match[1].toLowerCase();
+ return {operation:verb==="approve"?"visitor.approve":verb==="deny"?"visitor.deny":"visitor.revoke",name};
+}
