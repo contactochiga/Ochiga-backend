@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import type { CapabilityContext, CapabilityModule } from "../contracts/capability";
 import type { DomainResult } from "../contracts/domainResult";
+import type { OyiWorkflow } from "../contracts/workflow";
 import type { OyiAction } from "../contracts/action";
 import type { CanonicalConversationRequestContext } from "../contracts/conversation";
 import type { OyiDomainActionAdapter, DomainActionAdapterExecution } from "../actions/ActionService";
@@ -12,7 +13,7 @@ import type { AuthUser } from "../../middleware/auth";
 import { createGovernedVisitor } from "../../controllers/visitorController";
 import { workflowService, actionService } from "../workflows/defaultWorkflowActionServices";
 import { resultPresentation } from "./ReadCapabilityModules";
-import { parseVisitorCreate } from "../interpretation/visitorMutation";
+import { parseVisitorDraftStart, visitorDraftMissing, visitorDraftInput, type VisitorDraftFields } from "../interpretation/visitorMutation";
 import { randomUUID } from "crypto";
 
 export const visitorCreateKey="visitors.create.confirmed";
@@ -36,23 +37,49 @@ function result(status:DomainResult["status"],answer:string):DomainResult{return
 export function visitorCreateSummary(name:string,phone:string,hours:number){
  return name+" · phone ending "+phone.slice(-4)+" · active immediately after confirmation for "+hours+" hour(s). This creates a real visitor access credential; it does not send an invitation to the visitor or open a gate.";
 }
-async function draft(c:CapabilityContext):Promise<DomainResult>{
+async function draft(c:CapabilityContext,pending:OyiWorkflow|null=null,fields?:VisitorDraftFields):Promise<DomainResult>{
  const s=scope(c);if(!s)return result("permission_restricted","Select your authorised home first.");
- const p=parseVisitorCreate(c.input.message);
- if(!p)return result("answered","Please provide the visitor name, phone number and immediate validity (1–12 hours), for example: Create a visitor pass for James with phone [number] valid for 2 hours. Scheduled arrivals are not supported here yet. No pass was created.");
+ const partial=fields??parseVisitorDraftStart(c.input.message);
+ if(!partial)return result("answered","Please provide the visitor name, phone number and immediate validity (1–12 hours), for example: Create a visitor pass for James with phone [number] valid for 2 hours. Scheduled arrivals are not supported here yet. No pass was created.");
  try{if(!await authority(s))return result("permission_restricted","Your current visitor creation permission could not be verified.");}catch{return result("unavailable","Visitor permission evidence could not be retrieved.");}
+ const missing=visitorDraftMissing(partial);
+ if(missing){
+  const target={object_type:"visitor_access",canonical_id:pending?.target?.canonical_id||randomUUID(),label:"New visitor pass",estate_id:s.estateId,home_id:s.homeId};
+  const workflow=pending?await workflowService.update(pending,{unresolved_inputs:[missing],metadata:{visitor_fields:partial}}):await workflowService.create({...c.resolvedTurn,domain:"visitors",operation:"visitor.create",capability_key:visitorCreateKey,target},"awaiting_clarification",{surface:"consumer",target,unresolved_inputs:[missing],metadata:{visitor_fields:partial},expires_at:new Date(Date.now()+600000).toISOString()});
+  return visitorClarification(workflow,missing);
+ }
+ const p={name:partial.name!,phone:partial.phone!,hours:partial.hours!};
  // A pending equivalent request must not issue two active credentials.
  const existing=await supabaseAdmin.from("visitor_access").select("id").eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("created_by",s.actorId).eq("visitor_phone",p.phone).in("status",["active","pending","approved"]).gt("expires_at",new Date().toISOString()).limit(1);
  if(existing.error)return result("unavailable","Could not verify existing visitor passes.");
  if(existing.data?.length)return result("answered","An unexpired pass already exists for this phone in your home. Review Visitors before creating another.");
- const target={object_type:"visitor_access",canonical_id:randomUUID(),label:p.name,estate_id:s.estateId,home_id:s.homeId};
+ const target={object_type:"visitor_access",canonical_id:pending?.target?.canonical_id||randomUUID(),label:p.name,estate_id:s.estateId,home_id:s.homeId};
  const state={name:p.name,phone:p.phone,hours:p.hours};
- const workflow=await workflowService.create({...c.resolvedTurn,capability_key:visitorCreateKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+600000).toISOString()});
+ const workflow=pending?await workflowService.transition(await workflowService.transition(pending,"ready_for_review",{target,unresolved_inputs:[],metadata:{}}),"awaiting_approval"):await workflowService.create({...c.resolvedTurn,capability_key:visitorCreateKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Date.now()+600000).toISOString()});
  const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"visitor.create",requestedState:state});
  if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent action is already pending.");
  await workflowService.attachAction(workflow,action.action_id);
  const summary=visitorCreateSummary(p.name,p.phone,p.hours);
  return {status:"awaiting_confirmation",answer:"Create this visitor pass? "+summary,actions:[{action_type:"approval",label:"Create visitor",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:visitorCreateKey,target_id:target.canonical_id,target_type:target.object_type,label:p.name,title:"Create visitor",summary,command:"visitor.create",confirm_label:"Create visitor",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
+}
+function visitorClarification(workflow:OyiWorkflow,missing:"name"|"phone"|"hours"):DomainResult{
+ const prompt=missing==="name"?"What is the visitor's name?":missing==="phone"?"What is the visitor's phone number?":"How many hours should the pass remain valid after approval (1–12)?";
+ return {status:"draft",answer:prompt+" No visitor credential has been created.",actions:[],presentation_policy:{...resultPresentation("text"),primary:"clarification",allowed_supporting_blocks:["text","clarification"]},metadata:{workflow_id:workflow.workflow_id,missing_input:missing,expires_at:workflow.expires_at}};
+}
+export async function continueVisitorClarification(c:CapabilityContext,workflow:OyiWorkflow):Promise<DomainResult|null>{
+ if(workflow.capability_key!==visitorCreateKey||workflow.operation!=="visitor.create"||workflow.status!=="awaiting_clarification")return null;
+ const s=scope(c);
+ if(!s||workflow.actor_id!==s.actorId||workflow.surface!=="consumer"||workflow.target?.home_id!==s.homeId||workflow.target?.estate_id!==s.estateId||workflow.thread_id!==(c.input.thread_id||c.resolvedTurn.thread_id)||!workflow.expires_at||!(Date.parse(workflow.expires_at)>Date.now()))return result("permission_restricted","This visitor clarification is no longer valid in your active home.");
+ try{if(!await authority(s))return result("permission_restricted","Your current visitor creation permission could not be verified.");}catch{return result("unavailable","Visitor permission evidence could not be retrieved.");}
+ const fields=workflow.metadata.visitor_fields as VisitorDraftFields|undefined;
+ if(!fields||typeof fields!=="object")return result("unavailable","The visitor draft is unavailable. Start a new request.");
+ const missing=visitorDraftMissing(fields);
+ if(!missing||workflow.unresolved_inputs[0]!==missing)return result("unavailable","The visitor draft is inconsistent. Start a new request.");
+ const message=String(c.input.message||"").trim();
+ if(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:show|list|check|what|why|how|when|who|is|are|can|could|would|turn|switch|buy|pay|send|create|report|open|close|cancel|confirm|yes|no|continue|resume|delete|approve|reject)\b/i.test(message))return null;
+ const supplied=visitorDraftInput(missing,message);
+ if(!supplied)return visitorClarification(workflow,missing);
+ return draft(c,workflow,{...fields,...supplied});
 }
 function validAction(a:OyiAction,s:Scope){
  const p=a.requested_state as {name?:unknown;phone?:unknown;hours?:unknown}|null;
