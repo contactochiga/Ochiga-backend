@@ -44,3 +44,11 @@ export function parseVisitorDraftStart(message:string):VisitorDraftFields|null{
  if(!match[1])return {};
  return visitorDraftInput("name",match[1]);
 }
+
+/** Exact named approval only; do not interpret entry, extension or revocation as approval. */
+export function parseVisitorApproval(message:string):string|null{
+ const m=message.trim().replace(/[.!?]+$/,"").match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?approve\s+(?:the\s+|my\s+)?visitor(?:\s+pass)?\s+(?:for\s+|named\s+|called\s+)?([\p{L}][\p{L} .'-]{0,79})$/iu);
+ const name=m?.[1]?.trim();
+ if(!name||/\b(?:and|then|tomorrow|tonight|today|all|everyone|it|them|entry|exit|gate|access code|request|requests)\b/i.test(name))return null;
+ return name;
+}
