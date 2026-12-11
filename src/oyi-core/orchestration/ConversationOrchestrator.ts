@@ -1,7 +1,7 @@
 import { utilityTelemetryUnavailable } from "../interpretation/utilityTelemetryIntent";
 import { factsFromEvidence } from "../capabilities/ReadCapabilityModules";
 import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp, maintenanceContextSubject, resolveMaintenanceContextSubject } from "../domains/maintenance/maintenanceTargetResolver";
-import { visitorCreateKey, buildConsumerVisitorCreateCapability, ConsumerVisitorCreateAdapter, visitorCreateSummary } from "../capabilities/ConsumerVisitorCreateCapability";
+import { visitorCreateKey, buildConsumerVisitorCreateCapability, ConsumerVisitorCreateAdapter, visitorCreateSummary, continueVisitorClarification } from "../capabilities/ConsumerVisitorCreateCapability";
 import { buildDeviceFollowUpAnswer } from "../presentation/deviceFollowUpAnswer";
 import { isConfirmationText } from "../interpretation/confirmationText";
 import type { ConversationProgressEvent } from "../presentation/conversationProgress";
@@ -3674,7 +3674,9 @@ export class ConversationOrchestrator {
       if (workflowCapability) {
         let continuation: DomainResult | null = null;
         const workflowContext = { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "durable_workflow_continuation") };
-        if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
+        if (activeWorkflow.capability_key === visitorCreateKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message) && !isConfirmationText(context.input.message)) {
+          continuation = await continueVisitorClarification(workflowContext, activeWorkflow);
+        } else if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
           continuation = await continueAutomationClarification(workflowContext, activeWorkflow);
         } else if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
           continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer);
