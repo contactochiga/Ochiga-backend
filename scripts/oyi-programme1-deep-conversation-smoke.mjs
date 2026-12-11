@@ -617,5 +617,20 @@ await check("consumer generic follow-up requires active home membership", async 
     assert.doesNotMatch(response.answer || "", /AC not cooling/);
   } finally { fakeSupabase.db.home_memberships = members; }
 });
+await check("Consumer evidence expiry is not renewed by filtering or narrowing", async () => {
+  const list = await run("What maintenance issues are open?");
+  const row = fakeSupabase.db.oyi_conversation_threads.find(r=>r.id===list.thread_id);
+  const set = row.metadata.result_sets.maintenance;
+  const now = Date.now();
+  assert.equal(resultSetModule.consumerResultSetFresh({...set,evidence_created_at:new Date(now-30*60*1000).toISOString()},now),true);
+  assert.equal(resultSetModule.consumerResultSetFresh({...set,evidence_created_at:new Date(now+1).toISOString()},now),false);
+  const expired = {...set,evidence_created_at:new Date(now-31*60*1000).toISOString()};
+  const narrowed = resultSetModule.narrowedResultSetContext(expired,expired.object_refs[0],{contract:{conversation_request_id:"test",thread_id:list.thread_id,temporal_scope:null},message:"first"});
+  assert.equal(resultSetModule.consumerResultSetFresh(narrowed,now),false);
+  row.metadata.result_sets.maintenance = expired;
+  const response=await run("Show only the high priority ones.",list.thread_id);
+  assert.match(response.answer,/reference has expired/i);
+  assert.doesNotMatch(response.answer,/AC not cooling/);
+});
 console.log("oyi-programme1-deep-conversation-smoke passed");
 process.exit(0);
