@@ -1,3 +1,4 @@
+import { canonicalRole } from "../core/foundation/permissions";
 import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { NotificationService } from "../services/NotificationService";
@@ -108,6 +109,35 @@ async function userIdsForHome(homeId: string) {
   return new Set((data || []).map((row: any) => clean(row.user_id)).filter(Boolean));
 }
 
+// Both the current account role and an active estate membership must authorize
+// Facility contact. A client surface hint or legacy estate_id alone is insufficient.
+async function facilityContactIds(estateId: string, candidates: string[]): Promise<Set<string>> {
+  if (!candidates.length) return new Set();
+  const [users,memberships] = await Promise.all([
+    supabaseAdmin.from("users").select("id,role").eq("estate_id",estateId).in("id",candidates),
+    supabaseAdmin.from("estate_memberships").select("user_id,role").eq("estate_id",estateId).eq("status","active").in("user_id",candidates),
+  ]);
+  if(users.error || memberships.error) throw users.error || memberships.error;
+  const allowed = (role:unknown) => ["estate_admin","facility_manager"].includes(canonicalRole(String(role||"")));
+  const active = new Set((memberships.data||[]).filter(row=>allowed(row.role)).map(row=>String(row.user_id)));
+  return new Set((users.data||[]).filter(row=>allowed(row.role)&&active.has(String(row.id))).map(row=>String(row.id)));
+}
+async function sharedFacilityThreadAllowed(estateId:string, thread:any, actorId:string, asFacility:boolean) {
+  const homeId=clean(thread.home_id);
+  const a=clean(thread.user_a_id),b=clean(thread.user_b_id);
+  if(!homeId||thread.kind!=="direct"||!a||!b||a===b||![a,b].includes(actorId))return false;
+  const peerId=a===actorId?b:a;
+  const facilityId=asFacility?actorId:peerId;
+  const residentId=asFacility?peerId:actorId;
+  const [contacts,homeUsers,home,members]=await Promise.all([
+    facilityContactIds(estateId,[facilityId]),userIdsForHome(homeId),
+    supabaseAdmin.from("homes").select("id").eq("id",homeId).eq("estate_id",estateId).maybeSingle(),
+    supabaseAdmin.from("dm_thread_members").select("user_id").eq("thread_id",thread.id).eq("estate_id",estateId).eq("home_id",homeId).eq("is_active",true),
+  ]);
+  if(home.error||members.error)throw home.error||members.error;
+  const ids=new Set((members.data||[]).map(row=>String(row.user_id)));
+  return Boolean(home.data?.id && contacts.has(facilityId)&&homeUsers.has(residentId)&&!homeUsers.has(facilityId)&&ids.size===2&&ids.has(a)&&ids.has(b));
+}
 async function assertThreadInActiveScope(req: Request, user: any, thread: any) {
   const { estateId, homeId } = requestScope(req, user);
   if (!estateId || String(thread?.estate_id || "") !== estateId) {
@@ -115,13 +145,22 @@ async function assertThreadInActiveScope(req: Request, user: any, thread: any) {
     throw err;
   }
   const threadHomeId = clean(thread?.home_id);
-  if (threadHomeId !== homeId) {
+  const facilitySurface = req.oisContext?.surface === "facility";
+  const shared = facilitySurface && threadHomeId && (!homeId || threadHomeId===homeId)
+    ? await sharedFacilityThreadAllowed(estateId,thread,String(user.id),true) : false;
+  if (threadHomeId !== homeId && !shared) {
     throw Object.assign(new Error("Thread is outside the selected home"), { statusCode: 403 });
   }
-  if (homeId) await assertActiveHomeMembership(String(user.id), estateId, homeId);
+  if (homeId && !shared) await assertActiveHomeMembership(String(user.id), estateId, homeId);
+  if (homeId && !shared && thread.kind==="direct") {
+    const peerId=clean(thread.user_a_id)===String(user.id)?clean(thread.user_b_id):clean(thread.user_a_id);
+    const homeUsers=await userIdsForHome(homeId);
+    if(!homeUsers.has(peerId)&&!await sharedFacilityThreadAllowed(estateId,thread,String(user.id),false))
+      throw Object.assign(new Error("Conversation participant is no longer authorized"),{statusCode:403});
+  }
   const member = await getMember(String(thread.id), String(user.id));
   if (member.error) throw member.error;
-  if (!member.data?.id || clean(member.data.estate_id) !== estateId || clean(member.data.home_id) !== homeId) {
+  if (!member.data?.id || clean(member.data.estate_id) !== estateId || clean(member.data.home_id) !== threadHomeId) {
     throw Object.assign(new Error("Not an active member of this conversation scope"), { statusCode: 403 });
   }
 }
@@ -247,7 +286,8 @@ export async function listResidents(req: Request, res: Response) {
   if (homeId) {
     try {
       const scopedUsers = await userIdsForHome(homeId);
-      items = items.filter((u) => scopedUsers.has(String(u.id)));
+      const contacts = req.oisContext?.surface==="consumer" ? await facilityContactIds(estateId,items.map(u=>String(u.id))) : new Set<string>();
+      items = items.filter((u) => scopedUsers.has(String(u.id)) || contacts.has(String(u.id)));
     } catch (e: any) {
       return res.status(500).json({ error: e?.message || "Failed to resolve home residents" });
     }
@@ -299,7 +339,12 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
   }
   if (homeId) {
     const scopedUsers = await userIdsForHome(homeId);
-    if (!scopedUsers.has(peerUserId)) return res.status(403).json({ error: "Resident is not in the selected home" });
+    if (!scopedUsers.has(peerUserId)) {
+      try {
+        const contacts=req.oisContext?.surface==="consumer"?await facilityContactIds(estateId,[peerUserId]):new Set<string>();
+        if(!contacts.has(peerUserId))return res.status(403).json({error:"Recipient is not authorized for this home"});
+      }catch{return res.status(503).json({error:"Facility contact authorization unavailable"});}
+    }
   }
 
   const { userA, userB } = normalizePair(String(user.id), String(peerUserId));
@@ -318,6 +363,8 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
     return res.status(500).json({ error: existing.error.message });
   }
   if (existing.data?.id) {
+    try { await assertThreadInActiveScope(req,user,existing.data); }
+    catch(error:any){return res.status(error?.statusCode||503).json({error:"Existing conversation is not authorized"});}
     return res.json({ ok: true, thread: existing.data });
   }
 
@@ -373,7 +420,8 @@ export async function listInbox(req: Request, res: Response) {
     .eq("is_active", true)
     .order("joined_at", { ascending: false })
     .limit(200);
-  membershipQuery = homeId ? membershipQuery.eq("home_id", homeId) : membershipQuery.is("home_id", null);
+  const facilityInbox=req.oisContext?.surface==="facility"&&!homeId;
+  if(!facilityInbox) membershipQuery = homeId ? membershipQuery.eq("home_id", homeId) : membershipQuery.is("home_id", null);
   const { data: memberships, error: memErr } = await membershipQuery;
 
   if (memErr) return res.status(500).json({ error: memErr.message });
@@ -387,10 +435,17 @@ export async function listInbox(req: Request, res: Response) {
     .eq("estate_id", estateId)
     .eq("is_archived", false)
     .order("last_message_at", { ascending: false, nullsFirst: false });
-  threadQuery = homeId ? threadQuery.eq("home_id", homeId) : threadQuery.is("home_id", null);
-  const { data: threads, error: tErr } = await threadQuery;
+  if(!facilityInbox) threadQuery = homeId ? threadQuery.eq("home_id", homeId) : threadQuery.is("home_id", null);
+  const { data: candidates, error: tErr } = await threadQuery;
 
   if (tErr) return res.status(500).json({ error: tErr.message });
+  const threads:any[]=[];
+  try {
+    for(const thread of candidates||[]){
+      try{await assertThreadInActiveScope(req,user,thread);threads.push(thread);}
+      catch(error:any){if(error?.statusCode!==403)throw error;}
+    }
+  }catch{return res.status(503).json({error:"Conversation authorization unavailable"});}
   const scopedThreadIds = (threads || []).map((thread: any) => String(thread.id));
   if (!scopedThreadIds.length) return res.json({ threads: [] });
 
