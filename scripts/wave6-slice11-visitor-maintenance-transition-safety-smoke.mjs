@@ -148,6 +148,9 @@ async function main() {
       visitorRow("v-approve-ok"),
       visitorRow("v-governed-snapshot"),
       visitorRow("v-governed-fresh"),
+      visitorRow("v-governed-revoke", {status:"approved"}),
+      visitorRow("v-governed-deny"),
+      visitorRow("v-governed-entered", {status:"entered"}),
       visitorRow("v-deny-ok"),
       visitorRow("v-race-1"),
       visitorRow("v-idem"),
@@ -231,6 +234,28 @@ async function main() {
     const res=mockRes();
     await visitorController.approveGovernedVisitor(mockReq({params:{id:freshId},...ctxFor(residentA)}),res,{estate_id:fresh.estate_id,home_id:fresh.home_id,visitor_name:fresh.visitor_name,status:fresh.status,expires_at:fresh.expires_at});
     check("governed approval applies exact reviewed snapshot",res.statusCode===200 && mock.snapshot("visitor_access",freshId).status==="approved",res.body);
+  }
+
+  {
+    const snapshotFor = row => ({estate_id:row.estate_id,home_id:row.home_id,visitor_name:row.visitor_name,status:row.status,expires_at:row.expires_at});
+    const id="v-governed-revoke";
+    const snapshot=snapshotFor(mock.snapshot("visitor_access",id));
+    const before=publishCount;
+    const stale=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id},...ctxFor(residentA)}),stale,{...snapshot,status:"active"});
+    check("governed revocation rejects stale reviewed status",stale.statusCode===409&&mock.snapshot("visitor_access",id).status==="approved");
+    check("stale revocation emits no activity",publishCount===before);
+    const res=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id},...ctxFor(residentA)}),res,snapshot);
+    check("governed revocation transitions approved unused pass to denied",res.statusCode===200&&mock.snapshot("visitor_access",id).status==="denied",res.body);
+    const denyId="v-governed-deny";
+    const denial=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id:denyId},...ctxFor(residentA)}),denial,snapshotFor(mock.snapshot("visitor_access",denyId)));
+    check("governed denial transitions active pass to denied",denial.statusCode===200&&mock.snapshot("visitor_access",denyId).status==="denied",denial.body);
+    const usedId="v-governed-entered";
+    const used=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id:usedId},...ctxFor(residentA)}),used,snapshotFor(mock.snapshot("visitor_access",usedId)));
+    check("governed revocation cannot overwrite physical entry",used.statusCode===409&&mock.snapshot("visitor_access",usedId).status==="entered",used.body);
   }
 
   console.log("\n=== VISITOR: 3/4/12 approve vs deny concurrency -- exactly one wins ===");
