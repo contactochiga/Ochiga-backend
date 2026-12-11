@@ -122,5 +122,27 @@ assert.equal(writes,beforeCreate+1);
 assert.equal(db.maintenance_request_timeline.filter(t=>t.maintenance_request_id===createAction.target.canonical_id&&t.action==="maintenance_created").length,1);
 assert.equal((await workflowService.advanceToTerminal(await workflowService.get(creation.metadata.workflow_id),created)).status,"completed");
 assert.notEqual(parseSemanticFrame("Show my maintenance requests").operation,"maintenance.request.create");
+const {maintenanceDraftDetails,maintenanceCreationMatches}=await import("../dist/oyi-core/domains/maintenance/maintenanceDraftDetails.js");
+assert.deepEqual(maintenanceDraftDetails("Kitchen sink leaking. High priority"),{category:"water",priority:"high",priorityConflict:false});
+assert.equal(maintenanceDraftDetails("Socket broken, priority: low").category,"electricity");
+assert.equal(maintenanceDraftDetails("Socket broken, priority: low").priority,"low");
+assert.equal(maintenanceDraftDetails("Air conditioner broken").category,"hvac");
+assert.equal(maintenanceDraftDetails("Generator broken").category,"generator");
+assert.equal(maintenanceDraftDetails("Water leaking near electrical socket").category,"general");
+assert.equal(maintenanceDraftDetails("Low priority, high priority").priorityConflict,true);
+const stored=db.maintenance_requests.find(r=>r.id===createAction.target.canonical_id);
+assert.equal(maintenanceCreationMatches(stored,createAction.requested_state),true);
+for(const [field,bad] of [["description","different"],["category","general"],["priority","high"],["room_id",null]]){
+ const prior=stored[field];stored[field]=bad;
+ assert.equal((await createAdapter.verify(createAction,{status:"provider_accepted",result:{}})).status,"unobservable",field);
+ stored[field]=prior;
+}
+assert.equal((await createAdapter.verify(createAction,{status:"provider_accepted",result:{}})).status,"confirmed");
+const duplicateRoom={...db.rooms[0],id:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"};db.rooms.push(duplicateRoom);
+const ambiguous=await capability.createDraft({...createContext,resolvedTurn:{...createContext.resolvedTurn,request_id:"ambiguous-room",thread_id:"ambiguous-room"}});
+assert.equal(ambiguous.status,"answered");
+assert.match(ambiguous.answer,/More than one room/);
+assert.equal(writes,beforeCreate+1);
+db.rooms.pop();
 console.log("Maintenance conversational execution regression passed");
 process.exit(0);
