@@ -53,7 +53,12 @@ export function parseVisitorApproval(message:string):string|null{
  return name;
 }
 
-export function parseVisitorDecision(message:string):{operation:"visitor.approve"|"visitor.deny"|"visitor.revoke";name:string}|null{
+export function parseVisitorDecision(message:string):{operation:"visitor.approve"|"visitor.deny"|"visitor.revoke"|"visitor.extend";name:string;hours?:number}|null{
+ const extension=message.trim().replace(/[.!?]+$/,"").match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?extend\s+(?:the\s+|my\s+)?visitor(?:\s+pass)?\s+(?:for\s+)?(.+?)\s+by\s+(\d{1,2})\s+hours?$/iu);
+ if(extension){
+  const name=parseVisitorApproval("Approve visitor "+extension[1]),hours=Number(extension[2]);
+  return name&& !/\b(?:approve|deny|revoke|cancel|extend|open|close|switch|turn|with|before|after)\b/i.test(name)&&hours>=1&&hours<=12?{operation:"visitor.extend",name,hours}:null;
+ }
  const match=message.trim().replace(/[.!?]+$/,"").match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(approve|deny|revoke)\s+(?:the\s+|my\s+)?visitor(?:\s+(?:pass|access))?\s+(?:for\s+|named\s+|called\s+)?(.+)$/iu);
  if(!match)return null;
  const name=parseVisitorApproval("Approve visitor "+match[2]);
