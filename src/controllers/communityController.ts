@@ -372,7 +372,32 @@ export async function postCommunityAnnouncement(input: {
   return data;
 }
 
+export function governedCommunityTextMatches(row:any,expected:{postId:string;actorId:string;estateId:string;title:string;body:string}):boolean{
+  return !!row&&row.id===expected.postId&&row.author_id===expected.actorId&&row.estate_id===expected.estateId&&row.title===expected.title&&row.body===expected.body&&row.category==="resident"&&row.status==="active"&&row.audience_type==="all_estate"&&!row.audience_ref&&!row.scheduled_at&&!row.is_pinned;
+}
 export async function createPost(req: Request, res: Response) {
+  return createCommunityPostRecord(req,res);
+}
+// Server-only entry point. The supplied identity belongs to a reviewed action,
+// never to an HTTP request body. Ordinary REST publishing remains unchanged.
+export async function createGovernedCommunityPost(req:Request,res:Response,postId:string){
+  const user=req.user as any;
+  const estateId=String(req.oisContext?.estate_id||"");
+  const body=typeof req.body?.body==="string"?req.body.body.trim():"";
+  if(!user?.id||!estateId||!hasPermission(user,"community.write")||!await hasEstateAccess(user,estateId))return res.status(403).json({error:"Community publication authority denied"});
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(postId)||!body||body.length>2000||body.startsWith("__OYI_POST_V1__:"))return res.status(400).json({error:"Invalid reviewed text publication"});
+  const title=body.slice(0,80).trim();
+  const expected={postId,actorId:String(user.id),estateId,title,body};
+  const prior=await supabaseAdmin.from("community_posts").select("*").eq("id",postId).maybeSingle();
+  if(prior.error)return res.status(503).json({error:"Publication persistence unavailable"});
+  if(prior.data){
+    if(!governedCommunityTextMatches(prior.data,expected))return res.status(409).json({error:"Reviewed publication identity changed"});
+    return res.json(normalizePostOutput(prior.data));
+  }
+  const constrained={user,oisContext:req.oisContext,body:{estate_id:estateId,title,body,category:"resident",status:"active",audience_type:"all_estate",is_pinned:false}} as Request;
+  return createCommunityPostRecord(constrained,res,postId);
+}
+async function createCommunityPostRecord(req: Request, res: Response, governedId?:string) {
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
 
@@ -402,6 +427,7 @@ export async function createPost(req: Request, res: Response) {
 
   // ✅ Match your real schema exactly: author_id + body
   const payload: any = {
+    ...(governedId?{id:governedId}:{}),
     estate_id: resolvedEstateId,
     author_id: user.id,
     title: derivedTitle,
@@ -461,8 +487,8 @@ export async function createPost(req: Request, res: Response) {
   }
 
   void publishSourceIntelligenceEvent({
-    source: "facility",
-    surface: "facility",
+    source: governedId?"consumer":"facility",
+    surface: governedId?"consumer":"facility",
     event_type: "community.post.created",
     category: "community",
     estate_id: String(resolvedEstateId),
