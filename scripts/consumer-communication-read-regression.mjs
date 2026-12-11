@@ -8,7 +8,7 @@ const caps=buildPhaseBReadCapabilities();
 const messages=caps.find(c=>c.key==="messages.unread.read");
 const notifications=caps.find(c=>c.key==="notifications.inbox.read");
 assert.ok(messages && notifications);
-for(const [prompt,cap] of [["Do I have unread messages?",messages],["Do I have any new messages?",messages],["Any new messages?",messages],["Show my important notifications",notifications],["Show my device notifications",notifications],["List notifications for my home",notifications]]){
+for(const [prompt,cap] of [["Do I have unread messages?",messages],["Show my recent messages",messages],["Show my latest messages",messages],["Do I have any new messages?",messages],["Any new messages?",messages],["Show my important notifications",notifications],["Show my device notifications",notifications],["List notifications for my home",notifications]]){
  const frame=parseSemanticFrame(prompt);
  assert.equal(frame.domain,cap.domain,prompt);
  assert.ok(cap.supports(frame),prompt);
@@ -24,8 +24,8 @@ supabaseAdmin.from=function(table){
  const filters={};calls.push({table,filters});
  return {select(){return this;},eq(k,v){filters[k]=v;return this;},neq(k,v){filters["neq:"+k]=v;return this;},gt(k,v){filters["gt:"+k]=v;return this;},in(k,v){filters["in:"+k]=v;return this;},order(){return this;},
  maybeSingle(){return Promise.resolve(mode==="denied"?{data:null}:mode==="outage"?{error:{code:"TIMEOUT"}}:{data:{id:"member",homes:{estate_id:"estate"}}});},
- limit(){return Promise.resolve({data:table==="notifications"?[{id:"n1",title:"Visitor update",status:"unread",attention_eligible:true},{id:"n2",title:"Payment",status:"read",attention_eligible:false}]:[{thread_id:"t1",last_read_at:"2026-01-01T00:00:00Z"}]});},
- then(resolve,reject){return Promise.resolve(table==="dm_threads"?{data:[{id:"t1"}]}:mode==="count-error"?{count:null,error:{code:"TIMEOUT"}}:{count:3}).then(resolve,reject);}
+ limit(){return Promise.resolve({data:table==="dm_messages"?[{id:"m1",thread_id:"t1",sender_id:"peer",body:"Hello from the estate",created_at:"2026-01-02T00:00:00Z"}]:table==="notifications"?[{id:"n1",title:"Visitor update",status:"unread",attention_eligible:true},{id:"n2",title:"Payment",status:"read",attention_eligible:false}]:[{thread_id:"t1",last_read_at:"2026-01-01T00:00:00Z"}]});},
+ then(resolve,reject){return Promise.resolve(table==="dm_threads"?{data:[{id:"t1"}]}:table==="users"?{data:[{id:"peer",full_name:"Jane"}]}:mode==="count-error"?{count:null,error:{code:"TIMEOUT"}}:{count:3}).then(resolve,reject);}
  };
 };
 try{
@@ -35,6 +35,12 @@ try{
  assert.equal(calls.find(c=>c.table==="dm_messages").filters["neq:sender_id"],"actor");
  assert.equal(calls.find(c=>c.table==="dm_messages").filters.home_id,"home");
  assert.equal(calls.find(c=>c.table==="dm_messages").filters.estate_id,"estate");
+ calls=[];
+ const recentCtx={...ctx,input:{message:"Show my recent messages"}};
+ const recent=await messages.buildReadResponse(recentCtx,await messages.collectEvidence(recentCtx));
+ assert.equal(recent.status,"answered");assert.match(recent.answer,/Jane.*Hello from the estate/);assert.match(recent.answer,/Nothing was marked as read/);
+ const detail=calls.find(c=>c.table==="dm_messages").filters;
+ assert.equal(detail.home_id,"home");assert.equal(detail.estate_id,"estate");assert.equal(detail.is_hidden,false);assert.deepEqual(detail["in:thread_id"],["t1"]);
  calls=[];
  const n=await notifications.buildReadResponse(ctx,await notifications.collectEvidence(ctx));
  assert.equal(n.status,"answered");assert.match(n.answer,/1 are unread/);assert.match(n.answer,/Visitor update/);assert.doesNotMatch(n.answer,/Payment/);
