@@ -3111,6 +3111,49 @@ async function handlePrioritizeFollowUp(context: CanonicalConversationRequestCon
 // §10 of the closure spec: cross-domain context switching. Only resolves
 // when the referenced domain actually has a stored result set in this
 // thread; otherwise falls through so normal routing can still try.
+// Result-set metadata is a reference, not an authorization grant. A stored
+// capability must still be enabled and authorized; aggregate-derived sets
+// have no capability key, so use an explicit domain read authority mapping.
+const CONSUMER_AGGREGATE_REFERENCE_AUTHORITY: Record<string, string> = {
+  devices: "devices.status.read",
+  maintenance: "maintenance.requests.read",
+  visitors: "visitors.pending.read",
+  security: "security.incidents.read",
+  wallet: "wallet.transactions.read",
+  utilities: "utilities.active.read",
+  services: "services.active.read",
+  community: "community.latest.read",
+  scenes: "scenes.list.read",
+  automations: "automations.list.read",
+  messages: "messages.unread.read",
+  notifications: "notifications.inbox.read",
+};
+function consumerReferenceAuthorized(context: CanonicalConversationRequestContext, set: ResultSetContext): boolean {
+  if (context.input.surface !== "consumer") return true;
+  // Message references have their own per-participant authority path, and
+  // must not be presented by generic cached filter/ranking/detail handlers.
+  if (set.domain === "messages" || set.domain === "notifications") return false;
+  const key = set.capability_key || CONSUMER_AGGREGATE_REFERENCE_AUTHORITY[set.domain];
+  const capability = key ? capabilityRegistry.get(key) : null;
+  // The existing scene evidence loader intentionally groups scene facts
+  // under the automations domain. Permit only this exact legacy pairing,
+  // with exclusively scene references and the registered scenes read gate.
+  const legacySceneSet = key === "scenes.list.read" && set.domain === "automations" &&
+    set.object_refs.length > 0 && set.object_refs.every(ref => ref.object_type === "scene");
+  if (!capability || (capability.domain !== set.domain && !legacySceneSet) || capability.risk_class !== "read") return false;
+  return capabilityService.canUse(key, {actor:context.actor,oisContext:context.oisContext,surface:"consumer"}).allowed;
+}
+async function deniedConsumerReference(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn): Promise<ConversationRunResult> {
+  const capability = syntheticFollowUpCapability("global");
+  const result: DomainResult = {
+    status: "permission_restricted",
+    answer: "I cannot use that earlier reference with your current access permissions. Please open the relevant module or ask for an authorized current list.",
+    presentation_policy: NO_ACTIONS_TEXT_PRESENTATION,
+  };
+  const response = capabilityDomainResultToConversationResponse({ context: { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "reference_authority_denied") }, capability, result, evidence: [] });
+  return persistCapabilityResponse(context, response, response.truth, resolvedTurn, capability);
+}
+
 async function expiredConsumerReference(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn): Promise<ConversationRunResult> {
   const capability = syntheticFollowUpCapability("global");
   const result: DomainResult = {
@@ -3124,9 +3167,13 @@ async function expiredConsumerReference(context: CanonicalConversationRequestCon
 
 async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, switchIntent: Extract<ReturnType<typeof parseDomainSwitchIntent>, { type: "switch" } | { type: "ambiguous" }>, tracer: ConversationTracer): Promise<ConversationRunResult | null> {
   const { resultSets } = await loadThreadResultSetsContext(context.input.thread_id);
-  const availableDomains = Object.keys(resultSets).filter(domain => context.input.surface !== "consumer" || consumerResultSetFresh(resultSets[domain]));
+  const authorizedDomains = Object.keys(resultSets).filter(domain => consumerReferenceAuthorized(context, resultSets[domain]));
+  const availableDomains = authorizedDomains.filter(domain => context.input.surface !== "consumer" || consumerResultSetFresh(resultSets[domain]));
   if (switchIntent.type === "ambiguous") {
-    if (!availableDomains.length) return context.input.surface === "consumer" && Object.keys(resultSets).length ? expiredConsumerReference(context, resolvedTurn) : null;
+    if (!availableDomains.length) {
+      if (context.input.surface !== "consumer" || !Object.keys(resultSets).length) return null;
+      return authorizedDomains.length ? expiredConsumerReference(context, resolvedTurn) : deniedConsumerReference(context, resolvedTurn);
+    }
     if (availableDomains.length === 1) {
       // One topic is not necessarily one object. Preserve ambiguity.
       const set = resultSets[availableDomains[0]];
@@ -3153,6 +3200,7 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
   }
   const targetResultSet = resultSets[switchIntent.domain];
   if (!targetResultSet) return null;
+  if (!consumerReferenceAuthorized(context, targetResultSet)) return deniedConsumerReference(context, resolvedTurn);
   if (context.input.surface === "consumer" && !consumerResultSetFresh(targetResultSet)) return expiredConsumerReference(context, resolvedTurn);
   const resolution = resolveFollowUpReference(targetResultSet, { type: "pronoun" });
   if (resolution.status === "ambiguous") return buildAmbiguousFollowUpResponse(context, resolvedTurn, targetResultSet, "domain_switch", resolution.candidates, tracer);
@@ -3196,6 +3244,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
     if(!owned.error&&owned.data){
       const active=await loadThreadResultSetContext(context.input.thread_id);
       if(active?.domain==="community"){
+        if (!consumerReferenceAuthorized(context, active)) return deniedConsumerReference(context, resolvedTurn);
         if (!consumerResultSetFresh(active)) return expiredConsumerReference(context, resolvedTurn);
         const intent=parseFollowUpIntent(communityPrompt)||{type:"pronoun" as const};
         const resolution=resolveFollowUpReference(active,intent);
@@ -3300,6 +3349,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   const intent = parseFollowUpIntent(context.input.message);
   if (!intent) return null;
   const resultSet = await loadThreadResultSetContext(context.input.thread_id);
+  if (resultSet && !consumerReferenceAuthorized(context, resultSet)) return deniedConsumerReference(context, resolvedTurn);
   if (context.input.surface === "consumer" && resultSet && !consumerResultSetFresh(resultSet)) return expiredConsumerReference(context, resolvedTurn);
   // A switch-state pronoun must never resolve to an automation run or other unrelated list.
   if (intent.type === "status_check" && /^is (?:it|that|this) (?:on|off)(?: now)?[?.!]*$/i.test(text(context.input.message)) &&
