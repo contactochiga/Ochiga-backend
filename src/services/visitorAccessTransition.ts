@@ -54,11 +54,14 @@ function missingUpdatedAtColumn(error: any) {
 // element array expresses a plain optimistic-concurrency snapshot guard
 // (the generic Facility status-setter's use case) rather than a named
 // lifecycle transition.
+export type VisitorTransitionSnapshot = { estate_id: string; home_id: string; visitor_name: string; status: string; expires_at: string };
+
 export async function transitionVisitorAccessStatus(
   id: string,
   fromAny: string[],
   to: string,
-  extraPatch: Record<string, unknown> = {}
+  extraPatch: Record<string, unknown> = {},
+  snapshot?: VisitorTransitionSnapshot
 ): Promise<VisitorTransitionOutcome> {
   // Filter supplied snapshots centrally so no caller can bypass lifecycle
   // rules through an arbitrary target or terminal-state reactivation.
@@ -70,6 +73,7 @@ export async function transitionVisitorAccessStatus(
   const requiresValidity = to === "approved" || to === "entered";
   const update = (values: Record<string, unknown>) => {
     let query = supabaseAdmin.from("visitor_access").update(values as any).eq("id", id).in("status", permitted);
+    if (snapshot) query = query.eq("estate_id", snapshot.estate_id).eq("home_id", snapshot.home_id).eq("visitor_name", snapshot.visitor_name).eq("status", snapshot.status).eq("expires_at", snapshot.expires_at);
     if (requiresValidity) query = query.gt("expires_at", new Date().toISOString());
     return query.select("*").maybeSingle();
   };
@@ -90,6 +94,8 @@ export async function transitionVisitorAccessStatus(
   const { data: current, error: readError } = await supabaseAdmin.from("visitor_access").select("*").eq("id", id).maybeSingle();
   if (readError) return { code: "db_error", message: readError.message };
   if (!current) return { code: "not_found" };
+  if (snapshot && (current.estate_id !== snapshot.estate_id || current.home_id !== snapshot.home_id || current.visitor_name !== snapshot.visitor_name || current.expires_at !== snapshot.expires_at)) return { code: "conflict", currentStatus: String(current.status) };
+  if (snapshot && String(current.status) !== snapshot.status) return { code: "conflict", currentStatus: String(current.status) };
   if (to === "approved" && !visitorCredentialValid(current)) return { code: "conflict", currentStatus: String(current.status) };
   if (String(current.status) === to) return { code: "already_in_target", row: current };
   return { code: "conflict", currentStatus: String(current.status) };
