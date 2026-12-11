@@ -144,5 +144,19 @@ assert.equal(ambiguous.status,"answered");
 assert.match(ambiguous.answer,/More than one room/);
 assert.equal(writes,beforeCreate+1);
 db.rooms.pop();
+const naturalPrompt="Oyi, report that my kitchen sink is leaking.";
+const naturalFrame=parseSemanticFrame(naturalPrompt);
+assert.equal(naturalFrame.operation,"maintenance.request.create");
+assert.equal(naturalFrame.domain,"maintenance");
+assert.equal(naturalFrame.mutationIntent,true);
+const naturalDraft=await capability.createDraft({...createContext,input:{...createContext.input,message:naturalPrompt},resolvedTurn:{...createContext.resolvedTurn,request_id:"natural-create",thread_id:"natural-create",operation:naturalFrame.operation,semantic_frame:naturalFrame}});
+assert.equal(naturalDraft.status,"awaiting_confirmation",JSON.stringify(naturalDraft));
+const naturalAction=await actionService.get(naturalDraft.metadata.action_id);
+assert.equal(naturalAction.requested_state.description,"my kitchen sink is leaking.");
+assert.equal(naturalAction.requested_state.category,"water");
+assert.equal(writes,beforeCreate+1);
+for(const prompt of ["My kitchen sink is leaking","Is my kitchen sink leaking?","Report that my kitchen sink is leaking and then buy electricity","Report a security incident at the door","Turn off the kitchen light"]){
+ assert.notEqual(parseSemanticFrame(prompt).operation,"maintenance.request.create",prompt);
+}
 console.log("Maintenance conversational execution regression passed");
 process.exit(0);
