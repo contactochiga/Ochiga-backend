@@ -113,6 +113,9 @@ jobs:
       - name: Consumer utility telemetry intent regression
         run: node scripts/consumer-utility-telemetry-intent-regression.mjs
 
+      - name: Visitor clarification parser regression
+        run: node scripts/consumer-visitor-clarification-regression.mjs
+
       - name: Home operational suggestion regression
         run: node scripts/home-operational-suggestion-regression.mjs
 
