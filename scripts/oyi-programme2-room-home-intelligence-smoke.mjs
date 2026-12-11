@@ -259,7 +259,9 @@ await check("home partial coverage: a contributor exception is isolated, not a t
     const response = await run("How is my home?");
     assert.notEqual(response.answer, undefined);
     assert.doesNotMatch(response.answer, /couldn't reach Oyi|could not reach Oyi/i, "one contributor failing must not collapse to a generic failure");
-    assert.match(response.answer, /could not confirm current security/i, "the coverage gap must be stated honestly, not silently dropped");
+    const gap = response.answer.match(/I could not confirm current ([^.]+) data\./i);
+    assert.ok(gap, "the coverage gap must be stated honestly, not silently dropped");
+    assert.ok(gap[1].split(",").map(domain=>domain.trim().toLowerCase()).includes("security"), "security must remain explicitly named even when other domains are stale");
   } finally {
     fakeSupabase.from = originalFrom;
   }
