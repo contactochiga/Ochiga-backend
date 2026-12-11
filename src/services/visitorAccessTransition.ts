@@ -100,3 +100,23 @@ export async function transitionVisitorAccessStatus(
   if (String(current.status) === to) return { code: "already_in_target", row: current };
   return { code: "conflict", currentStatus: String(current.status) };
 }
+
+export const VISITOR_CONVERSATIONAL_MAX_HOURS=12;
+export type VisitorExtensionSnapshot=VisitorTransitionSnapshot & {created_at:string};
+export function visitorExtendedExpiry(snapshot:VisitorExtensionSnapshot,hours:number,now=Date.now()):string|null{
+ const created=Date.parse(snapshot.created_at),old=Date.parse(snapshot.expires_at);
+ if(!visitorCredentialValid(snapshot,now)||!Number.isFinite(created)||created>now||old<=created||!Number.isInteger(hours)||hours<1||hours>VISITOR_CONVERSATIONAL_MAX_HOURS)return null;
+ const next=old+hours*3600000;
+ return next<=created+VISITOR_CONVERSATIONAL_MAX_HOURS*3600000?new Date(next).toISOString():null;
+}
+// Server-only scoped CAS. Never renew a terminal or already expired credential.
+export async function extendVisitorAccessExpiry(id:string,snapshot:VisitorExtensionSnapshot,hours:number):Promise<VisitorTransitionOutcome>{
+ const next=visitorExtendedExpiry(snapshot,hours);
+ if(!next)return {code:"conflict",currentStatus:"extension_not_allowed"};
+ const update=(patch:Record<string,unknown>)=>supabaseAdmin.from("visitor_access").update(patch as any).eq("id",id).eq("estate_id",snapshot.estate_id).eq("home_id",snapshot.home_id).eq("visitor_name",snapshot.visitor_name).eq("status",snapshot.status).eq("created_at",snapshot.created_at).eq("expires_at",snapshot.expires_at).gt("expires_at",new Date().toISOString()).select("*").maybeSingle();
+ let {data,error}=await update({expires_at:next,updated_at:new Date().toISOString()});
+ if(error&&missingUpdatedAtColumn(error))({data,error}=await update({expires_at:next}));
+ if(error)return {code:"db_error",message:error.message};
+ if(!data)return {code:"conflict",currentStatus:"reviewed_snapshot_changed"};
+ return {code:"applied",row:data};
+}
