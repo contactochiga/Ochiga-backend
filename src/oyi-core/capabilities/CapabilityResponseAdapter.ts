@@ -22,6 +22,30 @@ function truthStateFor(result: DomainResult): CanonicalTruth["truth_state"] {
   return "observed";
 }
 
+// This projection describes the governed action outcome, not the physical
+// state of a target or a payment/fulfilment outcome. An accepted action
+// must never be rendered as a verified action.
+export function consumerActionOutcome(status: unknown, confirmationRequired: boolean) {
+  if (confirmationRequired) return { stage: "awaiting_confirmation", verified: false, attempted: false };
+  switch (status) {
+    case "draft": return { stage: "draft", verified: false, attempted: false };
+    case "awaiting_confirmation": return { stage: "awaiting_confirmation", verified: false, attempted: false };
+    case "approved": return { stage: "approved", verified: false, attempted: false };
+    case "queued": return { stage: "queued", verified: false, attempted: false };
+    case "sent": return { stage: "dispatched", verified: false, attempted: true };
+    case "provider_accepted": return { stage: "accepted", verified: false, attempted: true };
+    case "verifying": return { stage: "verifying", verified: false, attempted: true };
+    case "confirmed": return { stage: "verified", verified: true, attempted: true };
+    case "unobservable": return { stage: "outcome_unverified", verified: false, attempted: true };
+    case "timed_out": return { stage: "timed_out", verified: false, attempted: true };
+    case "provider_rejected": return { stage: "rejected", verified: false, attempted: true };
+    case "failed": return { stage: "failed", verified: false, attempted: true };
+    case "cancelled": return { stage: "cancelled", verified: false, attempted: false };
+    case "superseded": return { stage: "superseded", verified: false, attempted: false };
+    default: return { stage: "unknown", verified: false, attempted: false };
+  }
+}
+
 function displayModeFor(result: DomainResult): CanonicalConversationResponse["display_mode"] {
   const primary = result.presentation_policy?.primary;
   if (result.status === "awaiting_confirmation" || primary === "approval") return "detail";
@@ -91,6 +115,8 @@ export function capabilityDomainResultToConversationResponse(input: {
   const firstEvidence = input.evidence[0] || null;
   const confirmationRequired = input.result.status === "awaiting_confirmation";
   const terminalActionStatus = typeof input.result.metadata?.action_status === "string" ? input.result.metadata.action_status : input.result.metadata?.workflow_status === "cancelled" ? "cancelled" : null;
+  const consumerOutcome = input.context.input.surface === "consumer" && (confirmationRequired || terminalActionStatus)
+    ? consumerActionOutcome(terminalActionStatus, confirmationRequired) : null;
   const confirmations = Array.isArray(input.result.metadata?.confirmations) ? input.result.metadata.confirmations as Array<Record<string, unknown>> : [];
   const activeExecution = input.result.metadata?.workflow_id || input.result.metadata?.action_id
     ? {
@@ -125,7 +151,7 @@ export function capabilityDomainResultToConversationResponse(input: {
     truth: {
       title: input.capability.key,
       body: answer,
-      truth_state: truthStateFor(input.result),
+      truth_state: consumerOutcome?.stage === "awaiting_confirmation" ? "pending_confirmation" : consumerOutcome?.stage === "outcome_unverified" || consumerOutcome?.stage === "timed_out" ? "unavailable" : truthStateFor(input.result),
       severity: input.result.status === "permission_restricted" || input.result.status === "unavailable" ? "attention" : "normal",
       source_event: firstEvidence?.source_id || null,
       confidence: typeof input.result.metadata?.confidence === "number" ? Number(input.result.metadata.confidence) : null,
@@ -157,7 +183,8 @@ export function capabilityDomainResultToConversationResponse(input: {
     },
     execution: {
       status: confirmationRequired ? "pending_confirmation" : terminalActionStatus || "read_only",
-      current_turn_execution: Boolean(terminalActionStatus && terminalActionStatus !== "cancelled"),
+      current_turn_execution: consumerOutcome ? consumerOutcome.attempted : Boolean(terminalActionStatus && terminalActionStatus !== "cancelled"),
+      ...(consumerOutcome ? { outcome_stage: consumerOutcome.stage, outcome_verified: consumerOutcome.verified } : {}),
       capability_key: input.capability.key,
       capability_result: input.result.status,
       workflow_id: input.result.metadata?.workflow_id || null,
