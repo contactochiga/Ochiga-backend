@@ -54,10 +54,11 @@ function makeMutableSupabaseMock(tables) {
     snapshot,
     from(table) {
       const rows = stores[table] || new Map();
-      const state = { eqFilters: {}, inFilters: {}, notInFilters: {}, gtFilters: {}, mode: "select", patch: null, insertRow: null };
+      const state = { eqFilters: {}, isFilters: {}, inFilters: {}, notInFilters: {}, gtFilters: {}, mode: "select", patch: null, insertRow: null };
       function matches(row) {
         if (!row) return false;
         for (const [c, v] of Object.entries(state.eqFilters)) if (String(row[c] ?? "") !== String(v)) return false;
+        for (const [c,v] of Object.entries(state.isFilters)) if ((row[c] ?? null) !== v) return false;
         for (const [c, vals] of Object.entries(state.inFilters)) if (!vals.map(String).includes(String(row[c] ?? ""))) return false;
         for (const [c, vals] of Object.entries(state.notInFilters)) if (vals.map(String).includes(String(row[c] ?? ""))) return false;
         for (const [c,v] of Object.entries(state.gtFilters)) if (!row[c] || !(String(row[c]) > String(v))) return false;
@@ -79,15 +80,15 @@ function makeMutableSupabaseMock(tables) {
           return Promise.resolve({ data: { ...updated }, error: null });
         }
         // select
-        const row = id ? rows.get(String(id)) : null;
-        if (!matches(row)) return Promise.resolve({ data: single ? null : [], error: null });
-        return Promise.resolve({ data: single ? { ...row } : [{ ...row }], error: null });
+        const found = (id ? [rows.get(String(id))] : Array.from(rows.values())).filter(matches).map(row=>({...row}));
+        return Promise.resolve({data:single?found[0]||null:found,error:null});
       }
       const b = {
         select() { return b; },
         update(patch) { state.mode = "update"; state.patch = patch; return b; },
         insert(row) { state.mode = "insert"; state.insertRow = row; return b; },
         eq(col, val) { state.eqFilters[col] = val; return b; },
+        is(col,val) { state.isFilters[col]=val; return b; },
         gt(col,val) { state.gtFilters[col]=val; return b; },
         in(col, vals) { state.inFilters[col] = vals; return b; },
         not(col, op, val) {
@@ -180,7 +181,7 @@ async function main() {
       maintenanceRow("m-exec-race"),
     ],
     maintenance_request_timeline: [],
-    estate_memberships: [],
+    estate_memberships: [{id:"fm-active",estate_id:ESTATE_X,user_id:facilityManager.id,role:"facility_manager",status:"active"}],
   });
   supabaseClientMod.supabaseAdmin.from = mock.from;
 
@@ -457,13 +458,13 @@ async function main() {
     const req = mockReq({ params: { id: "m-transition-1" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "accepted" } });
     const res = mockRes();
     await maintenanceController.updateMaintenance(req, res);
-    check("1. valid transition succeeds (open -> accepted)", res.statusCode === 200 && res.body.request.status === "accepted", res.body);
+    check("1. valid transition succeeds (open -> accepted)", res.statusCode === 200 && res.body?.request?.status === "accepted", res.body);
   }
   {
-    const req = mockReq({ params: { id: "m-transition-1" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed" } });
+    const req = mockReq({ params: { id: "m-transition-1" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed", completion_summary:"Work completed in test fixture." } });
     const res = mockRes();
     await maintenanceController.updateMaintenance(req, res);
-    check("2. second valid lifecycle transition succeeds (accepted -> completed)", res.statusCode === 200 && res.body.request.status === "completed", res.body);
+    check("2. second valid lifecycle transition succeeds (accepted -> completed)", res.statusCode === 200 && res.body?.request?.status === "completed", res.body);
   }
 
   console.log("\n=== MAINTENANCE: 3/4/5 contradictory concurrency -- exactly one wins ===");
@@ -493,13 +494,13 @@ async function main() {
     const req2 = mockReq({ params: { id: "m-terminal-repeat" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "cancelled" } });
     const res2 = mockRes();
     await maintenanceController.updateMaintenance(req2, res2);
-    check("6. repeat terminal transition (cancelled -> cancelled) is safe/idempotent", res2.statusCode === 200 && res2.body.request.status === "cancelled");
+    check("6. repeat terminal transition (cancelled -> cancelled) is safe/idempotent", res2.statusCode === 200 && res2.body?.request?.status === "cancelled");
     check("11b. repeat terminal transition emits no duplicate event", publishCount === before);
   }
 
   console.log("\n=== MAINTENANCE: 7 invalid backwards transition rejected ===");
   {
-    const req1 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed" } });
+    const req1 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed", completion_summary:"Work completed in test fixture." } });
     await maintenanceController.updateMaintenance(req1, mockRes());
     const res2 = mockRes();
     await maintenanceController.updateMaintenance(mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "open" } }), res2);
@@ -509,11 +510,13 @@ async function main() {
     // conflict, since nothing else raced it) -- proving instead that a
     // genuinely stale snapshot (simulated below) is what gets rejected.
     check("7 setup: generic endpoint allows same-actor sequential status changes (no fixed enum)", res2.statusCode === 200);
+    // Facility cannot set resident-only verified status. Use a legitimate cancellation.
     // Now the real backwards-transition-under-a-race proof: a stale actor
-    // holding the pre-completion snapshot tries to write "open" after
-    // another actor already completed it.
-    const req3 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "verified" } });
-    await maintenanceController.updateMaintenance(req3, mockRes());
+    // holding the open snapshot tries to write assigned after cancellation.
+    const req3 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "cancelled" } });
+    const res3=mockRes();
+    await maintenanceController.updateMaintenance(req3,res3);
+    check("7a. advancing cancellation succeeds before stale write",res3.statusCode===200&&mock.snapshot("maintenance_requests","m-backwards").status==="cancelled",res3.body);
     const { transitionMaintenanceStatus } = require(path.join(backendRoot, "dist/services/maintenanceTransition.js"));
     const staleOutcome = await transitionMaintenanceStatus("m-backwards", { in: ["open"] }, { status: "assigned" });
     check("7b. stale-snapshot backwards transition rejected as conflict", staleOutcome.code === "conflict", staleOutcome);
@@ -523,7 +526,7 @@ async function main() {
   {
     const res = mockRes();
     await maintenanceController.updateMaintenance(mockReq({ params: { id: "m-unauth" }, user: null, body: { status: "accepted" } }), res);
-    check("8. unauthorized actor denied (no user context, 401 -- not a CAS concern; updateMaintenance itself has no role check, only authentication + estate scope, unchanged by this slice)", res.statusCode === 401);
+    check("8. unauthorized actor denied (no user context, 401 -- not a CAS concern; unauthenticated request never reaches lifecycle logic)", res.statusCode === 401);
   }
   {
     const res = mockRes();
@@ -537,7 +540,7 @@ async function main() {
     const res = mockRes();
     await maintenanceController.updateMaintenance(mockReq({ params: { id: "m-transition-2" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "accepted" } }), res);
     check("10. successful transition emits expected event/signal", res.statusCode === 200 && publishCount === before + 1);
-    check("12. lifecycle timestamps remain coherent (accepted_at set on accepted)", Boolean(res.body.request.accepted_at));
+    check("12. lifecycle timestamps remain coherent (accepted_at set on accepted)", Boolean(res.body?.request?.accepted_at));
   }
   {
     const before = publishCount;
