@@ -19,3 +19,13 @@ for(const value of ["tomorrow","13 hours","0 hours","2 hours tomorrow","yes"])as
 for(const value of ["Show wallet balance","Yes","James tomorrow","Turn off the lights"])assert.equal(visitorDraftInput("name",value),null);
 for(const value of ["Create a visitor pass for James tomorrow","Create a visitor pass for James with phone 08001234567 valid for 13 hours"])assert.equal(parseVisitorDraftStart(value),null);
 console.log("Visitor clarification parser regression passed");
+
+const {parseVisitorApproval}=require("../dist/oyi-core/interpretation/visitorMutation.js");
+const {parseSemanticFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
+assert.equal(parseVisitorApproval("Approve visitor James Okafor"),"James Okafor");
+assert.equal(parseSemanticFrame("Approve visitor James Okafor").operation,"visitor.approve");
+assert.equal(parseSemanticFrame("Approve visitor James Okafor").mutationIntent,true);
+for(const prompt of ["Approve all visitors","Approve visitor James and open gate","Approve visitor James tomorrow","Is visitor James approved?","Revoke visitor James"])assert.equal(parseVisitorApproval(prompt),null,prompt);
+const {governedOutcomeExpression}=require("../dist/oyi-core/presentation/conversationalExpression.js");
+assert.match(governedOutcomeExpression("visitor","visitor.approve","James","confirmed"),/access approved and verified/);
+assert.doesNotMatch(governedOutcomeExpression("visitor","visitor.approve","James","confirmed"),/pass created/);
