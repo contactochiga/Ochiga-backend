@@ -125,7 +125,7 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     !/\b(?:and then|and\s+(?:turn|switch|send|delete|mark|unlock|open|close|enable|disable|approve)|send|delete|dismiss|acknowledge|mark|reply|turn|switch|unlock|enable|disable|approve|cancel)\b/i.test(inboxText) &&
     /^(?:show|list|check|what|which|how many|do i have|have i received|any|summari[sz]e)\b/i.test(inboxText);
   const inboxDomain: OyiDomain | null = inboxRead && /\bnotifications?\b/i.test(inboxText) ? "notifications" :
-    inboxRead && /\b(?:(?:unread|new) messages?|messages? (?:are )?(?:unread|new))\b/i.test(inboxText) ? "messages" : null;
+    inboxRead && /\b(?:(?:unread|new|recent|latest) messages?|messages? (?:are )?(?:unread|new))\b/i.test(inboxText) ? "messages" : null;
   const notificationAck = !isBusinessDomain(normalized.domain) && /^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText);
   const messageSend = /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
   const sceneOperation = !isBusinessDomain(normalized.domain) ? sceneMutationOperation(normalized.raw_text) : null;
