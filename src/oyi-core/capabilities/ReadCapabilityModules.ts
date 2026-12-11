@@ -313,6 +313,29 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
         .eq("estate_id", estate).eq("home_id", home).eq("is_archived", false).in("id", rows.map(row=>row.thread_id));
       if (threads.error) throw threads.error;
       const authorized = new Set((threads.data || []).map(row=>row.id));
+      const prompt = context.input.message || "";
+      // Only explicit recent/latest inbox reads retrieve message content.
+      // Keep the existing unread-count path unchanged.
+      if (/\b(?:recent|latest) messages?\b/i.test(prompt) && !/\b(?:unread|new|how many)\b/i.test(prompt)) {
+        if (!authorized.size) return [fact("You have no active conversations in this home.", true)];
+        const recent = await supabaseAdmin.from("dm_messages").select("id,thread_id,body,sender_id,created_at")
+          .in("thread_id", Array.from(authorized)).eq("estate_id", estate).eq("home_id", home)
+          .eq("is_hidden", false).neq("sender_id", actor.id)
+          .order("created_at", {ascending:false}).order("id", {ascending:false}).limit(5);
+        if (recent.error) throw recent.error;
+        const messages = recent.data || [];
+        if (!messages.length) return [fact("No incoming messages were found in your active home conversations.", true)];
+        const senderIds = Array.from(new Set(messages.map(row => row.sender_id)));
+        const senders = await supabaseAdmin.from("users").select("id,full_name,username").eq("estate_id", estate).in("id", senderIds);
+        if (senders.error) throw senders.error;
+        const names = new Map((senders.data || []).map(row => [row.id, String(row.full_name || row.username || "Resident").replace(/[\r\n]+/g," ").slice(0,120)]));
+        const lines = messages.map((row,i) => {
+          const body = String(row.body || "").replace(/[\r\n]+/g," ").trim();
+          const preview = body ? body.slice(0,300) + (body.length > 300 ? "…" : "") : "[No text preview; open Messages to view]";
+          return (i+1) + ". " + (names.get(row.sender_id) || "Sender unavailable") + ": " + JSON.stringify(preview);
+        });
+        return [fact("Latest incoming messages (up to five, newest first):\n" + lines.join("\n") + "\nNothing was marked as read.", true)];
+      }
       let unread = 0, unreadThreads = 0;
       const scoped = rows.filter(row=>authorized.has(row.thread_id));
       for (let offset=0; offset<scoped.length; offset+=8) {
@@ -340,7 +363,7 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
     const details=selected.slice(0,5).map(row=>String(row.title||"Notification").replace(/[\r\n]+/g," ").slice(0,120)).join("; ");
     return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + unread.length + " are unread and " + attention.length + " unread items are flagged for attention." + (details?" Recent matching titles: "+details+".":"") + " Account-wide notifications are not included. Nothing was marked as read.",true)];
   } catch {
-    return [fact(domain === "messages" ? "Message counts are temporarily unavailable; I cannot verify your unread messages." : "Notifications are temporarily unavailable; I cannot verify your unread items.",false)];
+    return [fact(domain === "messages" ? "Messages are temporarily unavailable; I cannot verify your inbox." : "Notifications are temporarily unavailable; I cannot verify your unread items.",false)];
   }
 }
 
@@ -352,7 +375,7 @@ function communicationReadModule(domain: "messages" | "notifications") {
     evidenceRequirements:[readRequirement(domain,domain==="messages"?"relationship_context":"notification_inbox")],
     supports: frame=>frame.domain===domain && !frame.mutationIntent && ["list","inspect","inform","summarize"].includes(frame.operation)
       && !/\b(?:delete|remove|clear|dismiss|acknowledge|mark|send|reply|archive|mute|unsubscribe)\b/i.test(frame.normalizedText)
-      && (domain==="notifications" || /\b(?:unread|new)\b|\bhow many\b/i.test(frame.normalizedText)),
+      && (domain==="notifications" || /\b(?:unread|new|recent|latest)\b|\bhow many\b/i.test(frame.normalizedText)),
     collect: context=>communicationEvidence(context,domain),
     answer: (_context,evidence)=>{
       const fact=factsFromEvidence(evidence)[0];
