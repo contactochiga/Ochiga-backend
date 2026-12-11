@@ -1,3 +1,4 @@
+import { utilityTelemetryIntent } from "./utilityTelemetryIntent";
 import { visitorCreateIntent } from "./visitorMutation";
 import { sceneMutationOperation } from "./sceneMutation";
 import type { SemanticFrame, SemanticConstraint, SemanticEntity, SemanticOperation } from "../contracts/semanticFrame";
@@ -129,7 +130,8 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
   const sceneOperation = !isBusinessDomain(normalized.domain) ? sceneMutationOperation(normalized.raw_text) : null;
   const visitorCreate = !isBusinessDomain(normalized.domain) && visitorCreateIntent(normalized.raw_text);
   const statusTarget = !isBusinessDomain(normalized.domain) && !sceneOperation && !automationOperation && !maintenance ? explicitDeviceStatusQuestion(normalized.raw_text) : null;
-  const operation = visitorCreate ? "visitor.create" : statusTarget ? "device.status" : messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : operationFor(normalized.normalized_text, normalized.operation)));
+  const telemetry = !isBusinessDomain(normalized.domain) ? utilityTelemetryIntent(normalized.raw_text) : null;
+  const operation = visitorCreate ? "visitor.create" : statusTarget ? "device.status" : messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : inboxDomain ? "list" : integrationRead ? "integrations.status" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : telemetry || operationFor(normalized.normalized_text, normalized.operation)));
   const domain = visitorCreate ? "visitors" : statusTarget ? "devices" : messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : sceneOperation ? "scenes" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
   const primaryEntity: SemanticEntity | null = statusTarget ? {type:"device",text:statusTarget,normalizedText:statusTarget.toLowerCase(),confidence:0.95} : entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);

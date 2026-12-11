@@ -1,3 +1,4 @@
+import { utilityTelemetryUnavailable } from "../interpretation/utilityTelemetryIntent";
 import { factsFromEvidence } from "../capabilities/ReadCapabilityModules";
 import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp, maintenanceContextSubject, resolveMaintenanceContextSubject } from "../domains/maintenance/maintenanceTargetResolver";
 import { visitorCreateKey, buildConsumerVisitorCreateCapability, ConsumerVisitorCreateAdapter, visitorCreateSummary } from "../capabilities/ConsumerVisitorCreateCapability";
@@ -218,6 +219,9 @@ function evidenceRequirementsForCapability(capability: CapabilityModule): Intell
 }
 
 function fallbackAnswerForCapability(capability: CapabilityModule, reason: string) {
+  if(capability.key==="utilities.usage.read")return utilityTelemetryUnavailable("utilities.usage");
+  if(capability.key==="utilities.balance.read")return utilityTelemetryUnavailable("utilities.balance");
+  if(capability.key==="utilities.meter.read")return utilityTelemetryUnavailable("utilities.meter");
   if (capability.key === "utilities.active.read") {
     return "I can’t confirm your active utility services from the available evidence right now. You can review connected services in Utilities.";
   }
