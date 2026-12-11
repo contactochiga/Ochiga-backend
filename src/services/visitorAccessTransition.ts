@@ -54,11 +54,14 @@ function missingUpdatedAtColumn(error: any) {
 // element array expresses a plain optimistic-concurrency snapshot guard
 // (the generic Facility status-setter's use case) rather than a named
 // lifecycle transition.
+export type VisitorTransitionSnapshot = { estate_id: string; home_id: string; visitor_name: string; status: string; expires_at: string };
+
 export async function transitionVisitorAccessStatus(
   id: string,
   fromAny: string[],
   to: string,
-  extraPatch: Record<string, unknown> = {}
+  extraPatch: Record<string, unknown> = {},
+  snapshot?: VisitorTransitionSnapshot
 ): Promise<VisitorTransitionOutcome> {
   // Filter supplied snapshots centrally so no caller can bypass lifecycle
   // rules through an arbitrary target or terminal-state reactivation.
@@ -70,6 +73,7 @@ export async function transitionVisitorAccessStatus(
   const requiresValidity = to === "approved" || to === "entered";
   const update = (values: Record<string, unknown>) => {
     let query = supabaseAdmin.from("visitor_access").update(values as any).eq("id", id).in("status", permitted);
+    if (snapshot) query = query.eq("estate_id", snapshot.estate_id).eq("home_id", snapshot.home_id).eq("visitor_name", snapshot.visitor_name).eq("status", snapshot.status).eq("expires_at", snapshot.expires_at);
     if (requiresValidity) query = query.gt("expires_at", new Date().toISOString());
     return query.select("*").maybeSingle();
   };
@@ -90,7 +94,29 @@ export async function transitionVisitorAccessStatus(
   const { data: current, error: readError } = await supabaseAdmin.from("visitor_access").select("*").eq("id", id).maybeSingle();
   if (readError) return { code: "db_error", message: readError.message };
   if (!current) return { code: "not_found" };
+  if (snapshot && (current.estate_id !== snapshot.estate_id || current.home_id !== snapshot.home_id || current.visitor_name !== snapshot.visitor_name || current.expires_at !== snapshot.expires_at)) return { code: "conflict", currentStatus: String(current.status) };
+  if (snapshot && String(current.status) !== snapshot.status) return { code: "conflict", currentStatus: String(current.status) };
   if (to === "approved" && !visitorCredentialValid(current)) return { code: "conflict", currentStatus: String(current.status) };
   if (String(current.status) === to) return { code: "already_in_target", row: current };
   return { code: "conflict", currentStatus: String(current.status) };
+}
+
+export const VISITOR_CONVERSATIONAL_MAX_HOURS=12;
+export type VisitorExtensionSnapshot=VisitorTransitionSnapshot & {created_at:string};
+export function visitorExtendedExpiry(snapshot:VisitorExtensionSnapshot,hours:number,now=Date.now()):string|null{
+ const created=Date.parse(snapshot.created_at),old=Date.parse(snapshot.expires_at);
+ if(!visitorCredentialValid(snapshot,now)||!Number.isFinite(created)||created>now||old<=created||!Number.isInteger(hours)||hours<1||hours>VISITOR_CONVERSATIONAL_MAX_HOURS)return null;
+ const next=old+hours*3600000;
+ return next<=created+VISITOR_CONVERSATIONAL_MAX_HOURS*3600000?new Date(next).toISOString():null;
+}
+// Server-only scoped CAS. Never renew a terminal or already expired credential.
+export async function extendVisitorAccessExpiry(id:string,snapshot:VisitorExtensionSnapshot,hours:number):Promise<VisitorTransitionOutcome>{
+ const next=visitorExtendedExpiry(snapshot,hours);
+ if(!next)return {code:"conflict",currentStatus:"extension_not_allowed"};
+ const update=(patch:Record<string,unknown>)=>supabaseAdmin.from("visitor_access").update(patch as any).eq("id",id).eq("estate_id",snapshot.estate_id).eq("home_id",snapshot.home_id).eq("visitor_name",snapshot.visitor_name).eq("status",snapshot.status).eq("created_at",snapshot.created_at).eq("expires_at",snapshot.expires_at).gt("expires_at",new Date().toISOString()).select("*").maybeSingle();
+ let {data,error}=await update({expires_at:next,updated_at:new Date().toISOString()});
+ if(error&&missingUpdatedAtColumn(error))({data,error}=await update({expires_at:next}));
+ if(error)return {code:"db_error",message:error.message};
+ if(!data)return {code:"conflict",currentStatus:"reviewed_snapshot_changed"};
+ return {code:"applied",row:data};
 }

@@ -54,10 +54,11 @@ function makeMutableSupabaseMock(tables) {
     snapshot,
     from(table) {
       const rows = stores[table] || new Map();
-      const state = { eqFilters: {}, inFilters: {}, notInFilters: {}, gtFilters: {}, mode: "select", patch: null, insertRow: null };
+      const state = { eqFilters: {}, isFilters: {}, inFilters: {}, notInFilters: {}, gtFilters: {}, mode: "select", patch: null, insertRow: null };
       function matches(row) {
         if (!row) return false;
         for (const [c, v] of Object.entries(state.eqFilters)) if (String(row[c] ?? "") !== String(v)) return false;
+        for (const [c,v] of Object.entries(state.isFilters)) if ((row[c] ?? null) !== v) return false;
         for (const [c, vals] of Object.entries(state.inFilters)) if (!vals.map(String).includes(String(row[c] ?? ""))) return false;
         for (const [c, vals] of Object.entries(state.notInFilters)) if (vals.map(String).includes(String(row[c] ?? ""))) return false;
         for (const [c,v] of Object.entries(state.gtFilters)) if (!row[c] || !(String(row[c]) > String(v))) return false;
@@ -79,15 +80,15 @@ function makeMutableSupabaseMock(tables) {
           return Promise.resolve({ data: { ...updated }, error: null });
         }
         // select
-        const row = id ? rows.get(String(id)) : null;
-        if (!matches(row)) return Promise.resolve({ data: single ? null : [], error: null });
-        return Promise.resolve({ data: single ? { ...row } : [{ ...row }], error: null });
+        const found = (id ? [rows.get(String(id))] : Array.from(rows.values())).filter(matches).map(row=>({...row}));
+        return Promise.resolve({data:single?found[0]||null:found,error:null});
       }
       const b = {
         select() { return b; },
         update(patch) { state.mode = "update"; state.patch = patch; return b; },
         insert(row) { state.mode = "insert"; state.insertRow = row; return b; },
         eq(col, val) { state.eqFilters[col] = val; return b; },
+        is(col,val) { state.isFilters[col]=val; return b; },
         gt(col,val) { state.gtFilters[col]=val; return b; },
         in(col, vals) { state.inFilters[col] = vals; return b; },
         not(col, op, val) {
@@ -146,6 +147,15 @@ async function main() {
   const mock = makeMutableSupabaseMock({
     visitor_access: [
       visitorRow("v-approve-ok"),
+      visitorRow("v-governed-snapshot"),
+      visitorRow("v-governed-fresh"),
+      visitorRow("v-governed-revoke", {status:"approved"}),
+      visitorRow("v-governed-deny"),
+      visitorRow("v-governed-entered", {status:"entered"}),
+      visitorRow("v-extension-race", {status:"approved",created_at:new Date(Date.now()-3600000).toISOString(),access_code:"unchanged-test-code"}),
+      visitorRow("v-extension-expired", {status:"active",created_at:new Date(Date.now()-7200000).toISOString(),expires_at:new Date(Date.now()-1000).toISOString()}),
+      visitorRow("v-extension-used", {status:"entered",created_at:new Date(Date.now()-3600000).toISOString()}),
+      visitorRow("v-extension-revoked", {status:"denied",created_at:new Date(Date.now()-3600000).toISOString()}),
       visitorRow("v-deny-ok"),
       visitorRow("v-race-1"),
       visitorRow("v-idem"),
@@ -171,7 +181,7 @@ async function main() {
       maintenanceRow("m-exec-race"),
     ],
     maintenance_request_timeline: [],
-    estate_memberships: [],
+    estate_memberships: [{id:"fm-active",estate_id:ESTATE_X,user_id:facilityManager.id,role:"facility_manager",status:"active"}],
   });
   supabaseClientMod.supabaseAdmin.from = mock.from;
 
@@ -211,6 +221,80 @@ async function main() {
     const res = mockRes();
     await visitorController.denyVisitor(req, res);
     check("2. valid deny succeeds", res.statusCode === 200 && res.body.ok === true && res.body.visitor.status === "denied", res.body);
+  }
+
+  {
+    const id = "v-governed-snapshot";
+    const row = mock.snapshot("visitor_access", id);
+    const snapshot = {estate_id:row.estate_id,home_id:row.home_id,visitor_name:row.visitor_name,status:row.status,expires_at:row.expires_at};
+    const before = publishCount;
+    for (const stale of [{...snapshot,home_id:HOME_B},{...snapshot,estate_id:ESTATE_Y},{...snapshot,visitor_name:"Different visitor"},{...snapshot,status:"pending"},{...snapshot,expires_at:new Date(Date.now()+7200000).toISOString()}]) {
+      const res = mockRes();
+      await visitorController.approveGovernedVisitor(mockReq({params:{id},...ctxFor(residentA)}),res,stale);
+      check("governed approval rejects changed reviewed snapshot",res.statusCode===409 && mock.snapshot("visitor_access",id).status==="active",res.body);
+    }
+    check("stale governed approval emits no events",publishCount===before);
+    const freshId="v-governed-fresh";
+    const fresh=mock.snapshot("visitor_access",freshId);
+    const res=mockRes();
+    await visitorController.approveGovernedVisitor(mockReq({params:{id:freshId},...ctxFor(residentA)}),res,{estate_id:fresh.estate_id,home_id:fresh.home_id,visitor_name:fresh.visitor_name,status:fresh.status,expires_at:fresh.expires_at});
+    check("governed approval applies exact reviewed snapshot",res.statusCode===200 && mock.snapshot("visitor_access",freshId).status==="approved",res.body);
+  }
+
+  {
+    const snapshotFor = row => ({estate_id:row.estate_id,home_id:row.home_id,visitor_name:row.visitor_name,status:row.status,expires_at:row.expires_at});
+    const id="v-governed-revoke";
+    const snapshot=snapshotFor(mock.snapshot("visitor_access",id));
+    const before=publishCount;
+    const stale=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id},...ctxFor(residentA)}),stale,{...snapshot,status:"active"});
+    check("governed revocation rejects stale reviewed status",stale.statusCode===409&&mock.snapshot("visitor_access",id).status==="approved");
+    check("stale revocation emits no activity",publishCount===before);
+    const res=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id},...ctxFor(residentA)}),res,snapshot);
+    check("governed revocation transitions approved unused pass to denied",res.statusCode===200&&mock.snapshot("visitor_access",id).status==="denied",res.body);
+    const denyId="v-governed-deny";
+    const denial=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id:denyId},...ctxFor(residentA)}),denial,snapshotFor(mock.snapshot("visitor_access",denyId)));
+    check("governed denial transitions active pass to denied",denial.statusCode===200&&mock.snapshot("visitor_access",denyId).status==="denied",denial.body);
+    const usedId="v-governed-entered";
+    const used=mockRes();
+    await visitorController.denyGovernedVisitor(mockReq({params:{id:usedId},...ctxFor(residentA)}),used,snapshotFor(mock.snapshot("visitor_access",usedId)));
+    check("governed revocation cannot overwrite physical entry",used.statusCode===409&&mock.snapshot("visitor_access",usedId).status==="entered",used.body);
+  }
+
+
+  {
+    const {visitorExtendedExpiry,extendVisitorAccessExpiry,transitionVisitorAccessStatus}=require(path.join(backendRoot,"dist/services/visitorAccessTransition.js"));
+    const id="v-extension-race";
+    const snapshotFor = row=>({estate_id:row.estate_id,home_id:row.home_id,visitor_name:row.visitor_name,status:row.status,expires_at:row.expires_at,created_at:row.created_at});
+    const initial=mock.snapshot("visitor_access",id);
+    const snapshot=snapshotFor(initial);
+    const intended=visitorExtendedExpiry(snapshot,2);
+    check("extension computes exact additional two hours",Date.parse(intended)===Date.parse(snapshot.expires_at)+7200000);
+    for(const hours of [0,-1,0.5,13,NaN,Infinity])check("extension rejects invalid duration "+hours,visitorExtendedExpiry(snapshot,hours)===null);
+    const cap={...snapshot,expires_at:new Date(Date.parse(snapshot.created_at)+11*3600000).toISOString()};
+    check("extension permits exactly twelve hours total",Date.parse(visitorExtendedExpiry(cap,1))===Date.parse(cap.created_at)+12*3600000);
+    check("extension rejects beyond twelve hours total",visitorExtendedExpiry(cap,2)===null);
+    for(const stale of [{...snapshot,home_id:HOME_B},{...snapshot,estate_id:ESTATE_Y},{...snapshot,visitor_name:"Other visitor"},{...snapshot,status:"active"},{...snapshot,created_at:new Date(Date.parse(snapshot.created_at)-1000).toISOString()},{...snapshot,expires_at:new Date(Date.parse(snapshot.expires_at)+1000).toISOString()}]){
+      const result=await extendVisitorAccessExpiry(id,stale,2);
+      check("extension rejects stale or cross-scope snapshot",result.code==="conflict"&&mock.snapshot("visitor_access",id).expires_at===snapshot.expires_at);
+    }
+    const concurrent=await Promise.all([extendVisitorAccessExpiry(id,snapshot,2),extendVisitorAccessExpiry(id,snapshot,2)]);
+    check("one of two concurrent extensions wins",concurrent.filter(x=>x.code==="applied").length===1&&concurrent.filter(x=>x.code==="conflict").length===1,concurrent);
+    const after=mock.snapshot("visitor_access",id);
+    check("extension changes expiry only, retaining pass status and access code",after.expires_at===intended&&after.status===initial.status&&after.access_code===initial.access_code&&after.created_at===initial.created_at);
+    const repeated=await extendVisitorAccessExpiry(id,snapshotFor(after),10);
+    check("repeated extension cannot reset original validity ceiling",repeated.code==="conflict"&&mock.snapshot("visitor_access",id).expires_at===intended);
+    for(const badId of ["v-extension-expired","v-extension-used","v-extension-revoked"]){
+      const bad=mock.snapshot("visitor_access",badId);
+      const outcome=await extendVisitorAccessExpiry(badId,snapshotFor(bad),1);
+      check("extension rejects "+badId,outcome.code==="conflict"&&mock.snapshot("visitor_access",badId).expires_at===bad.expires_at);
+    }
+    const latest=snapshotFor(after);
+    const revoked=await transitionVisitorAccessStatus(id,["approved"],"denied",{},latest);
+    const staleExtension=await extendVisitorAccessExpiry(id,latest,1);
+    check("revocation invalidates reviewed extension",revoked.code==="applied"&&staleExtension.code==="conflict"&&mock.snapshot("visitor_access",id).status==="denied");
   }
 
   console.log("\n=== VISITOR: 3/4/12 approve vs deny concurrency -- exactly one wins ===");
@@ -374,13 +458,13 @@ async function main() {
     const req = mockReq({ params: { id: "m-transition-1" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "accepted" } });
     const res = mockRes();
     await maintenanceController.updateMaintenance(req, res);
-    check("1. valid transition succeeds (open -> accepted)", res.statusCode === 200 && res.body.request.status === "accepted", res.body);
+    check("1. valid transition succeeds (open -> accepted)", res.statusCode === 200 && res.body?.request?.status === "accepted", res.body);
   }
   {
-    const req = mockReq({ params: { id: "m-transition-1" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed" } });
+    const req = mockReq({ params: { id: "m-transition-1" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed", completion_summary:"Work completed in test fixture." } });
     const res = mockRes();
     await maintenanceController.updateMaintenance(req, res);
-    check("2. second valid lifecycle transition succeeds (accepted -> completed)", res.statusCode === 200 && res.body.request.status === "completed", res.body);
+    check("2. second valid lifecycle transition succeeds (accepted -> completed)", res.statusCode === 200 && res.body?.request?.status === "completed", res.body);
   }
 
   console.log("\n=== MAINTENANCE: 3/4/5 contradictory concurrency -- exactly one wins ===");
@@ -410,13 +494,13 @@ async function main() {
     const req2 = mockReq({ params: { id: "m-terminal-repeat" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "cancelled" } });
     const res2 = mockRes();
     await maintenanceController.updateMaintenance(req2, res2);
-    check("6. repeat terminal transition (cancelled -> cancelled) is safe/idempotent", res2.statusCode === 200 && res2.body.request.status === "cancelled");
+    check("6. repeat terminal transition (cancelled -> cancelled) is safe/idempotent", res2.statusCode === 200 && res2.body?.request?.status === "cancelled");
     check("11b. repeat terminal transition emits no duplicate event", publishCount === before);
   }
 
   console.log("\n=== MAINTENANCE: 7 invalid backwards transition rejected ===");
   {
-    const req1 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed" } });
+    const req1 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "completed", completion_summary:"Work completed in test fixture." } });
     await maintenanceController.updateMaintenance(req1, mockRes());
     const res2 = mockRes();
     await maintenanceController.updateMaintenance(mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "open" } }), res2);
@@ -426,11 +510,13 @@ async function main() {
     // conflict, since nothing else raced it) -- proving instead that a
     // genuinely stale snapshot (simulated below) is what gets rejected.
     check("7 setup: generic endpoint allows same-actor sequential status changes (no fixed enum)", res2.statusCode === 200);
+    // Facility cannot set resident-only verified status. Use a legitimate cancellation.
     // Now the real backwards-transition-under-a-race proof: a stale actor
-    // holding the pre-completion snapshot tries to write "open" after
-    // another actor already completed it.
-    const req3 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "verified" } });
-    await maintenanceController.updateMaintenance(req3, mockRes());
+    // holding the open snapshot tries to write assigned after cancellation.
+    const req3 = mockReq({ params: { id: "m-backwards" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "cancelled" } });
+    const res3=mockRes();
+    await maintenanceController.updateMaintenance(req3,res3);
+    check("7a. advancing cancellation succeeds before stale write",res3.statusCode===200&&mock.snapshot("maintenance_requests","m-backwards").status==="cancelled",res3.body);
     const { transitionMaintenanceStatus } = require(path.join(backendRoot, "dist/services/maintenanceTransition.js"));
     const staleOutcome = await transitionMaintenanceStatus("m-backwards", { in: ["open"] }, { status: "assigned" });
     check("7b. stale-snapshot backwards transition rejected as conflict", staleOutcome.code === "conflict", staleOutcome);
@@ -440,7 +526,7 @@ async function main() {
   {
     const res = mockRes();
     await maintenanceController.updateMaintenance(mockReq({ params: { id: "m-unauth" }, user: null, body: { status: "accepted" } }), res);
-    check("8. unauthorized actor denied (no user context, 401 -- not a CAS concern; updateMaintenance itself has no role check, only authentication + estate scope, unchanged by this slice)", res.statusCode === 401);
+    check("8. unauthorized actor denied (no user context, 401 -- not a CAS concern; unauthenticated request never reaches lifecycle logic)", res.statusCode === 401);
   }
   {
     const res = mockRes();
@@ -454,7 +540,7 @@ async function main() {
     const res = mockRes();
     await maintenanceController.updateMaintenance(mockReq({ params: { id: "m-transition-2" }, user: { id: facilityManager.id, estate_id: ESTATE_X, role: "facility_manager" }, body: { status: "accepted" } }), res);
     check("10. successful transition emits expected event/signal", res.statusCode === 200 && publishCount === before + 1);
-    check("12. lifecycle timestamps remain coherent (accepted_at set on accepted)", Boolean(res.body.request.accepted_at));
+    check("12. lifecycle timestamps remain coherent (accepted_at set on accepted)", Boolean(res.body?.request?.accepted_at));
   }
   {
     const before = publishCount;
