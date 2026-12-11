@@ -22,7 +22,7 @@ export function deviceOutcomeExpression(target: string, status: string, safeErro
 /** Governing capability selects the domain; canonical action status selects the outcome.
  * Confirmation means the domain record was verified, not downstream real-world fulfilment.
  */
-export type GovernedExpressionDomain = "visitor" | "scene" | "automation" | "maintenance" | "message" | "notification";
+export type GovernedExpressionDomain = "community" | "visitor" | "scene" | "automation" | "maintenance" | "message" | "notification";
 
 export function governedOutcomeExpression(domain: GovernedExpressionDomain, operation: string, target: string, status: string, safeError?: unknown): string {
   const label = target.trim() || "the selected record";
@@ -44,6 +44,7 @@ export function governedOutcomeExpression(domain: GovernedExpressionDomain, oper
         };
         return outcomes[operation] || `I confirmed the saved automation change for ${label}.`;
       }
+      case "community": if(operation==="community.comment.create")return `Your reply to ${label} was posted and verified.`; if(operation==="community.reaction.like")return `Your like on ${label} was saved and verified.`; return `Your post was published to your estate community and verified. Open Community to view it.`;
       case "message": return `Your message to ${label} was saved to the conversation. Delivery and reading are not yet verified.`;
       case "notification": return `${label} was marked as read.`;
       case "maintenance": {
@@ -58,7 +59,7 @@ export function governedOutcomeExpression(domain: GovernedExpressionDomain, oper
       }
     }
   }
-  const location = { visitor: "Visitors", scene: "Scenes", automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
+  const location = { community: "Community", visitor: "Visitors", scene: "Scenes", automation: "Automation", maintenance: "Maintenance", message: "Messages", notification: "Notifications" }[domain];
   if (status === "unobservable" || status === "timed_out") {
     return `I couldn't verify the outcome for ${label}. Check ${location} before retrying.`;
   }

@@ -372,7 +372,32 @@ export async function postCommunityAnnouncement(input: {
   return data;
 }
 
+export function governedCommunityTextMatches(row:any,expected:{postId:string;actorId:string;estateId:string;title:string;body:string}):boolean{
+  return !!row&&row.id===expected.postId&&row.author_id===expected.actorId&&row.estate_id===expected.estateId&&row.title===expected.title&&row.body===expected.body&&row.category==="resident"&&row.status==="active"&&row.audience_type==="all_estate"&&!row.audience_ref&&!row.scheduled_at&&!row.is_pinned;
+}
 export async function createPost(req: Request, res: Response) {
+  return createCommunityPostRecord(req,res);
+}
+// Server-only entry point. The supplied identity belongs to a reviewed action,
+// never to an HTTP request body. Ordinary REST publishing remains unchanged.
+export async function createGovernedCommunityPost(req:Request,res:Response,postId:string){
+  const user=req.user as any;
+  const estateId=String(req.oisContext?.estate_id||"");
+  const body=typeof req.body?.body==="string"?req.body.body.trim():"";
+  if(!user?.id||!estateId||!hasPermission(user,"community.write")||!await hasEstateAccess(user,estateId))return res.status(403).json({error:"Community publication authority denied"});
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(postId)||!body||body.length>2000||body.startsWith("__OYI_POST_V1__:"))return res.status(400).json({error:"Invalid reviewed text publication"});
+  const title=body.slice(0,80).trim();
+  const expected={postId,actorId:String(user.id),estateId,title,body};
+  const prior=await supabaseAdmin.from("community_posts").select("*").eq("id",postId).maybeSingle();
+  if(prior.error)return res.status(503).json({error:"Publication persistence unavailable"});
+  if(prior.data){
+    if(!governedCommunityTextMatches(prior.data,expected))return res.status(409).json({error:"Reviewed publication identity changed"});
+    return res.json(normalizePostOutput(prior.data));
+  }
+  const constrained={user,oisContext:req.oisContext,body:{estate_id:estateId,title,body,category:"resident",status:"active",audience_type:"all_estate",is_pinned:false}} as Request;
+  return createCommunityPostRecord(constrained,res,postId);
+}
+async function createCommunityPostRecord(req: Request, res: Response, governedId?:string) {
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
 
@@ -402,6 +427,7 @@ export async function createPost(req: Request, res: Response) {
 
   // ✅ Match your real schema exactly: author_id + body
   const payload: any = {
+    ...(governedId?{id:governedId}:{}),
     estate_id: resolvedEstateId,
     author_id: user.id,
     title: derivedTitle,
@@ -461,8 +487,8 @@ export async function createPost(req: Request, res: Response) {
   }
 
   void publishSourceIntelligenceEvent({
-    source: "facility",
-    surface: "facility",
+    source: governedId?"consumer":"facility",
+    surface: governedId?"consumer":"facility",
     event_type: "community.post.created",
     category: "community",
     estate_id: String(resolvedEstateId),
@@ -1075,7 +1101,29 @@ export async function deletePost(req: Request, res: Response) {
  * If your schema differs, we’ll align the columns same way.
  */
 
+export async function loadGovernedCommunityTarget(estateId:string,postId:string){
+ const {data,error}=await supabaseAdmin.from("community_posts").select("*").eq("id",postId).eq("estate_id",estateId).maybeSingle();
+ if(error)throw new Error("Community target unavailable");
+ return data&&visibleCommunityPost(data)?data:null;
+}
+export function communityTargetSnapshot(row:any){
+ return JSON.stringify([row.id,row.estate_id,row.title,row.body,row.status,row.audience_type,row.audience_ref??null,row.scheduled_at??null,row.updated_at??null]);
+}
+export async function createGovernedCommunityComment(req:Request,res:Response,commentId:string,snapshot:string){
+ const user=req.user as any,estateId=String(req.oisContext?.estate_id||""),postId=String(req.params.postId||""),content=req.body?.content;
+ if(!user?.id||!estateId||!hasPermission(user,"community.write")||!await hasEstateAccess(user,estateId))return res.status(403).json({error:"Community permission denied"});
+ if(typeof content!=="string"||!content.trim()||content.length>2000||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(commentId))return res.status(400).json({error:"Invalid reviewed reply"});
+ const post=await loadGovernedCommunityTarget(estateId,postId);
+ if(!post||communityTargetSnapshot(post)!==snapshot)return res.status(409).json({error:"Reviewed post changed"});
+ const prior=await supabaseAdmin.from("community_comments").select("*").eq("id",commentId).maybeSingle();
+ if(prior.error)return res.status(503).json({error:"Comment verification unavailable"});
+ if(prior.data)return prior.data.post_id===postId&&prior.data.user_id===user.id&&prior.data.content===content&&!prior.data.parent_comment_id?res.json(prior.data):res.status(409).json({error:"Reviewed comment identity changed"});
+ return createCommunityCommentRecord(req,res,commentId,estateId);
+}
 export async function createComment(req: Request, res: Response) {
+ return createCommunityCommentRecord(req,res);
+}
+async function createCommunityCommentRecord(req:Request,res:Response,governedId?:string,governedEstate?:string){
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
 
@@ -1091,13 +1139,14 @@ export async function createComment(req: Request, res: Response) {
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if ((governedEstate&&post.estate_id!==governedEstate)||!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
   const { data, error } = await supabaseAdmin
     .from("community_comments")
     .insert({
+      ...(governedId?{id:governedId}:{}),
       post_id: postId,
       content,
       parent_comment_id: parent_comment_id ?? null,

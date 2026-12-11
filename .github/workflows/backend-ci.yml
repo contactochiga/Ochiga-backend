@@ -118,6 +118,9 @@ jobs:
           node scripts/consumer-visitor-clarification-regression.mjs
           node scripts/wave6-slice11-visitor-maintenance-transition-safety-smoke.mjs
 
+      - name: Community governed publishing regression
+        run: node scripts/community-governed-publishing-regression.mjs
+
       - name: Home operational suggestion regression
         run: node scripts/home-operational-suggestion-regression.mjs
 
