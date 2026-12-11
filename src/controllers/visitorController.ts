@@ -357,6 +357,15 @@ async function approveVisitorRecord(req: Request, res: Response, snapshot?: Visi
  * DENY VISITOR (so your "Deny" button works)
  */
 export async function denyVisitor(req: Request, res: Response) {
+  return denyVisitorRecord(req,res);
+}
+
+// Server-only reviewed revocation; never accept the snapshot from HTTP input.
+export async function denyGovernedVisitor(req: Request, res: Response, snapshot: VisitorTransitionSnapshot) {
+  return denyVisitorRecord(req,res,snapshot);
+}
+
+async function denyVisitorRecord(req: Request, res: Response, snapshot?: VisitorTransitionSnapshot) {
   const ctx = readUserContext(req);
   try {
     requireUserContext(req);
@@ -367,7 +376,7 @@ export async function denyVisitor(req: Request, res: Response) {
     await authorizeVisitorForUser(id, ctx, "id");
 
     // Wave 6 Slice 11 -- same CAS discipline as approveVisitor above.
-    const outcome = await transitionVisitorAccessStatus(id, VISITOR_DECISION_FROM_STATES, "denied");
+    const outcome = await transitionVisitorAccessStatus(id, snapshot ? [snapshot.status] : VISITOR_DECISION_FROM_STATES, "denied", {}, snapshot);
     if (outcome.code === "db_error") throw createPublicApiError(500, "visitor_update_failed", "Visitor could not be updated.");
     if (outcome.code === "not_found") throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
     if (outcome.code === "conflict") throw createPublicApiError(409, "visitor_state_conflict", `Visitor could not be denied: current status is "${outcome.currentStatus}".`, { current_status: outcome.currentStatus });
