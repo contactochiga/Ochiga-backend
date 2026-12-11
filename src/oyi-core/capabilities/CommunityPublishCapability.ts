@@ -2,6 +2,7 @@ import type {Request,Response} from "express";
 import type {CapabilityContext,CapabilityModule} from "../contracts/capability";
 import type {DomainResult} from "../contracts/domainResult";
 import type {OyiAction} from "../contracts/action";
+import type {CanonicalTarget} from "../contracts/target";
 import type {CanonicalConversationRequestContext} from "../contracts/conversation";
 import type {OyiDomainActionAdapter,DomainActionAdapterExecution} from "../actions/ActionService";
 import {supabaseAdmin} from "../../supabase/supabaseClient";
@@ -46,7 +47,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
  if(!parsed&&!interaction)return result("answered","Provide the exact text after 'Post to the community:' (up to 2,000 characters). Nothing was published.");
  try{
   if(!await authority(s))return result("permission_restricted","Community publication permission could not be verified.");
-  let target={object_type:"community_post",canonical_id:randomUUID(),label:"Community post",estate_id:s.estateId,home_id:s.homeId};
+  let target:CanonicalTarget & {label:string}={object_type:"community_post",canonical_id:randomUUID(),label:"Community post",estate_id:s.estateId,home_id:s.homeId};
   let state:Record<string,unknown>,operation:string=communityPublishKey;
   if(interaction){
    if(interaction.operation==="community.comment.create"&&!interaction.body)return result("answered","Provide the exact reply after the colon.");
@@ -57,7 +58,7 @@ async function draft(c:CapabilityContext):Promise<DomainResult>{
    const active=await loadThreadResultSetContext(threadId);
    if(active?.domain!=="community")return result("answered","First show the community post in this conversation.");
    const ordinal=/\b(first|second|third)\b/i.exec(interaction.reference)?.[1]?.toLowerCase();
-   const resolution=resolveFollowUpReference(active,ordinal?{type:"ordinal",ordinal:({first:1,second:2,third:3} as Record<string,number>)[ordinal]}:{type:"pronoun"});
+   const resolution=resolveFollowUpReference(active,ordinal==="first"||ordinal==="second"||ordinal==="third"?{type:"ordinal",ordinal}:{type:"pronoun"});
    if(resolution.status!=="resolved"||resolution.ref.object_type!=="community_post")return result("answered","Please select exactly one community post before continuing.");
    const post=await loadGovernedCommunityTarget(s.estateId,resolution.ref.canonical_id);
    if(!post)return result("unavailable","That community post is no longer available.");
