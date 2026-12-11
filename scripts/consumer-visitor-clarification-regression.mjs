@@ -44,3 +44,13 @@ assert.match(governedOutcomeExpression("visitor","visitor.deny","James","confirm
 assert.match(governedOutcomeExpression("visitor","visitor.revoke","James","confirmed"),/access revoked and verified/);
 for(const operation of ["visitor.deny","visitor.revoke"])assert.doesNotMatch(governedOutcomeExpression("visitor",operation,"James","confirmed"),/pass created/);
 console.log("Visitor decision routing and outcome regression passed");
+
+const extensionPrompt="Extend visitor James Okafor by 2 hours";
+assert.deepEqual(parseVisitorDecision(extensionPrompt),{operation:"visitor.extend",name:"James Okafor",hours:2});
+const extensionFrame=parseSemanticFrame(extensionPrompt);
+assert.equal(extensionFrame.operation,"visitor.extend");
+assert.equal(extensionFrame.domain,"visitors");
+assert.equal(extensionFrame.mutationIntent,true);
+for(const prompt of ["Extend visitor James by 0 hours","Extend visitor James by 13 hours","Extend visitor James by 2 hours tomorrow","Extend all visitors by 2 hours","Extend visitor James and John by 2 hours"])assert.equal(parseVisitorDecision(prompt),null,prompt);
+assert.match(governedOutcomeExpression("visitor","visitor.extend","James","confirmed"),/validity extended and verified/);
+console.log("Visitor extension routing regression passed");
