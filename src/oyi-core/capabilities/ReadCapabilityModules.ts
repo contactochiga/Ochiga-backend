@@ -318,7 +318,7 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
       for (let offset=0; offset<scoped.length; offset+=8) {
         const counts = await Promise.all(scoped.slice(offset,offset+8).map(async row=>{
           let q = supabaseAdmin.from("dm_messages").select("id",{count:"exact",head:true})
-            .eq("thread_id",row.thread_id).eq("is_hidden",false).neq("sender_id",actor.id);
+            .eq("thread_id",row.thread_id).eq("estate_id",estate).eq("home_id",home).eq("is_hidden",false).neq("sender_id",actor.id);
           if (row.last_read_at) q=q.gt("created_at",row.last_read_at);
           const result=await q;
           if(result.error || result.count === null) throw new Error("unread_count_unavailable");
@@ -336,7 +336,7 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
     const rows=(result.data||[]).slice(0,100);
     const unread=rows.filter(row=>row.status !== "read" && row.status !== "acknowledged" && row.status !== "resolved" && row.status !== "seen");
     const attention=unread.filter(row=>row.attention_eligible===true);
-    const selected=/attention/i.test(context.input.message)?attention:/unread/i.test(context.input.message)?unread:rows;
+    const selected=/\b(?:attention|important|priority)\b/i.test(context.input.message)?attention:/\b(?:unread|new)\b/i.test(context.input.message)?unread:rows;
     const details=selected.slice(0,5).map(row=>String(row.title||"Notification").replace(/[\r\n]+/g," ").slice(0,120)).join("; ");
     return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + unread.length + " are unread and " + attention.length + " unread items are flagged for attention." + (details?" Recent matching titles: "+details+".":"") + " Account-wide notifications are not included. Nothing was marked as read.",true)];
   } catch {
@@ -352,7 +352,7 @@ function communicationReadModule(domain: "messages" | "notifications") {
     evidenceRequirements:[readRequirement(domain,domain==="messages"?"relationship_context":"notification_inbox")],
     supports: frame=>frame.domain===domain && !frame.mutationIntent && ["list","inspect","inform","summarize"].includes(frame.operation)
       && !/\b(?:delete|remove|clear|dismiss|acknowledge|mark|send|reply|archive|mute|unsubscribe)\b/i.test(frame.normalizedText)
-      && (domain==="notifications" || /\bunread\b|\bhow many\b/i.test(frame.normalizedText)),
+      && (domain==="notifications" || /\b(?:unread|new)\b|\bhow many\b/i.test(frame.normalizedText)),
     collect: context=>communicationEvidence(context,domain),
     answer: (_context,evidence)=>{
       const fact=factsFromEvidence(evidence)[0];
