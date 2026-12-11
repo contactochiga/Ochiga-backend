@@ -282,7 +282,7 @@ function deviceStatusSupports(frame: SemanticFrame) {
   return frame.domain === "devices" && ["inform", "inspect", "list", "summarize", "device.status"].includes(frame.operation);
 }
 
-async function communicationEvidence(context: CapabilityContext, domain: "messages" | "notifications"): Promise<OyiEvidence[]> {
+export async function communicationEvidence(context: CapabilityContext, domain: "messages" | "notifications", countsOnly = false): Promise<OyiEvidence[]> {
   const actor = context.actor;
   const home = context.oisContext?.home_id;
   const estate = context.oisContext?.estate_id;
@@ -290,10 +290,10 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
   const evidenceType = domain === "messages" ? "relationship_context" : "notification_inbox";
   if (!actor?.id || context.oisContext?.actor_id !== actor.id || !home || !estate ||
       context.resolvedTurn.scope.home_id !== home || context.resolvedTurn.scope.estate_id !== estate) return [];
-  const fact = (statement: string, available: boolean) => evidenceFromFact({
+  const fact = (statement: string, available: boolean, counts: Record<string, number> | null = null) => evidenceFromFact({
     fact_id: domain + ":" + context.resolvedTurn.request_id, domain, fact_type: evidenceType,
     scope: { estate_id: estate, home_id: home, room_id: null }, object: null, statement,
-    value: null, previous_value: null, occurred_at: null, observed_at: new Date().toISOString(),
+    value: counts, previous_value: null, occurred_at: null, observed_at: new Date().toISOString(),
     source_type: "database", source_id: null, truth_state: available ? "confirmed" : "unavailable",
     confidence: available ? 0.95 : 0, freshness: available ? "fresh" : "unavailable",
     permissions: [permission], privacy_class: "resident_private", evidence: [],
@@ -310,7 +310,7 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
       if (members.error) throw members.error;
       const rows = members.data || [];
       if (rows.length > 200) return [fact("There are more than 200 conversations; I cannot verify a complete unread count.", false)];
-      if (!rows.length) return [fact("You have no active conversations in this home.", true)];
+      if (!rows.length) return [fact("You have no active conversations in this home.", true, { unread: 0, conversations: 0 })];
       const threads = await supabaseAdmin.from("dm_threads").select("id,kind,user_a_id,user_b_id")
         .eq("estate_id", estate).eq("home_id", home).eq("is_archived", false).in("id", rows.map(row=>row.thread_id));
       if (threads.error) throw threads.error;
@@ -330,7 +330,7 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
         if(ids.size===2&&ids.has(actor.id)&&ids.has(peer))authorized.add(thread.id);
       }
       // Group messages are not included until their participant policy is defined.
-      const prompt = context.input.message || "";
+      const prompt = countsOnly ? "" : context.input.message || "";
       const namedPeer = namedConversationRead(prompt);
       const wantsSummary = /^(?:oyi[,:]?\s*)?(?:please\s+)?summari[sz]e\b/i.test(prompt.trim());
       if (namedPeer) {
@@ -422,14 +422,27 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
         unread += counts.reduce((sum,count)=>sum+count,0);
         unreadThreads += counts.filter(count=>count>0).length;
       }
-      return [fact("You have " + unread + " unread message(s) across " + unreadThreads + " conversation(s) in this home. No messages were marked as read.",true)];
+      return [fact("You have " + unread + " unread message(s) across " + unreadThreads + " conversation(s) in this home. No messages were marked as read.",true,{unread,conversations:unreadThreads})];
+    }
+    // Keep literal projections separate for PostgREST's type parser and
+    // ensure broad Home awareness never retrieves notification content.
+    const isUnread = (row: { status: string | null }) =>
+      row.status !== "read" && row.status !== "acknowledged" && row.status !== "resolved" && row.status !== "seen";
+    if (countsOnly) {
+      const result = await supabaseAdmin.from("notifications").select("status,attention_eligible,created_at")
+        .eq("user_id",actor.id).eq("estate_id",estate).eq("home_id",home)
+        .order("created_at",{ascending:false}).limit(101);
+      if (result.error) throw result.error;
+      const unread = (result.data || []).slice(0,100).filter(isUnread);
+      const attention = unread.filter(row=>row.attention_eligible===true);
+      return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + attention.length + " unread item(s) are flagged for attention.",true,{unread:unread.length,attention:attention.length})];
     }
     const result = await supabaseAdmin.from("notifications").select("id,title,status,attention_eligible,created_at")
       .eq("user_id",actor.id).eq("estate_id",estate).eq("home_id",home)
       .order("created_at",{ascending:false}).limit(101);
     if(result.error) throw result.error;
     const rows=(result.data||[]).slice(0,100);
-    const unread=rows.filter(row=>row.status !== "read" && row.status !== "acknowledged" && row.status !== "resolved" && row.status !== "seen");
+    const unread=rows.filter(isUnread);
     const attention=unread.filter(row=>row.attention_eligible===true);
     const selected=/\b(?:attention|important|priority)\b/i.test(context.input.message)?attention:/\b(?:unread|new)\b/i.test(context.input.message)?unread:rows;
     const details=selected.slice(0,5).map(row=>String(row.title||"Notification").replace(/[\r\n]+/g," ").slice(0,120)).join("; ");
