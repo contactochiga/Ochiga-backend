@@ -23,6 +23,8 @@ export type SemanticOperation =
   | "notifications.acknowledge"
   | "messages.send"
   | "community.post.create"
+  | "community.comment.create"
+  | "community.reaction.like"
   | "inform"
   | "summarize"
   | "list"
