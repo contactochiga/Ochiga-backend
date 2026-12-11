@@ -203,7 +203,12 @@ await check("what can you do uses capability owner without legacy fallback", asy
   assert.match(response.answer, /device status/i);
   assert.match(response.answer, /wallet transaction history/i);
   assert.match(response.answer, /utility spending/i);
-  assert.doesNotMatch(response.answer, /maintenance requests/i);
+  const available=serviceModule.capabilityService.listForActor({actor:resident,oisContext:consumerContext,surface:"consumer"});
+  assert.ok(available.some(item=>item.key==="maintenance.requests.read"));
+  assert.match(response.answer,/maintenance requests and updates/i);
+  assert.match(response.answer,/Read and explain:/);
+  assert.doesNotMatch(response.answer,/meter credit|meter status|actual consumption/i);
+  assert.ok(!available.some(item=>["utilities.usage.read","utilities.balance.read","utilities.meter.read"].includes(item.key)));
 });
 
 await check("enabled capability requests do not leak internal wallet references in source", () => {
