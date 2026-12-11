@@ -44,7 +44,7 @@ export function governedOutcomeExpression(domain: GovernedExpressionDomain, oper
         };
         return outcomes[operation] || `I confirmed the saved automation change for ${label}.`;
       }
-      case "community": return `Your post was published to your estate community and verified. Open Community to view it.`;
+      case "community": if(operation==="community.comment.create")return `Your reply to ${label} was posted and verified.`; if(operation==="community.reaction.like")return `Your like on ${label} was saved and verified.`; return `Your post was published to your estate community and verified. Open Community to view it.`;
       case "message": return `Your message to ${label} was saved to the conversation. Delivery and reading are not yet verified.`;
       case "notification": return `${label} was marked as read.`;
       case "maintenance": {
