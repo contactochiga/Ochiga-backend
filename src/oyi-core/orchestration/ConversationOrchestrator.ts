@@ -144,12 +144,13 @@ export function ensureRegistered() {
   capabilityRegistry.register(buildConsumerVisitorCreateCapability());
   capabilityRegistry.register(buildConsumerVisitorApprovalCapability());
   capabilityRegistry.register(buildMemoryRecallCapability());
+  capabilityRegistry.register(buildCommunityPublishCapability());
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildMaintenanceAppointmentCapability());
   capabilityRegistry.register(buildNotificationAckCapability());
   capabilityRegistry.register(buildMessageSendCapability());
-  capabilityRegistry.register(buildCommunityPublishCapability());
+
   for (const capability of buildOfficeInternalReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildOfficeActionCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildPublicCorporateReadCapabilities()) capabilityRegistry.register(capability);
