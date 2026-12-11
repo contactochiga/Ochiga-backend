@@ -8,6 +8,7 @@ import type { OyiWorkflow } from "../contracts/workflow";
 import { logger } from "../../observability/logger";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import { namedDevicePhraseFromControlMessage, requestedChannelCode, resolveNamedDeviceForRead } from "../runtime/conversationTargetResolver";
+import { capabilityService } from "./CapabilityService";
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
 
 function desiredState(frame: SemanticFrame) {
@@ -253,7 +254,8 @@ async function ensureWorkflow(context: CapabilityContext, existing: OyiWorkflow 
 async function resolveTargetForAction(context: CapabilityContext, workflow: OyiWorkflow | null) {
   let target = context.resolvedTurn.target || workflow?.target || null;
   let channelDefinitions = channelDefinitionsFromValue(workflow?.metadata?.channel_definitions);
-  const requestedChannelInput = requestedChannelCode(context.input.message || "");
+  const rawChannelInput = text(context.input.message);
+  const requestedChannelInput = /^switch_\d+$/.test(rawChannelInput) ? rawChannelInput : requestedChannelCode(rawChannelInput);
   const restoredWorkflowChannel = workflow?.target?.channel_code || null;
   const explicitChannelTarget = target?.object_type === "device_channel" ? target.channel_code || null : null;
   const requestedChannel = requestedChannelInput || restoredWorkflowChannel || null;
@@ -642,6 +644,29 @@ async function deviceActionDraft(context: CapabilityContext): Promise<DomainResu
 
 export async function continueDeviceActionWorkflow(context: CapabilityContext, workflow: OyiWorkflow): Promise<DomainResult | null> {
   if (workflow.capability_key !== "devices.power.control" || workflow.status !== "awaiting_clarification") return null;
+  const selection = text(context.input.message);
+  const candidates = Array.isArray(workflow.metadata?.candidates) ? workflow.metadata.candidates.map(recordOf) : [];
+  const missingTarget = workflow.unresolved_inputs[0] === "target";
+  const selected = missingTarget ? candidates.find(candidate => text(candidate.device_id) === selection) : undefined;
+  if (context.input.surface === "consumer" && missingTarget && (selected || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selection))) {
+    const home = context.oisContext?.home_id;
+    const estate = context.oisContext?.estate_id;
+    const actor = context.actor?.id;
+    const deny = (): DomainResult => ({status:"permission_restricted",answer:"That device selection is no longer available. Please start a new device request.",presentation_policy:clarificationPresentation()});
+    if (!selected || !actor || !home || !estate || context.oisContext?.actor_id !== actor || workflow.actor_id !== actor || workflow.thread_id !== context.input.thread_id || workflow.surface !== "consumer" || !workflow.expires_at || !(Date.parse(workflow.expires_at)>Date.now())) return deny();
+    const authority = capabilityService.canUse(workflow.capability_key,{actor:context.actor,oisContext:context.oisContext,surface:"consumer",scope:{home_id:home,estate_id:estate,building_id:null,room_id:null}});
+    if (!authority.allowed) return deny();
+    const [membership,device] = await Promise.all([
+      supabaseAdmin.from("home_memberships").select("id").eq("user_id",actor).eq("home_id",home).eq("status","active").maybeSingle(),
+      supabaseAdmin.from("devices").select("id,name,home_id,estate_id,room_id").eq("id",selection).eq("home_id",home).eq("estate_id",estate).maybeSingle(),
+    ]);
+    if(membership.error||!membership.data||device.error||!device.data)return deny();
+    const requested = workflow.proposed_action?.requested_state;
+    if(typeof requested!=="boolean")return deny();
+    const operation = requested ? "device.power.on" : "device.power.off";
+    const target: CanonicalTarget = {object_type:"device",canonical_id:device.data.id,label:device.data.name,home_id:home,estate_id:estate,room_id:device.data.room_id,channel_code:null};
+    return createOrContinueDeviceActionDraft({...context,resolvedTurn:{...context.resolvedTurn,target,semantic_frame:{...context.resolvedTurn.semantic_frame,domain:"devices",operation}}},workflow,{requested});
+  }
   // "No, the bedroom one." answers a device clarification by naming the
   // ROOM, not the device itself -- SemanticFrameParser classifies that as
   // domain "rooms" (a real, valid domain), which used to be treated the

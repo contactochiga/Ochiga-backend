@@ -16,6 +16,7 @@ function clone(value) {
 function createFakeSupabase() {
   const now = new Date().toISOString();
   const db = {
+    home_memberships: [{id:"member",user_id:"resident-1",home_id:"home-1",status:"active"}],
     devices: [
       {
         id: "device-3gang-living",
@@ -258,6 +259,28 @@ await check("Consumer action outcome projection never treats acceptance as verif
     if(status==="unobservable"||status==="timed_out")assert.equal(response.truth.truth_state,"unavailable");
   }
   assert.deepEqual(consumerActionOutcome("confirmed",true),{stage:"awaiting_confirmation",verified:false,attempted:false});
+});
+await check("ordinal device name matches light rather than AC", async () => {
+  const {resolveNamedDeviceForRead}=await import("../dist/oyi-core/runtime/conversationTargetResolver.js");
+  fakeSupabase.db.devices.push({id:"light-2",name:"2nd bedroom Light switch",home_id:"home-1",estate_id:"estate-1",category:"switch",capabilities:["switch_1","switch_2"]},{id:"ac-2",name:"Room 2 Ac switch",home_id:"home-1",estate_id:"estate-1",category:"switch"});
+  const result=await resolveNamedDeviceForRead(resident,oisContext,{surface:"consumer",home_id:"home-1",message:"turn on second bedroom light switch"},"second bedroom light switch");
+  assert.equal(result.status,"resolved");
+  assert.equal(result.device_id,"light-2");
+});
+await check("stored candidate selection keeps original operation and asks channel",async()=>{
+  const {continueDeviceActionWorkflow}=await import("../dist/oyi-core/capabilities/DeviceActionCapabilityModules.js");
+  const thread="thread-candidate-selection";
+  await run("Turn off unknown hallway thing",thread);
+  const workflow=await services.workflowService.restoreActive({threadId:thread,actorId:resident.id});
+  const candidate={device_id:"light-2",label:"2nd bedroom Light switch"};
+  const saved=await services.workflowService.update(workflow,{metadata:{...workflow.metadata,candidates:[candidate]}});
+  const context={actor:resident,oisContext,input:{surface:"consumer",thread_id:thread,message:"light-2"},resolvedTurn:{request_id:"selection",scope:{home_id:"home-1",estate_id:"estate-1"},semantic_frame:{domain:"unknown",operation:"unknown"}}};
+  const result=await continueDeviceActionWorkflow(context,saved);
+  assert.match(result.answer,/Which channel/);
+  assert.match(result.answer,/turn off/);
+  const updated=await services.workflowService.get(saved.workflow_id);
+  assert.equal(updated.target.canonical_id,"light-2");
+  assert.equal(updated.proposed_action.requested_state,false);
 });
 console.log("oyi-workflow-action-phase-c-correction-smoke passed");
 process.exit(0);

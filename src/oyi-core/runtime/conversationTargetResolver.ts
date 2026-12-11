@@ -79,6 +79,7 @@ function normalizeLookupText(value: unknown) {
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/(\d+)\s*(gang|g)/g, "$1 gang")
+    .replace(/\b(\d+)(?:st|nd|rd|th)\b/g, "$1")
     .replace(/\b(one|first)\b/g, "1")
     .replace(/\b(two|second)\b/g, "2")
     .replace(/\b(three|third)\b/g, "3")
@@ -186,9 +187,10 @@ function scoreDeviceCandidate(phrase: string, row: Record<string, unknown>, room
   const family = normalizeLookupText(deviceFamilyFromRow(row));
   const room = normalizeLookupText(roomLabel || recordOf(row.metadata).room_name || recordOf(row.metadata).roomName);
   const channel = normalizeLookupText(channelCode);
+  if (/\b(light|lamp|lighting)\b/.test(normalizedPhrase) && /\b(ac|air conditioner|air conditioning|heater)\b/.test(`${name} ${family}`) && !/\b(light|lamp|lighting)\b/.test(`${name} ${family}`)) return 0;
   let score = 0;
-  if (name && normalizedPhrase === name) score += 1;
-  if (aliases.includes(normalizedPhrase)) score += 0.95;
+  if (name && normalizedPhrase === name) return 2;
+  if (aliases.includes(normalizedPhrase)) return 1.9;
   if (name && (name.includes(normalizedPhrase) || normalizedPhrase.includes(name))) score += 0.65;
   if (room && normalizedPhrase.includes(room)) score += 0.35;
   if (family && normalizedPhrase.includes(family)) score += 0.25;
