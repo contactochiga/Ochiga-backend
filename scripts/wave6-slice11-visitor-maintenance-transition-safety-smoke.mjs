@@ -151,6 +151,10 @@ async function main() {
       visitorRow("v-governed-revoke", {status:"approved"}),
       visitorRow("v-governed-deny"),
       visitorRow("v-governed-entered", {status:"entered"}),
+      visitorRow("v-extension-race", {status:"approved",created_at:new Date(Date.now()-3600000).toISOString(),access_code:"unchanged-test-code"}),
+      visitorRow("v-extension-expired", {status:"active",created_at:new Date(Date.now()-7200000).toISOString(),expires_at:new Date(Date.now()-1000).toISOString()}),
+      visitorRow("v-extension-used", {status:"entered",created_at:new Date(Date.now()-3600000).toISOString()}),
+      visitorRow("v-extension-revoked", {status:"denied",created_at:new Date(Date.now()-3600000).toISOString()}),
       visitorRow("v-deny-ok"),
       visitorRow("v-race-1"),
       visitorRow("v-idem"),
@@ -256,6 +260,40 @@ async function main() {
     const used=mockRes();
     await visitorController.denyGovernedVisitor(mockReq({params:{id:usedId},...ctxFor(residentA)}),used,snapshotFor(mock.snapshot("visitor_access",usedId)));
     check("governed revocation cannot overwrite physical entry",used.statusCode===409&&mock.snapshot("visitor_access",usedId).status==="entered",used.body);
+  }
+
+
+  {
+    const {visitorExtendedExpiry,extendVisitorAccessExpiry,transitionVisitorAccessStatus}=require(path.join(backendRoot,"dist/services/visitorAccessTransition.js"));
+    const id="v-extension-race";
+    const snapshotFor = row=>({estate_id:row.estate_id,home_id:row.home_id,visitor_name:row.visitor_name,status:row.status,expires_at:row.expires_at,created_at:row.created_at});
+    const initial=mock.snapshot("visitor_access",id);
+    const snapshot=snapshotFor(initial);
+    const intended=visitorExtendedExpiry(snapshot,2);
+    check("extension computes exact additional two hours",Date.parse(intended)===Date.parse(snapshot.expires_at)+7200000);
+    for(const hours of [0,-1,0.5,13,NaN,Infinity])check("extension rejects invalid duration "+hours,visitorExtendedExpiry(snapshot,hours)===null);
+    const cap={...snapshot,expires_at:new Date(Date.parse(snapshot.created_at)+11*3600000).toISOString()};
+    check("extension permits exactly twelve hours total",Date.parse(visitorExtendedExpiry(cap,1))===Date.parse(cap.created_at)+12*3600000);
+    check("extension rejects beyond twelve hours total",visitorExtendedExpiry(cap,2)===null);
+    for(const stale of [{...snapshot,home_id:HOME_B},{...snapshot,estate_id:ESTATE_Y},{...snapshot,visitor_name:"Other visitor"},{...snapshot,status:"active"},{...snapshot,created_at:new Date(Date.parse(snapshot.created_at)-1000).toISOString()},{...snapshot,expires_at:new Date(Date.parse(snapshot.expires_at)+1000).toISOString()}]){
+      const result=await extendVisitorAccessExpiry(id,stale,2);
+      check("extension rejects stale or cross-scope snapshot",result.code==="conflict"&&mock.snapshot("visitor_access",id).expires_at===snapshot.expires_at);
+    }
+    const concurrent=await Promise.all([extendVisitorAccessExpiry(id,snapshot,2),extendVisitorAccessExpiry(id,snapshot,2)]);
+    check("one of two concurrent extensions wins",concurrent.filter(x=>x.code==="applied").length===1&&concurrent.filter(x=>x.code==="conflict").length===1,concurrent);
+    const after=mock.snapshot("visitor_access",id);
+    check("extension changes expiry only, retaining pass status and access code",after.expires_at===intended&&after.status===initial.status&&after.access_code===initial.access_code&&after.created_at===initial.created_at);
+    const repeated=await extendVisitorAccessExpiry(id,snapshotFor(after),10);
+    check("repeated extension cannot reset original validity ceiling",repeated.code==="conflict"&&mock.snapshot("visitor_access",id).expires_at===intended);
+    for(const badId of ["v-extension-expired","v-extension-used","v-extension-revoked"]){
+      const bad=mock.snapshot("visitor_access",badId);
+      const outcome=await extendVisitorAccessExpiry(badId,snapshotFor(bad),1);
+      check("extension rejects "+badId,outcome.code==="conflict"&&mock.snapshot("visitor_access",badId).expires_at===bad.expires_at);
+    }
+    const latest=snapshotFor(after);
+    const revoked=await transitionVisitorAccessStatus(id,["approved"],"denied",{},latest);
+    const staleExtension=await extendVisitorAccessExpiry(id,latest,1);
+    check("revocation invalidates reviewed extension",revoked.code==="applied"&&staleExtension.code==="conflict"&&mock.snapshot("visitor_access",id).status==="denied");
   }
 
   console.log("\n=== VISITOR: 3/4/12 approve vs deny concurrency -- exactly one wins ===");
