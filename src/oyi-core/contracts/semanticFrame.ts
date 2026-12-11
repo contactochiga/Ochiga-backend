@@ -8,6 +8,7 @@ export type SemanticOperation =
   | "visitor.approve"
   | "visitor.deny"
   | "visitor.revoke"
+  | "visitor.extend"
   | "scene.create"
   | "scene.edit"
   | "scene.run"
