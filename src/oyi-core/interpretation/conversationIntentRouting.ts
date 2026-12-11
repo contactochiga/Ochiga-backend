@@ -232,8 +232,22 @@ export function currentTurnExplicitlyGlobal(message: string) {
 }
 
 // Explicit work-order vocabulary takes precedence over incidental asset/utility words.
+// An explicit request to report a household fault is a draft, not a device command.
+// Unsolicited descriptions and questions remain reads/clarifications.
+export function naturalMaintenanceReportDetails(message: string): string | null {
+  const value = message.trim().replace(/^oyi[,:]?\s*/i,"").replace(/^please\s+/i,"");
+  const match = value.match(/^(?:(?:can|could|would) you\s+)?(?:report|log|raise|file|submit)\s+(?:(?:a|an|the|this|my)\s+)?(?:issue|problem|fault)\s*(?:with|about|for|:|that)\s+(.+)$/i)
+    || value.match(/^(?:(?:can|could|would) you\s+)?(?:report|log)\s+(?:that\s+)?(.+)$/i);
+  if (!match) return null;
+  const details = match[1].trim();
+  if (/\b(?:and then|then|and\s+(?:turn|switch|unlock|pay|buy|send|delete)|visitor|guest|security incident|community post|wallet|payment|transaction|automation|scene|appointment|maintenance request|work order|repair request)\b/i.test(details)) return null;
+  if (!/\b(?:sink|toilet|tap|pipe|shower|drain|socket|wiring|light|air conditioner|ac|generator|door|window|roof|ceiling|wall|floor|plumbing|electrical|water)\b/i.test(details)) return null;
+  if (!/\b(?:broken|leak\w*|blocked|clogged|damaged|faulty|not working|stopped working|not flowing|no water|no power|needs? repair|needs? fixing)\b/i.test(details)) return null;
+  return details.length >= 8 && details.length <= 10000 ? details : null;
+}
+
 export function isExplicitMaintenanceTurn(message: string) {
-  return /\b(maintenance|work orders?|repair requests?|repair tickets?)\b/i.test(message)
+  return Boolean(naturalMaintenanceReportDetails(message)) || /\b(maintenance|work orders?|repair requests?|repair tickets?)\b/i.test(message)
     || (/\b(assign(?:ed|ee|ment)?|handling|responsible)\b/i.test(message) && /\b(repair\w*|fix\w*|maintenance|work order)\b/i.test(message))
     || (/\b(technician|electrician|plumber|assigned professional|visit appointment|reschedul\w*)\b/i.test(message)
       && /\b(coming|arriv\w*|visit|appointment|assign\w*|repair|fix|request|status|schedule\w*|when|who|confirm\w*|reschedul\w*)\b/i.test(message));
@@ -243,6 +257,7 @@ export function isExplicitMaintenanceTurn(message: string) {
 // questions and bare workflow approvals. No generic "confirm" mutation.
 export function maintenanceAppointmentInstruction(message: string) {
   const value = message.trim().replace(/^oyi[,:]?\s*/i,"").replace(/^please\s+/i,"");
+  if (naturalMaintenanceReportDetails(message)) return "maintenance.request.create" as const;
   if (/^(?:(?:can|could) you\s+)?(?:report|create|submit|log|raise|file)\s+(?:a\s+|an\s+|new\s+|a new\s+)?(?:maintenance(?:\s+(?:issue|request|problem|fault))?|repair request|work order)\b/i.test(value)) return "maintenance.request.create" as const;
   if (isExplicitMaintenanceTurn(value) && !/\b(?:appointment|visit)\b/i.test(value) && !/^(?:do not|don't|never|how|when|why|what|who|is|has|was|did|should|can i)\b/i.test(value)) {
     if (/^(?:(?:can|could) you\s+)?(?:reopen|report unresolved)\b/i.test(value) || /\b(?:issue|problem)\s+(?:still persists|is still unresolved)\b/i.test(value)) return "maintenance.review.reopen" as const;

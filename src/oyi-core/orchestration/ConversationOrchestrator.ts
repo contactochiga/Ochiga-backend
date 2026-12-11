@@ -31,7 +31,7 @@ import { resolveTurnAuthority } from "./TurnAuthorityResolver";
 import { assertNoUnverifiedGenericSuccess } from "../presentation/FallbackFirewall";
 import { logger } from "../../observability/logger";
 import { actionService, workflowService } from "../workflows/defaultWorkflowActionServices";
-import { appointmentCapabilityKey, buildMaintenanceAppointmentCapability, MaintenanceAppointmentAdapter } from "../capabilities/MaintenanceAppointmentCapability";
+import { appointmentCapabilityKey, buildMaintenanceAppointmentCapability, MaintenanceAppointmentAdapter, continueMaintenanceClarification } from "../capabilities/MaintenanceAppointmentCapability";
 import { messageSendKey, buildMessageSendCapability, MessageSendAdapter } from "../capabilities/MessageSendCapability";
 import { continueAutomationClarification, automationLifecycleCapabilityKey, buildConsumerAutomationLifecycleCapability, ConsumerAutomationLifecycleAdapter } from "../capabilities/ConsumerAutomationLifecycleCapability";
 import { sceneLifecycleKey, buildConsumerSceneLifecycleCapability, ConsumerSceneLifecycleAdapter } from "../capabilities/ConsumerSceneLifecycleCapability";
@@ -354,7 +354,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
       metadata: { workflow_id: workflow.workflow_id, action_id: actionId || null },
     };
   }
-  if ((visitor || scene || automation || notification || message) && (action.actor_id !== context.actor?.id || action.workflow_id !== workflow.workflow_id || action.capability_key !== capability.key || action.target.canonical_id !== workflow.target?.canonical_id || action.target.home_id !== context.oisContext?.home_id || action.target.estate_id !== context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at) <= Date.now())) return {status:"permission_restricted",answer:"This confirmation is no longer valid.",presentation_policy:resultPresentation("text")};
+  if ((visitor || scene || automation || notification || message || maintenance) && (action.actor_id !== context.actor?.id || action.workflow_id !== workflow.workflow_id || action.capability_key !== capability.key || action.target.canonical_id !== workflow.target?.canonical_id || action.target.home_id !== context.oisContext?.home_id || action.target.estate_id !== context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at) <= Date.now())) return {status:"permission_restricted",answer:"This confirmation is no longer valid.",presentation_policy:resultPresentation("text")};
   const authority = capabilityService.canUse(capability.key, {
     actor: context.actor,
     oisContext: context.oisContext,
@@ -3674,7 +3674,9 @@ export class ConversationOrchestrator {
       if (workflowCapability) {
         let continuation: DomainResult | null = null;
         const workflowContext = { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "durable_workflow_continuation") };
-        if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
+        if (activeWorkflow.capability_key === appointmentCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message) && !isConfirmationText(context.input.message)) {
+          continuation = await continueMaintenanceClarification(workflowContext, activeWorkflow);
+        } else if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
           continuation = await continueAutomationClarification(workflowContext, activeWorkflow);
         } else if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
           continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer);
