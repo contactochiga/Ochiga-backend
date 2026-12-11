@@ -10,10 +10,10 @@ import { hasPermission, permissionsForRole, emitAuditEvent } from "../../core/fo
 import { householdDeniedPermissions } from "../../core/foundation/householdPermissions";
 import { resolveOisContext } from "../../services/context/contextResolutionService";
 import type { AuthUser } from "../../middleware/auth";
-import { createGovernedVisitor, approveGovernedVisitor } from "../../controllers/visitorController";
+import { createGovernedVisitor, approveGovernedVisitor, denyGovernedVisitor } from "../../controllers/visitorController";
 import { workflowService, actionService } from "../workflows/defaultWorkflowActionServices";
 import { resultPresentation } from "./ReadCapabilityModules";
-import { parseVisitorApproval, parseVisitorDraftStart, visitorDraftMissing, visitorDraftInput, type VisitorDraftFields } from "../interpretation/visitorMutation";
+import { parseVisitorDecision, parseVisitorDraftStart, visitorDraftMissing, visitorDraftInput, type VisitorDraftFields } from "../interpretation/visitorMutation";
 import { randomUUID } from "crypto";
 
 export const visitorCreateKey="visitors.create.confirmed";
@@ -83,37 +83,42 @@ export async function continueVisitorClarification(c:CapabilityContext,workflow:
  return draft(c,workflow,{...fields,...supplied});
 }
 
-export function visitorApprovalSummary(name:string){return "Approve the existing visitor pass for "+name+". This changes access authorization; it does not open a gate or record physical entry.";}
-export function chooseVisitorApproval(rows:Record<string,any>[],name:string,now=Date.now()){
- const matches=rows.filter(row=>String(row.visitor_name||"").trim().toLowerCase()===name.trim().toLowerCase()&&["active","pending"].includes(row.status)&&Date.parse(row.expires_at)>now);
+export function visitorDecisionLabel(operation:string){return operation==="visitor.revoke"?"Revoke visitor pass":operation==="visitor.deny"?"Deny visitor":"Approve visitor";}
+export function visitorApprovalSummary(name:string,operation="visitor.approve"){return visitorDecisionLabel(operation)+" for "+name+". "+(operation==="visitor.approve"?"This changes access authorization; it does not open a gate or record physical entry.":"This prevents future authorized use of the pass. It does not record physical entry or exit.");}
+export function visitorDecisionStates(operation:string){return operation==="visitor.revoke"?["active","pending","approved"]:["active","pending"];}
+export function visitorDecisionStatus(operation:string){return operation==="visitor.approve"?"approved":"denied";}
+function isVisitorDecision(operation:string){return ["visitor.approve","visitor.deny","visitor.revoke"].includes(operation);}
+export function chooseVisitorApproval(rows:Record<string,any>[],name:string,now=Date.now(),operation="visitor.approve"){
+ const matches=rows.filter(row=>String(row.visitor_name||"").trim().toLowerCase()===name.trim().toLowerCase()&&visitorDecisionStates(operation).includes(row.status)&&Date.parse(row.expires_at)>now);
  return matches.length===1?matches[0]:null;
 }
 async function approvalDraft(c:CapabilityContext):Promise<DomainResult>{
- const s=scope(c),name=parseVisitorApproval(c.input.message);
+ const s=scope(c),decision=parseVisitorDecision(c.input.message);
  if(!s)return result("permission_restricted","Select an authorized home first.");
- if(!name)return result("answered","Specify the exact visitor name. No access changed.");
+ if(!decision)return result("answered","Specify the exact visitor name and requested access change. No access changed.");
+ const {name,operation}=decision;
  try{if(!await authority(s,"visitors.manage"))return result("permission_restricted","Visitor management permission is required.");}catch{return result("unavailable","Visitor permission could not be verified.");}
- const {data,error}=await supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at").eq("estate_id",s.estateId).eq("home_id",s.homeId).in("status",["active","pending"]).gt("expires_at",new Date().toISOString()).limit(501);
+ const {data,error}=await supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at").eq("estate_id",s.estateId).eq("home_id",s.homeId) .in("status",visitorDecisionStates(operation)).gt("expires_at",new Date().toISOString()).limit(501);
  if(error||!data||data.length>500)return result("unavailable","Could not verify eligible visitor passes.");
- const row=chooseVisitorApproval(data,name);
- if(!row)return result("answered","I need one unique, unexpired visitor pass awaiting approval. Review Visitors. No access changed.");
+ const row=chooseVisitorApproval(data,name,Date.now(),operation);
+ if(!row)return result("answered","I need one unique, unexpired visitor pass eligible for that change. Review Visitors. No access changed.");
  const target={object_type:"visitor_access",canonical_id:String(row.id),label:String(row.visitor_name),estate_id:s.estateId,home_id:s.homeId};
  const workflow=await workflowService.create({...c.resolvedTurn,capability_key:visitorApprovalKey,target},"awaiting_approval",{surface:"consumer",target,expires_at:new Date(Math.min(Date.now()+600000,Date.parse(row.expires_at))).toISOString()});
- const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:"visitor.approve",requestedState:{status:"approved",expected_status:row.status,expected_expires_at:row.expires_at}});
+ const action=await actionService.create({workflow,actorId:s.actorId,target,requestedOperation:operation,requestedState:{status:visitorDecisionStatus(operation),expected_status:row.status,expected_expires_at:row.expires_at}});
  if(action.workflow_id!==workflow.workflow_id)return result("unavailable","An equivalent action is already pending.");
  await workflowService.attachAction(workflow,action.action_id);
- const summary=visitorApprovalSummary(target.label);
- return {status:"awaiting_confirmation",answer:summary+" Confirm this change?",actions:[{action_type:"approval",label:"Approve visitor",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:visitorApprovalKey,target_id:target.canonical_id,target_type:target.object_type,label:target.label,title:"Approve visitor",summary,command:"visitor.approve",confirm_label:"Approve visitor",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
+ const summary=visitorApprovalSummary(target.label,operation),label=visitorDecisionLabel(operation);
+ return {status:"awaiting_confirmation",answer:summary+" Confirm this change?",actions:[{action_type:"approval",label,workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:visitorApprovalKey,target_id:target.canonical_id,target_type:target.object_type,label:target.label,title:label,summary,command:operation,confirm_label:label,cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
 function validApproval(a:OyiAction,s:Scope){
  const p=a.requested_state as Record<string,any>|null;
- return a.actor_id===s.actorId&&a.target.home_id===s.homeId&&a.target.estate_id===s.estateId&&a.target.object_type==="visitor_access"&&a.requested_operation==="visitor.approve"&&a.capability_key===visitorApprovalKey&&Boolean(a.approved_at)&&p?.status==="approved"&&["active","pending"].includes(p.expected_status)&&typeof p.expected_expires_at==="string"&&Date.parse(p.expected_expires_at)>Date.now()?p:null;
+ return a.actor_id===s.actorId&&a.target.home_id===s.homeId&&a.target.estate_id===s.estateId&&a.target.object_type==="visitor_access"&&isVisitorDecision(a.requested_operation)&&a.capability_key===visitorApprovalKey&&Boolean(a.approved_at)&&p?.status===visitorDecisionStatus(a.requested_operation)&&visitorDecisionStates(a.requested_operation).includes(p.expected_status)&&typeof p.expected_expires_at==="string"&&Date.parse(p.expected_expires_at)>Date.now()?p:null;
 }
 async function readApprovalTarget(a:OyiAction,s:Scope){
  return supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at").eq("id",a.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).maybeSingle();
 }
 export function buildConsumerVisitorApprovalCapability():CapabilityModule{
- return {key:visitorApprovalKey,domain:"visitors",rolloutStatus:"enabled",operations:["visitor.approve"],supported_surfaces:["consumer"],scope_requirements:[{scope:"home",required:true},{scope:"estate",required:true}],permission_requirements:["visitors.manage"],risk_class:"consequential_action",confirmation_policy:"explicit_confirmation",presentation_policy:{primary:"approval",expose_evidence:"summary",allow_internal_ids:false},supports:f=>f.domain==="visitors"&&f.operation==="visitor.approve",resolve:async()=>({supported:true,reason:null}),collectEvidence:async()=>[],createDraft:approvalDraft};
+ return {key:visitorApprovalKey,domain:"visitors",rolloutStatus:"enabled",operations:["visitor.approve","visitor.deny","visitor.revoke"],supported_surfaces:["consumer"],scope_requirements:[{scope:"home",required:true},{scope:"estate",required:true}],permission_requirements:["visitors.manage"],risk_class:"consequential_action",confirmation_policy:"explicit_confirmation",presentation_policy:{primary:"approval",expose_evidence:"summary",allow_internal_ids:false},supports:f=>f.domain==="visitors"&&isVisitorDecision(f.operation),resolve:async()=>({supported:true,reason:null}),collectEvidence:async()=>[],createDraft:approvalDraft};
 }
 function validAction(a:OyiAction,s:Scope){
  const p=a.requested_state as {name?:unknown;phone?:unknown;hours?:unknown}|null;
@@ -123,7 +128,7 @@ export class ConsumerVisitorCreateAdapter implements OyiDomainActionAdapter{
  domain="visitors";
  constructor(private context:CanonicalConversationRequestContext){}
  async execute(a:OyiAction):Promise<DomainActionAdapterExecution>{
-  if(a.requested_operation==="visitor.approve"){
+  if(isVisitorDecision(a.requested_operation)){
    const s=scope(this.context),p=s?validApproval(a,s):null;
    if(!s||!p||a.status!=="sent")return {status:"provider_rejected",safe_error:{message:"Visitor approval authority mismatch."}};
    try{
@@ -134,13 +139,13 @@ export class ConsumerVisitorCreateAdapter implements OyiDomainActionAdapter{
     let code=200,ok=false;
     const req={user:auth.actor,oisContext:auth.context,body:{},params:{id:a.target.canonical_id}} as unknown as Request;
     const res={status(n:number){code=n;return this;},json(body:any){ok=body?.ok===true&&body?.visitor?.id===a.target.canonical_id;return this;}} as unknown as Response;
-    await approveGovernedVisitor(req,res,{estate_id:s.estateId,home_id:s.homeId,visitor_name:a.target.label!,status:p.expected_status,expires_at:p.expected_expires_at});
+    await (a.requested_operation==="visitor.approve"?approveGovernedVisitor:denyGovernedVisitor)(req,res,{estate_id:s.estateId,home_id:s.homeId,visitor_name:a.target.label!,status:p.expected_status,expires_at:p.expected_expires_at});
     if(code>=200&&code<300&&ok){
-     await emitAuditEvent({actorId:s.actorId,actorRole:auth.actor.role,actorEmail:auth.actor.email||"",action:"visitor.approved",resourceType:"visitor",resourceId:a.target.canonical_id,estateId:s.estateId,homeId:s.homeId,status:"success",metadata:{source:"oyi_conversation"}} as any);
+     await emitAuditEvent({actorId:s.actorId,actorRole:auth.actor.role,actorEmail:auth.actor.email||"",action:a.requested_operation==="visitor.approve"?"visitor.approved":"visitor.denied",resourceType:"visitor",resourceId:a.target.canonical_id,estateId:s.estateId,homeId:s.homeId,status:"success",metadata:{source:"oyi_conversation"}} as any);
      return {status:"provider_accepted",result:{visitor_id:a.target.canonical_id}};
     }
-    return {status:"unobservable",safe_error:{message:"Approval result uncertain. Review Visitors before retrying."}};
-   }catch{return {status:"unobservable",safe_error:{message:"Approval result uncertain. Review Visitors before retrying."}};}
+    return {status:"unobservable",safe_error:{message:"Visitor access change result uncertain. Review Visitors before retrying."}};
+   }catch{return {status:"unobservable",safe_error:{message:"Visitor access change result uncertain. Review Visitors before retrying."}};}
   }
   const s=scope(this.context),p=s?validAction(a,s):null;
   if(!s||!p||a.status!=="sent")return {status:"provider_rejected",safe_error:{message:"Visitor authority or approval mismatch."}};
@@ -163,12 +168,12 @@ export class ConsumerVisitorCreateAdapter implements OyiDomainActionAdapter{
   }catch{return {status:"unobservable",safe_error:{message:"Creation result uncertain. Review Visitors before retrying."}};}
  }
  async verify(a:OyiAction,execution:DomainActionAdapterExecution):Promise<DomainActionAdapterExecution>{
-  if(a.requested_operation==="visitor.approve"){
+  if(isVisitorDecision(a.requested_operation)){
    const s=scope(this.context),p=s?validApproval(a,s):null;
    if(!s||!p)return {status:"unobservable"};
    const {data,error}=await readApprovalTarget(a,s);
-   if(error||!data||data.visitor_name!==a.target.label||data.status!=="approved"||data.expires_at!==p.expected_expires_at)return {status:"unobservable",result:execution.result};
-   return {status:"confirmed",result:{visitor_id:data.id,status:data.status,expires_at:data.expires_at},evidence:[{type:"visitor_approval_verified"}]};
+   if(error||!data||data.visitor_name!==a.target.label||data.status!==visitorDecisionStatus(a.requested_operation)||data.expires_at!==p.expected_expires_at)return {status:"unobservable",result:execution.result};
+   return {status:"confirmed",result:{visitor_id:data.id,status:data.status,expires_at:data.expires_at},evidence:[{type:"visitor_decision_verified"}]};
   }
   const s=scope(this.context),p=s?validAction(a,s):null;
   if(!s||!p)return {status:"unobservable"};
