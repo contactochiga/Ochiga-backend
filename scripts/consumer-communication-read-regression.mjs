@@ -53,6 +53,12 @@ try{
  const namedFilters=calls.find(c=>c.table==="dm_messages").filters;
  assert.equal(namedFilters.thread_id,"t1");assert.equal(namedFilters.home_id,"home");assert.equal(namedFilters.estate_id,"estate");assert.deepEqual(namedFilters["in:sender_id"],["actor","peer"]);
  calls=[];
+ const summaryCtx={...ctx,input:{message:"Summarize my conversation with Jane"}};
+ const summary=await messages.buildReadResponse(summaryCtx,await messages.collectEvidence(summaryCtx));
+ assert.equal(summary.status,"answered");assert.match(summary.answer,/Conversation summary with Jane/);
+ assert.match(summary.answer,/1 incoming, 0 outgoing/);assert.match(summary.answer,/Hello from the estate/);
+ assert.match(summary.answer,/not the full history/);assert.match(summary.answer,/Nothing was marked as read or sent/);
+ calls=[];
  const missingCtx={...ctx,input:{message:"Show my conversation with Unknown"}};
  const missing=await messages.buildReadResponse(missingCtx,await messages.collectEvidence(missingCtx));
  assert.match(missing.answer,/could not identify exactly one/);assert.equal(calls.some(c=>c.table==="dm_messages"),false);

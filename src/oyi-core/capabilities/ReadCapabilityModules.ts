@@ -316,6 +316,7 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
       const authorized = new Set((threads.data || []).map(row=>row.id));
       const prompt = context.input.message || "";
       const namedPeer = namedConversationRead(prompt);
+      const wantsSummary = /^(?:oyi[,:]?\s*)?(?:please\s+)?summari[sz]e\b/i.test(prompt.trim());
       if (namedPeer) {
         if (!authorized.size) return [fact("No active conversations were found in this home.", true)];
         const direct = await supabaseAdmin.from("dm_threads").select("id,user_a_id,user_b_id")
@@ -343,6 +344,24 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
           const preview = body ? body.slice(0,300) + (body.length > 300 ? "…" : "") : "[No text preview]";
           return (row.sender_id === actor.id ? "You" : label) + ": " + JSON.stringify(preview);
         });
+        if(wantsSummary){
+          const chronological=messages.slice().reverse();
+          const incoming=messages.filter(row=>row.sender_id===peer.id).length;
+          const requests=chronological.filter(row=>{
+            const body=String(row.body||"").trim();
+            return body.includes("?") || /^(?:please\b|could you\b|can you\b|would you\b|kindly\b)/i.test(body);
+          });
+          const excerpts=(items:typeof messages)=>items.map(row=>{
+            const body=String(row.body||"").replace(/[\r\n]+/g," ").trim();
+            return (row.sender_id===actor.id?"You":label)+": "+JSON.stringify(body?body.slice(0,300)+(body.length>300?"…":""):"[No text preview]");
+          }).join("\n");
+          const latest=chronological.slice(-3);
+          return [fact("Conversation summary with "+label+" — based on the latest "+messages.length+" visible message(s), not the full history.\n"+
+            incoming+" incoming, "+(messages.length-incoming)+" outgoing.\n"+
+            "Recent discussion (direct excerpts):\n"+excerpts(latest)+"\n"+
+            (requests.length?"Possible questions or requests (up to three; completion not inferred):\n"+excerpts(requests.slice(-3)):"No explicit question or request matched in this sample.")+
+            "\nNothing was marked as read or sent.",true)];
+        }
         return [fact("Recent conversation with " + label + " (up to ten messages, chronological excerpts; not a complete history):\n" + lines.join("\n") + "\nNothing was marked as read.",true)];
       }
       // Only explicit recent/latest inbox reads retrieve message content.
