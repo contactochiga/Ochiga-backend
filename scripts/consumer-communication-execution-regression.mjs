@@ -3,10 +3,10 @@ import {createRequire} from "node:module";
 const require=createRequire(import.meta.url);
 const {parseSemanticFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
 const {MessageSendAdapter,buildMessageSendCapability,parseDirectMessage}=require("../dist/oyi-core/capabilities/MessageSendCapability.js");
-const {NotificationAckAdapter,buildNotificationAckCapability,notificationTitleFromRequest}=require("../dist/oyi-core/capabilities/NotificationAckCapability.js");
+const {NotificationAckAdapter,buildNotificationAckCapability,notificationTitleFromRequest,bulkNotificationRequest}=require("../dist/oyi-core/capabilities/NotificationAckCapability.js");
 const {supabaseAdmin}=require("../dist/supabase/supabaseClient.js");
 const send=buildMessageSendCapability(),ack=buildNotificationAckCapability();
-for(const [prompt,cap] of [['Send a message to Jane: Turn off the kitchen light',send],['Mark notification "Visitor update" as read',ack]]){
+for(const [prompt,cap] of [['Send a message to Jane: Turn off the kitchen light',send],['Mark notification "Visitor update" as read',ack],['Mark all my notifications as read',ack]]){
  const frame=parseSemanticFrame(prompt);
  assert.equal(frame.domain,cap.domain);
  assert.ok(frame.mutationIntent);
@@ -16,6 +16,8 @@ for(const [prompt,cap] of [['Send a message to Jane: Turn off the kitchen light'
 assert.deepEqual(parseDirectMessage("Send a message to Jane: Turn off the kitchen light"),{recipient:"Jane",body:"Turn off the kitchen light"});
 assert.equal(notificationTitleFromRequest('Mark notification "Visitor update" as read'),"Visitor update");
 assert.equal(notificationTitleFromRequest("Mark all notifications as read"),null);
+assert.equal(bulkNotificationRequest("Mark all my notifications as read"),true);
+assert.equal(bulkNotificationRequest("Mark all notifications as read and unlock the door"),false);
 const context={actor:{id:"actor"},oisContext:{actor_id:"actor",home_id:"home",estate_id:"estate"},input:{surface:"consumer"}};
 const base={actor_id:"actor",approved_at:"2026-01-01T00:00:00Z",status:"sent",target:{canonical_id:"target",home_id:"home",estate_id:"estate"}};
 const n={...base,capability_key:ack.key,requested_operation:ack.key,target:{...base.target,object_type:"notification"},requested_state:{status:"read",previous_status:"unread"}};
