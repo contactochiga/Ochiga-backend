@@ -22,6 +22,7 @@ export type SemanticOperation =
   | "automation.delete"
   | "notifications.acknowledge"
   | "messages.send"
+  | "community.post.create"
   | "inform"
   | "summarize"
   | "list"
