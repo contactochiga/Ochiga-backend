@@ -65,10 +65,10 @@ async function getMember(threadId: string, userId: string) {
 }
 
 function requestScope(req: Request, user: any) {
-  return {
-    estateId: clean((req as any).oisContext?.estate_id || req.query?.estate_id || req.body?.estate_id || user?.estate_id),
-    homeId: clean((req as any).oisContext?.home_id || req.query?.home_id || req.body?.home_id || user?.home_id),
-  };
+  // A resolved null scope is intentional. Never restore unvalidated request hints.
+  const context = req.oisContext;
+  if (context) return { estateId: clean(context.estate_id), homeId: clean(context.home_id) };
+  return { estateId: clean(user?.estate_id), homeId: clean(user?.home_id) };
 }
 
 async function assertActiveHomeMembership(userId: string, estateId: string, homeId: string) {
@@ -110,17 +110,19 @@ async function userIdsForHome(homeId: string) {
 
 async function assertThreadInActiveScope(req: Request, user: any, thread: any) {
   const { estateId, homeId } = requestScope(req, user);
-  if (estateId && String(thread?.estate_id || "") !== estateId) {
+  if (!estateId || String(thread?.estate_id || "") !== estateId) {
     const err = Object.assign(new Error("Thread is outside the selected estate"), { statusCode: 403 });
     throw err;
   }
-  if (homeId) {
-    const threadHomeId = clean(thread?.home_id);
-    if (threadHomeId && threadHomeId !== homeId) {
-      const err = Object.assign(new Error("Thread is outside the selected home"), { statusCode: 403 });
-      throw err;
-    }
-    await assertActiveHomeMembership(String(user.id), estateId || clean(thread?.estate_id), homeId);
+  const threadHomeId = clean(thread?.home_id);
+  if (threadHomeId !== homeId) {
+    throw Object.assign(new Error("Thread is outside the selected home"), { statusCode: 403 });
+  }
+  if (homeId) await assertActiveHomeMembership(String(user.id), estateId, homeId);
+  const member = await getMember(String(thread.id), String(user.id));
+  if (member.error) throw member.error;
+  if (!member.data?.id || clean(member.data.estate_id) !== estateId || clean(member.data.home_id) !== homeId) {
+    throw Object.assign(new Error("Not an active member of this conversation scope"), { statusCode: 403 });
   }
 }
 
@@ -355,6 +357,7 @@ export async function listInbox(req: Request, res: Response) {
   if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
   if (!(await ensureMessageTables(res))) return;
   const { estateId, homeId } = requestScope(req, user);
+  if (!estateId) return res.status(403).json({ error: "Select an authorized estate first" });
   try {
     if (homeId) await assertActiveHomeMembership(String(user.id), estateId, homeId);
   } catch (error: any) {
@@ -366,6 +369,7 @@ export async function listInbox(req: Request, res: Response) {
     .from("dm_thread_members")
     .select("thread_id,last_read_at,home_id")
     .eq("user_id", user.id)
+    .eq("estate_id", estateId)
     .eq("is_active", true)
     .order("joined_at", { ascending: false })
     .limit(200);
@@ -380,6 +384,7 @@ export async function listInbox(req: Request, res: Response) {
     .from("dm_threads")
     .select("*")
     .in("id", threadIds)
+    .eq("estate_id", estateId)
     .eq("is_archived", false)
     .order("last_message_at", { ascending: false, nullsFirst: false });
   threadQuery = homeId ? threadQuery.eq("home_id", homeId) : threadQuery.is("home_id", null);
@@ -393,6 +398,7 @@ export async function listInbox(req: Request, res: Response) {
     .from("dm_messages")
     .select("id,thread_id,body,sender_id,created_at,is_hidden")
     .in("thread_id", scopedThreadIds)
+    .eq("estate_id", estateId)
     .eq("is_hidden", false)
     .order("created_at", { ascending: false })
     .limit(1000);
@@ -417,7 +423,7 @@ export async function listInbox(req: Request, res: Response) {
     const { data: peers, error: pErr } = await supabaseAdmin
       .from("users")
       .select("id,username,full_name,role,home_id,avatar_url,profile_image_url")
-      .in("id", Array.from(peerIds));
+      .in("id", Array.from(peerIds)).eq("estate_id", estateId);
     if (pErr) return res.status(500).json({ error: pErr.message });
     usersById = Object.fromEntries((peers || []).map((u: any) => [String(u.id), u]));
   }
@@ -441,6 +447,7 @@ export async function listInbox(req: Request, res: Response) {
         .from("dm_messages")
         .select("id", { count: "exact", head: true })
         .eq("thread_id", threadId)
+        .eq("estate_id", estateId)
         .eq("is_hidden", false)
         .neq("sender_id", user.id);
       if (lastReadAt) q = q.gt("created_at", lastReadAt);

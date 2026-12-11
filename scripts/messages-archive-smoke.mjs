@@ -42,3 +42,12 @@ if (missingPreserved.length) {
 }
 
 console.log("Messages archive smoke passed.");
+
+// Shared scope boundary: trust resolved nulls, never client hints; require exact thread membership.
+assertScope("resolved context is authoritative", "if (context) return { estateId: clean(context.estate_id), homeId: clean(context.home_id) }");
+assertScope("estate scope is mandatory", 'if (!estateId || String(thread?.estate_id || "") !== estateId)');
+assertScope("thread home scope is exact", "if (threadHomeId !== homeId)");
+assertScope("membership scope is verified", "clean(member.data.estate_id) !== estateId || clean(member.data.home_id) !== homeId");
+const inboxSource = controller.slice(controller.indexOf("export async function listInbox"), controller.indexOf("export async function listThreadMessages"));
+if ((inboxSource.match(/\.eq\("estate_id", estateId\)/g)||[]).length < 4) throw new Error("Inbox queries must be estate-scoped");
+function assertScope(label, needle) { if (!controller.includes(needle)) throw new Error(label); }
