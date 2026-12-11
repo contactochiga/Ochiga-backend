@@ -1,3 +1,4 @@
+import type { VisitorTransitionSnapshot } from "../services/visitorAccessTransition";
 // src/controllers/visitorController.ts
 import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -299,6 +300,15 @@ export async function verifyVisitor(req: Request, res: Response) {
  * - keep simple: update status only (your table doesn't show verified_at)
  */
 export async function approveVisitor(req: Request, res: Response) {
+  return approveVisitorRecord(req,res);
+}
+
+// Server-only entry point; the reviewed snapshot is never accepted from the HTTP body.
+export async function approveGovernedVisitor(req: Request, res: Response, snapshot: VisitorTransitionSnapshot) {
+  return approveVisitorRecord(req,res,snapshot);
+}
+
+async function approveVisitorRecord(req: Request, res: Response, snapshot?: VisitorTransitionSnapshot) {
   const ctx = readUserContext(req);
   try {
     requireUserContext(req);
@@ -313,7 +323,7 @@ export async function approveVisitor(req: Request, res: Response) {
     // publish) below only ever run on "applied" -- a losing decision emits
     // nothing, so no actor can observe a phantom "approved" after another
     // actor already decided the row.
-    const outcome = await transitionVisitorAccessStatus(id, VISITOR_DECISION_FROM_STATES, "approved");
+    const outcome = await transitionVisitorAccessStatus(id, VISITOR_DECISION_FROM_STATES, "approved", {}, snapshot);
     if (outcome.code === "db_error") throw createPublicApiError(500, "visitor_update_failed", "Visitor could not be updated.");
     if (outcome.code === "not_found") throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
     if (outcome.code === "conflict") throw createPublicApiError(409, "visitor_state_conflict", `Visitor could not be approved: current status is "${outcome.currentStatus}".`, { current_status: outcome.currentStatus });
