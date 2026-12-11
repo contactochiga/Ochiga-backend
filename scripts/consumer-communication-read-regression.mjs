@@ -28,7 +28,7 @@ supabaseAdmin.from=function(table){
  return {select(){return this;},eq(k,v){filters[k]=v;return this;},neq(k,v){filters["neq:"+k]=v;return this;},gt(k,v){filters["gt:"+k]=v;return this;},in(k,v){filters["in:"+k]=v;return this;},order(){return this;},
  maybeSingle(){return Promise.resolve(mode==="denied"?{data:null}:mode==="outage"?{error:{code:"TIMEOUT"}}:{data:{id:"member",homes:{estate_id:"estate"}}});},
  limit(){return Promise.resolve({data:table==="dm_messages"?[{id:"m1",thread_id:"t1",sender_id:"peer",body:"Hello from the estate",created_at:"2026-01-02T00:00:00Z"}]:table==="notifications"?[{id:"n1",title:"Visitor update",status:"unread",attention_eligible:true},{id:"n2",title:"Payment",status:"read",attention_eligible:false}]:[{thread_id:"t1",last_read_at:"2026-01-01T00:00:00Z"}]});},
- then(resolve,reject){return Promise.resolve(table==="dm_threads"?{data:[{id:"t1",user_a_id:"actor",user_b_id:"peer"}]}:table==="users"?{data:[{id:"peer",full_name:"Jane"}]}:mode==="count-error"?{count:null,error:{code:"TIMEOUT"}}:{count:3}).then(resolve,reject);}
+ then(resolve,reject){return Promise.resolve(table==="dm_threads"?{data:[{id:"t1",kind:"direct",user_a_id:"actor",user_b_id:"peer"}]}:table==="home_memberships"?{data:mode==="revoked-peer"?[{user_id:"actor"}]:[{user_id:"actor"},{user_id:"peer"}]}:table==="estate_memberships"?{data:[]}:table==="dm_thread_members"?{data:mode==="inactive-peer"?[{user_id:"actor"}]:[{user_id:"actor"},{user_id:"peer"}]}:table==="users"?{data:[{id:"peer",full_name:"Jane"}]}:mode==="count-error"?{count:null,error:{code:"TIMEOUT"}}:{count:3}).then(resolve,reject);}
  };
 };
 try{
@@ -68,6 +68,12 @@ try{
  assert.deepEqual(calls.find(c=>c.table==="notifications").filters,{user_id:"actor",estate_id:"estate",home_id:"home"});
  calls=[];
  assert.deepEqual(await messages.collectEvidence({...ctx,resolvedTurn:{...ctx.resolvedTurn,scope:{home_id:"other",estate_id:"estate"}}}),[]);assert.equal(calls.length,0);
+ for(const invalid of ["revoked-peer","inactive-peer"]){
+  mode=invalid;calls=[];
+  const blocked=await messages.buildReadResponse(recentCtx,await messages.collectEvidence(recentCtx));
+  assert.doesNotMatch(blocked.answer,/Hello from the estate/);
+  assert.equal(calls.some(c=>c.table==="dm_messages"),false);
+ }
  mode="denied";assert.deepEqual(await notifications.collectEvidence(ctx),[]);
  mode="outage";assert.equal((await notifications.buildReadResponse(ctx,await notifications.collectEvidence(ctx))).status,"unavailable");
  mode="count-error";assert.equal((await messages.buildReadResponse(ctx,await messages.collectEvidence(ctx))).status,"unavailable");
