@@ -1,3 +1,4 @@
+import { maintenanceDraftDetails, maintenanceCreationMatches } from "../domains/maintenance/maintenanceDraftDetails";
 import type { CapabilityContext, CapabilityModule } from "../contracts/capability";
 import type { DomainResult } from "../contracts/domainResult";
 import type { OyiAction } from "../contracts/action";
@@ -56,8 +57,8 @@ async function createRequestDraft(context:CapabilityContext,s:{actorId:string;es
   const description=String(context.input.message||"").trim().replace(/^oyi[,:]?\s*/i,"").replace(/^please\s+/i,"").replace(/^(?:(?:can|could) you\s+)?(?:report|create|submit|log|raise|file)\s+(?:a new\s+|a\s+|an\s+|new\s+)?(?:maintenance(?:\s+(?:issue|request|problem|fault))?|repair request|work order)\b\s*[:.,-]?\s*(?:for\s+|about\s+)?/i,"").trim();
   if(description.length<8||description.length>10000)return result("answered","Please describe the new maintenance issue and where it is located. No request has been created.");
   const title=description.split(/[.!?](?:\s|$)/)[0].slice(0,200).trim();
-  const category=/\b(sink|plumb\w*|leak\w*|toilet|tap|water|pipe)\b/i.test(description)?"water":/\b(electric\w*|light\w*|socket|power)\b/i.test(description)?"electrical":"general";
-  const priority="medium";
+  const {category,priority,priorityConflict}=maintenanceDraftDetails(description);
+  if(priorityConflict)return result("answered","Please choose one priority: low, normal or high. No maintenance request has been created.");
   const canonical={object_type:"maintenance_request",canonical_id:randomUUID(),label:title,estate_id:s.estateId,home_id:s.homeId};
   const roomMention=description.match(/\b(kitchen|bathroom|living room|master bedroom|bedroom\s*\d*|laundry room|garage)\b/i)?.[0]||null;
   let roomId:string|null=null, roomLabel:string|null=null;
@@ -65,6 +66,7 @@ async function createRequestDraft(context:CapabilityContext,s:{actorId:string;es
     const {data:rooms,error:roomError}=await supabaseAdmin.from("rooms").select("id,name").eq("estate_id",s.estateId).eq("home_id",s.homeId);
     if(roomError)return result("unavailable","I could not verify the room in your selected home. Please retry or use New request.");
     const matches=(rooms||[]).filter((room:any)=>String(room.name||"").trim().toLowerCase()===roomMention.trim().toLowerCase());
+    if(matches.length>1)return result("answered","More than one room matches this location. Please specify the exact room name or use New request. No request has been created.");
     if(matches.length===1){roomId=String(matches[0].id);roomLabel=String(matches[0].name);}
   }
   const state={title,description,category,priority,room_id:roomId};
@@ -100,8 +102,8 @@ export class MaintenanceAppointmentAdapter implements OyiDomainActionAdapter {
     const s=scope(this.context),state=action.requested_state as Record<string,any>;
     if(!s||action.actor_id!==s.actorId||action.target.estate_id!==s.estateId||action.target.home_id!==s.homeId)return {status:"unobservable"};
     if(action.requested_operation==="maintenance.request.create"){
-      const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,title,status").eq("id",action.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("resident_id",s.actorId).maybeSingle();
-      if(error||!data||data.title!==state.title)return {status:"unobservable",result:execution.result};
+      const {data,error}=await supabaseAdmin.from("maintenance_requests").select("id,title,status,description,category,priority,room_id").eq("id",action.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("resident_id",s.actorId).maybeSingle();
+      if(error||!data||!maintenanceCreationMatches(data,state))return {status:"unobservable",result:execution.result};
       return {status:"confirmed",result:{request_id:data.id,status:data.status},evidence:[{type:"maintenance_creation_verified",status:data.status}]};
     }
     if(action.requested_operation==="maintenance.review.verify"||action.requested_operation==="maintenance.review.reopen"){
