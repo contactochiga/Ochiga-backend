@@ -601,5 +601,21 @@ await check("a follow-up against an unknown thread id resolves nothing and falls
   assert.equal(resultSet, null);
 });
 
+await check("unnamed return to a single multi-object topic does not select its first record", async () => {
+  const list = await run("What maintenance issues are open?");
+  const response = await run("Go back.", list.thread_id);
+  assert.equal(response.execution.orchestrator_v2.followup.resolution_status, "ambiguous");
+  assert.match(response.answer, /more than one match/i);
+});
+await check("consumer generic follow-up requires active home membership", async () => {
+  const list = await run("What maintenance issues are open?");
+  const members = fakeSupabase.db.home_memberships;
+  fakeSupabase.db.home_memberships = [];
+  try {
+    const response = await run("Show only the high priority ones.", list.thread_id);
+    assert.notEqual(response.execution?.orchestrator_v2?.followup?.reference_type, "filter");
+    assert.doesNotMatch(response.answer || "", /AC not cooling/);
+  } finally { fakeSupabase.db.home_memberships = members; }
+});
 console.log("oyi-programme1-deep-conversation-smoke passed");
 process.exit(0);

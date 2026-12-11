@@ -3117,8 +3117,12 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
   if (switchIntent.type === "ambiguous") {
     if (!availableDomains.length) return null;
     if (availableDomains.length === 1) {
-      // Only one domain on record — safe to resolve directly, no real ambiguity.
-      return resolveAndHydrateSingleObject(context, resolvedTurn, resultSets[availableDomains[0]], { type: "pronoun" }, resultSets[availableDomains[0]].selected_object_ref || resultSets[availableDomains[0]].object_refs[0], tracer);
+      // One topic is not necessarily one object. Preserve ambiguity.
+      const set = resultSets[availableDomains[0]];
+      const resolution = resolveFollowUpReference(set, { type: "pronoun" });
+      if (resolution.status === "ambiguous") return buildAmbiguousFollowUpResponse(context, resolvedTurn, set, "domain_switch", resolution.candidates, tracer);
+      if (resolution.status !== "resolved") return null;
+      return resolveAndHydrateSingleObject(context, resolvedTurn, set, { type: "pronoun" }, resolution.ref, tracer);
     }
     const capabilityForAdapter = syntheticFollowUpCapability("global");
     const result: DomainResult = {
@@ -3254,12 +3258,29 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
     return null;
   }
 
+  // Generic consumer result sets may contain cached private labels and
+  // attributes. Scope the thread lookup before any cached reference is
+  // used (including ambiguity, comparison, filtering and ranking).
+  if (context.input.surface === "consumer") {
+    const actor = context.actor?.id;
+    const home = context.oisContext?.home_id;
+    const estate = context.oisContext?.estate_id;
+    if (!actor || context.oisContext?.actor_id !== actor || !home || !estate) return null;
+    const owned = await supabaseAdmin.from("oyi_conversation_threads").select("id")
+      .eq("id", context.input.thread_id).eq("user_id", actor).eq("surface", "consumer")
+      .eq("home_id", home).eq("estate_id", estate).maybeSingle();
+    if (owned.error || !owned.data) return null;
+    const member = await supabaseAdmin.from("home_memberships").select("id")
+      .eq("user_id", actor).eq("home_id", home).eq("status", "active").maybeSingle();
+    if (member.error || !member.data) return null;
+  }
   const switchIntent = parseDomainSwitchIntent(context.input.message);
   if (switchIntent) {
     const switched = await handleDomainSwitchFollowUp(context, resolvedTurn, switchIntent, tracer);
     if (switched) return switched;
-    // Fall through to normal follow-up/routing if the referenced domain
-    // has no stored result set to restore.
+    // A named switch with no stored result must route fresh, not inherit
+    // an ordinal or pronoun from a different active domain.
+    if (switchIntent.type === "switch") return null;
   }
 
   const intent = parseFollowUpIntent(context.input.message);
