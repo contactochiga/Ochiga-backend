@@ -146,6 +146,8 @@ async function main() {
   const mock = makeMutableSupabaseMock({
     visitor_access: [
       visitorRow("v-approve-ok"),
+      visitorRow("v-governed-snapshot"),
+      visitorRow("v-governed-fresh"),
       visitorRow("v-deny-ok"),
       visitorRow("v-race-1"),
       visitorRow("v-idem"),
@@ -211,6 +213,24 @@ async function main() {
     const res = mockRes();
     await visitorController.denyVisitor(req, res);
     check("2. valid deny succeeds", res.statusCode === 200 && res.body.ok === true && res.body.visitor.status === "denied", res.body);
+  }
+
+  {
+    const id = "v-governed-snapshot";
+    const row = mock.snapshot("visitor_access", id);
+    const snapshot = {estate_id:row.estate_id,home_id:row.home_id,visitor_name:row.visitor_name,status:row.status,expires_at:row.expires_at};
+    const before = publishCount;
+    for (const stale of [{...snapshot,home_id:HOME_B},{...snapshot,estate_id:ESTATE_Y},{...snapshot,visitor_name:"Different visitor"},{...snapshot,status:"pending"},{...snapshot,expires_at:new Date(Date.now()+7200000).toISOString()}]) {
+      const res = mockRes();
+      await visitorController.approveGovernedVisitor(mockReq({params:{id},...ctxFor(residentA)}),res,stale);
+      check("governed approval rejects changed reviewed snapshot",res.statusCode===409 && mock.snapshot("visitor_access",id).status==="active",res.body);
+    }
+    check("stale governed approval emits no events",publishCount===before);
+    const freshId="v-governed-fresh";
+    const fresh=mock.snapshot("visitor_access",freshId);
+    const res=mockRes();
+    await visitorController.approveGovernedVisitor(mockReq({params:{id:freshId},...ctxFor(residentA)}),res,{estate_id:fresh.estate_id,home_id:fresh.home_id,visitor_name:fresh.visitor_name,status:fresh.status,expires_at:fresh.expires_at});
+    check("governed approval applies exact reviewed snapshot",res.statusCode===200 && mock.snapshot("visitor_access",freshId).status==="approved",res.body);
   }
 
   console.log("\n=== VISITOR: 3/4/12 approve vs deny concurrency -- exactly one wins ===");
