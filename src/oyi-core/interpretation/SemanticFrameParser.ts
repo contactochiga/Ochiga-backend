@@ -139,7 +139,7 @@ export function parseSemanticFrame(rawText: unknown): SemanticFrame {
     /^(?:show|list|check|what|which|how many|do i have|have i received|any|summari[sz]e)\b/i.test(inboxText);
   const inboxDomain: OyiDomain | null = inboxRead && /\bnotifications?\b/i.test(inboxText) ? "notifications" :
     inboxRead && (namedConversationRead(inboxText) || /\b(?:(?:unread|new|recent|latest) messages?|messages? (?:are )?(?:unread|new))\b/i.test(inboxText)) ? "messages" : null;
-  const notificationAck = !isBusinessDomain(normalized.domain) && /^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText);
+  const notificationAck = !isBusinessDomain(normalized.domain) && (/^mark (?:the )?notification\b[\s\S]{0,250}\bas read[.!]?$/i.test(inboxText) || /^mark all (?:my )?(?:unread )?notifications as read[.!]?$/i.test(inboxText));
   const contextualReply = !isBusinessDomain(normalized.domain) && Boolean(parseContextualMessageReply(inboxText));
   const messageSend = contextualReply || /^(?:send (?:a )?message\b|message\s+[^:\n]{1,120}:)/i.test(inboxText);
   const sceneOperation = !isBusinessDomain(normalized.domain) ? sceneMutationOperation(normalized.raw_text) : null;
