@@ -173,6 +173,8 @@ await check("capability advertising is registry-backed without Home update artif
   assert.match(response.answer, /device status and availability/i);
   assert.match(response.answer, /wallet transaction history/i);
   assert.match(response.answer, /utility spending/i);
+  assert.match(response.answer, /Read and explain/i);
+  assert.doesNotMatch(response.answer, /meter credit|meter status|actual consumption/i);
   assert.doesNotMatch(response.answer, /enabled capability registry|declared|shadowed|Home update/i);
   assert.equal((response.cards || []).length, 0);
   assert.equal((response.suggested_actions || []).some((action) => /home update/i.test(`${action.label} ${action.title} ${action.route}`)), false);
