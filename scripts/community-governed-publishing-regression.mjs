@@ -40,3 +40,41 @@ assert.equal((await adapter.verify(action)).status,"unobservable");
 assert.match(governedOutcomeExpression("community","community.post.create","Community post","confirmed"),/published.*verified/i);
 assert.doesNotMatch(governedOutcomeExpression("community","community.post.create","Community post","unobservable"),/was published/i);
 console.log("Community publication interpretation, scope and readback regression passed");
+
+const {parseCommunityInteraction}=require("../dist/oyi-core/interpretation/communityMutation.js");
+const {communityTargetSnapshot}=require("../dist/controllers/communityController.js");
+const {communityPublishSummary,communityInteractionLabel}=require("../dist/oyi-core/capabilities/CommunityPublishCapability.js");
+for(const [prompt,operation] of [["Oyi, reply to the second post: Thank you.","community.comment.create"],["Like this community post","community.reaction.like"],["Comment on that announcement: Turn off the kitchen light","community.comment.create"]]){
+ assert.equal(parseCommunityInteraction(prompt).operation,operation,prompt);
+ const f=parseSemanticFrame(prompt);assert.equal(f.domain,"community");assert.equal(f.operation,operation);assert.equal(f.mutationIntent,true);assert.equal(buildCommunityPublishCapability().supports(f),true);
+}
+for(const prompt of ["Show replies to this post","I like this post","Like this post and turn off the kitchen light"])assert.equal(parseCommunityInteraction(prompt),null,prompt);
+assert.equal(parseCommunityInteraction("Reply to this post: ").body,null);
+assert.equal(parseCommunityInteraction("Reply to this post: "+"x".repeat(2001)).body,null);
+assert.equal(communityInteractionLabel("community.comment.create"),"Reply");
+assert.equal(communityInteractionLabel("community.reaction.like"),"Like");
+assert.match(communityPublishSummary("Thank you","community.comment.create","Water update"),/Water update.*Thank you/);
+assert.match(governedOutcomeExpression("community","community.comment.create","Water update","confirmed"),/reply.*posted and verified/);
+assert.match(governedOutcomeExpression("community","community.reaction.like","Water update","confirmed"),/like.*saved and verified/);
+const commentId="22222222-2222-4222-8222-222222222222";
+const comment={id:commentId,post_id:row.id,user_id:row.author_id,content:"Thank you",parent_comment_id:null};
+let tables={community_posts:[row],community_comments:[comment],community_reactions:[{id:"reaction",post_id:row.id,user_id:row.author_id,type:"like"}]};
+supabaseAdmin.from=table=>{
+ const filters={};
+ const q={select(){return q;},eq(key,value){filters[key]=value;return q;},async maybeSingle(){return {data:(tables[table]||[]).find(r=>Object.entries(filters).every(([k,v])=>r[k]===v))||null,error:null};}};
+ return q;
+};
+const replyAction={...action,requested_operation:"community.comment.create",requested_state:{body:"Thank you",comment_id:commentId,snapshot:communityTargetSnapshot(row)}};
+const likeAction={...action,requested_operation:"community.reaction.like",requested_state:{body:null,snapshot:communityTargetSnapshot(row)}};
+assert.equal((await adapter.verify(replyAction)).status,"confirmed");
+assert.equal((await adapter.verify(likeAction)).status,"confirmed");
+tables.community_comments=[{...comment,content:"Wrong reply"}];
+assert.equal((await adapter.verify(replyAction)).status,"unobservable");
+tables.community_reactions=[];
+assert.equal((await adapter.verify(likeAction)).status,"unobservable");
+tables.community_comments=[comment];tables.community_posts=[{...row,status:"archived"}];
+assert.equal((await adapter.verify(replyAction)).status,"unobservable");
+assert.equal((await adapter.verify(likeAction)).status,"unobservable");
+assert.equal((await adapter.execute({...replyAction,approved_at:null})).status,"provider_rejected");
+assert.equal((await adapter.execute({...likeAction,target:{...likeAction.target,estate_id:"other"}})).status,"provider_rejected");
+console.log("Community contextual interaction and readback regression passed");
