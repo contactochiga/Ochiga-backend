@@ -1,7 +1,7 @@
 import { utilityTelemetryUnavailable } from "../interpretation/utilityTelemetryIntent";
 import { factsFromEvidence } from "../capabilities/ReadCapabilityModules";
 import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp, maintenanceContextSubject, resolveMaintenanceContextSubject } from "../domains/maintenance/maintenanceTargetResolver";
-import { visitorCreateKey, buildConsumerVisitorCreateCapability, ConsumerVisitorCreateAdapter, visitorCreateSummary, continueVisitorClarification } from "../capabilities/ConsumerVisitorCreateCapability";
+import { visitorCreateKey, visitorApprovalKey, buildConsumerVisitorCreateCapability, buildConsumerVisitorApprovalCapability, ConsumerVisitorCreateAdapter, visitorCreateSummary, visitorApprovalSummary, continueVisitorClarification } from "../capabilities/ConsumerVisitorCreateCapability";
 import { buildDeviceFollowUpAnswer } from "../presentation/deviceFollowUpAnswer";
 import { isConfirmationText } from "../interpretation/confirmationText";
 import type { ConversationProgressEvent } from "../presentation/conversationProgress";
@@ -141,6 +141,7 @@ export function ensureRegistered() {
   capabilityRegistry.register(buildConsumerAutomationLifecycleCapability());
   capabilityRegistry.register(buildConsumerSceneLifecycleCapability());
   capabilityRegistry.register(buildConsumerVisitorCreateCapability());
+  capabilityRegistry.register(buildConsumerVisitorApprovalCapability());
   capabilityRegistry.register(buildMemoryRecallCapability());
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
@@ -291,13 +292,14 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   const maintenance = workflow.capability_key === appointmentCapabilityKey;
   const notification = workflow.capability_key === notificationAckKey;
   const message = workflow.capability_key === messageSendKey;
-  const visitor = workflow.capability_key === visitorCreateKey;
+  const visitor = workflow.capability_key === visitorCreateKey || workflow.capability_key === visitorApprovalKey;
+  const visitorApproval = workflow.capability_key === visitorApprovalKey;
   const scene = workflow.capability_key === sceneLifecycleKey;
   const automation = workflow.capability_key === automationLifecycleCapabilityKey;
-  const desired = visitor ? "create visitor pass" : scene ? action.requested_operation.replace("scene.", "") + " scene" : automation ? action.requested_operation.replace("automation.", "") + " automation" : message ? "send the reviewed message" : notification ? "mark as read" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
+  const desired = visitor ? (visitorApproval ? "approve visitor pass" : "create visitor pass") : scene ? action.requested_operation.replace("scene.", "") + " scene" : automation ? action.requested_operation.replace("automation.", "") + " automation" : message ? "send the reviewed message" : notification ? "mark as read" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
-    answer: visitor ? "Create this visitor pass? " + visitorCreateSummary(label,String((action.requested_state as any)?.phone||""),Number((action.requested_state as any)?.hours)) : scene || automation || message || notification || maintenance ? `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.` : deviceApprovalExpression(label, typeof action.requested_state === "boolean" ? action.requested_state : null, channel.trim()),
+    answer: visitor ? (visitorApproval ? visitorApprovalSummary(label)+" Confirm this change?" : "Create this visitor pass? " + visitorCreateSummary(label,String((action.requested_state as any)?.phone||""),Number((action.requested_state as any)?.hours))) : scene || automation || message || notification || maintenance ? `The pending action is: ${desired}${channel} on ${label}. Please confirm or cancel.` : deviceApprovalExpression(label, typeof action.requested_state === "boolean" ? action.requested_state : null, channel.trim()),
     actions: [
       { action_type: "approval", label: "Confirm", workflow_id: workflow.workflow_id, action_id: action.action_id },
       { action_type: "cancel", label: "Cancel", workflow_id: workflow.workflow_id, action_id: action.action_id },
@@ -308,7 +310,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
       action_id: action.action_id,
       confirmations: [{
         type: (visitor || scene || automation || notification || message) ? "governed_action_confirmation" : maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
-        ...(visitor ? {capability_key:visitorCreateKey,title:"Create visitor",summary:visitorCreateSummary(label,String((action.requested_state as any)?.phone||""),Number((action.requested_state as any)?.hours)),confirm_label:"Create visitor",cancel_label:"Cancel",expires_at:workflow.expires_at} : scene ? {capability_key:sceneLifecycleKey,title:desired,summary:label + " · " + desired + (action.requested_operation==="scene.run"?" · This may operate real devices.":action.requested_operation==="scene.edit"?" · New name: "+String((action.requested_state as any)?.name||""):""),confirm_label:"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : automation ? {capability_key:automationLifecycleCapabilityKey,title:desired,summary:action.requested_operation==="automation.create" ? label + " · " + String((action.requested_state as any)?.trigger?.local_time || (action.requested_state as any)?.trigger?.local_datetime || "Scheduled") + " (" + String((action.requested_state as any)?.trigger?.timezone || "timezone unavailable") + ") · " + String(Array.isArray((action.requested_state as any)?.actions)?(action.requested_state as any).actions.length:0) + " device actions. Confirming activates future runs." : label + " · " + desired,confirm_label:action.requested_operation==="automation.create"?"Create & activate":"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : message ? {capability_key:messageSendKey,title:"Send message",summary:String((action.requested_state as any)?.body || ""),confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at} : notification ? {capability_key:notificationAckKey,title:"Mark notification as read",summary:label,confirm_label:"Mark as read",cancel_label:"Cancel",expires_at:workflow.expires_at} : {}),
+        ...(visitor ? {capability_key:workflow.capability_key,title:visitorApproval?"Approve visitor":"Create visitor",summary:visitorApproval?visitorApprovalSummary(label):visitorCreateSummary(label,String((action.requested_state as any)?.phone||""),Number((action.requested_state as any)?.hours)),confirm_label:visitorApproval?"Approve visitor":"Create visitor",cancel_label:"Cancel",expires_at:workflow.expires_at} : scene ? {capability_key:sceneLifecycleKey,title:desired,summary:label + " · " + desired + (action.requested_operation==="scene.run"?" · This may operate real devices.":action.requested_operation==="scene.edit"?" · New name: "+String((action.requested_state as any)?.name||""):""),confirm_label:"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : automation ? {capability_key:automationLifecycleCapabilityKey,title:desired,summary:action.requested_operation==="automation.create" ? label + " · " + String((action.requested_state as any)?.trigger?.local_time || (action.requested_state as any)?.trigger?.local_datetime || "Scheduled") + " (" + String((action.requested_state as any)?.trigger?.timezone || "timezone unavailable") + ") · " + String(Array.isArray((action.requested_state as any)?.actions)?(action.requested_state as any).actions.length:0) + " device actions. Confirming activates future runs." : label + " · " + desired,confirm_label:action.requested_operation==="automation.create"?"Create & activate":"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : message ? {capability_key:messageSendKey,title:"Send message",summary:String((action.requested_state as any)?.body || ""),confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at} : notification ? {capability_key:notificationAckKey,title:"Mark notification as read",summary:label,confirm_label:"Mark as read",cancel_label:"Cancel",expires_at:workflow.expires_at} : {}),
         workflow_id: workflow.workflow_id,
         action_id: action.action_id,
         target_id: action.target.canonical_id,
@@ -328,7 +330,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   const maintenance = capability.key === appointmentCapabilityKey;
   const notification = capability.key === notificationAckKey;
   const message = capability.key === messageSendKey;
-  const visitor = capability.key === visitorCreateKey;
+  const visitor = capability.key === visitorCreateKey || capability.key === visitorApprovalKey;
   const scene = capability.key === sceneLifecycleKey;
   const automation = capability.key === automationLifecycleCapabilityKey;
   if ((visitor || scene || automation || maintenance || notification || message) && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
@@ -339,7 +341,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     const cancelled = await workflowService.cancel(workflow);
     return {
       status: "answered",
-      answer: visitor ? "Cancelled. No visitor pass was created." : scene ? "Cancelled. No scene was changed or run." : automation ? "Cancelled. No automation was changed." : message ? "Cancelled. No message was sent." : notification ? "Cancelled. No notification was changed." : maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
+      answer: visitor ? "Cancelled. No visitor access change was made." : scene ? "Cancelled. No scene was changed or run." : automation ? "Cancelled. No automation was changed." : message ? "Cancelled. No message was sent." : notification ? "Cancelled. No notification was changed." : maintenance ? "Cancelled the pending action. No maintenance change was sent." : "Cancelled. I did not send that device command.",
       presentation_policy: { primary: "text", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
       metadata: { workflow_id: cancelled.workflow_id, action_id: actionId || null, workflow_status: cancelled.status, ...(cancelledAction ? { action_status: cancelledAction.status, action: { action_id: cancelledAction.action_id, status: cancelledAction.status, requested_operation: cancelledAction.requested_operation, target: { label: cancelledAction.target.label } } } : {}) },
     };
