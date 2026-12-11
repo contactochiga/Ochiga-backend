@@ -424,14 +424,26 @@ export async function communicationEvidence(context: CapabilityContext, domain: 
       }
       return [fact("You have " + unread + " unread message(s) across " + unreadThreads + " conversation(s) in this home. No messages were marked as read.",true,{unread,conversations:unreadThreads})];
     }
-    const result = await supabaseAdmin.from("notifications").select(countsOnly ? "status,attention_eligible,created_at" : "id,title,status,attention_eligible,created_at")
+    // Keep literal projections separate for PostgREST's type parser and
+    // ensure broad Home awareness never retrieves notification content.
+    const isUnread = (row: { status: string | null }) =>
+      row.status !== "read" && row.status !== "acknowledged" && row.status !== "resolved" && row.status !== "seen";
+    if (countsOnly) {
+      const result = await supabaseAdmin.from("notifications").select("status,attention_eligible,created_at")
+        .eq("user_id",actor.id).eq("estate_id",estate).eq("home_id",home)
+        .order("created_at",{ascending:false}).limit(101);
+      if (result.error) throw result.error;
+      const unread = (result.data || []).slice(0,100).filter(isUnread);
+      const attention = unread.filter(row=>row.attention_eligible===true);
+      return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + attention.length + " unread item(s) are flagged for attention.",true,{unread:unread.length,attention:attention.length})];
+    }
+    const result = await supabaseAdmin.from("notifications").select("id,title,status,attention_eligible,created_at")
       .eq("user_id",actor.id).eq("estate_id",estate).eq("home_id",home)
       .order("created_at",{ascending:false}).limit(101);
     if(result.error) throw result.error;
     const rows=(result.data||[]).slice(0,100);
-    const unread=rows.filter(row=>row.status !== "read" && row.status !== "acknowledged" && row.status !== "resolved" && row.status !== "seen");
+    const unread=rows.filter(isUnread);
     const attention=unread.filter(row=>row.attention_eligible===true);
-    if (countsOnly) return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + attention.length + " unread item(s) are flagged for attention.",true,{unread:unread.length,attention:attention.length})];
     const selected=/\b(?:attention|important|priority)\b/i.test(context.input.message)?attention:/\b(?:unread|new)\b/i.test(context.input.message)?unread:rows;
     const details=selected.slice(0,5).map(row=>String(row.title||"Notification").replace(/[\r\n]+/g," ").slice(0,120)).join("; ");
     return [fact("In the " + ((result.data||[]).length>100?"latest 100":"available") + " home notification records, " + unread.length + " are unread and " + attention.length + " unread items are flagged for attention." + (details?" Recent matching titles: "+details+".":"") + " Account-wide notifications are not included. Nothing was marked as read.",true)];
