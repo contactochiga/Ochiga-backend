@@ -150,6 +150,7 @@ export class CapabilityService {
         operations: capability.operations || [],
         rollout_status: capability.rolloutStatus,
         risk_class: capability.risk_class || "read",
+        confirmation_policy: capability.confirmation_policy || "none",
         supported_surfaces: capability.supported_surfaces || [],
         presentation_policy: capability.presentation_policy || null,
         authority,
