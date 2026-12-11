@@ -5,6 +5,7 @@ export type SemanticOperation =
   | "plan.review"
   | "integrations.status"
   | "visitor.create"
+  | "visitor.approve"
   | "scene.create"
   | "scene.edit"
   | "scene.run"
