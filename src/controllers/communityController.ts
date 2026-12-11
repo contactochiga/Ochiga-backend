@@ -1101,7 +1101,29 @@ export async function deletePost(req: Request, res: Response) {
  * If your schema differs, we’ll align the columns same way.
  */
 
+export async function loadGovernedCommunityTarget(estateId:string,postId:string){
+ const {data,error}=await supabaseAdmin.from("community_posts").select("*").eq("id",postId).eq("estate_id",estateId).maybeSingle();
+ if(error)throw new Error("Community target unavailable");
+ return data&&visibleCommunityPost(data)?data:null;
+}
+export function communityTargetSnapshot(row:any){
+ return JSON.stringify([row.id,row.estate_id,row.title,row.body,row.status,row.audience_type,row.audience_ref??null,row.scheduled_at??null,row.updated_at??null]);
+}
+export async function createGovernedCommunityComment(req:Request,res:Response,commentId:string,snapshot:string){
+ const user=req.user as any,estateId=String(req.oisContext?.estate_id||""),postId=String(req.params.postId||""),content=req.body?.content;
+ if(!user?.id||!estateId||!hasPermission(user,"community.write")||!await hasEstateAccess(user,estateId))return res.status(403).json({error:"Community permission denied"});
+ if(typeof content!=="string"||!content.trim()||content.length>2000||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(commentId))return res.status(400).json({error:"Invalid reviewed reply"});
+ const post=await loadGovernedCommunityTarget(estateId,postId);
+ if(!post||communityTargetSnapshot(post)!==snapshot)return res.status(409).json({error:"Reviewed post changed"});
+ const prior=await supabaseAdmin.from("community_comments").select("*").eq("id",commentId).maybeSingle();
+ if(prior.error)return res.status(503).json({error:"Comment verification unavailable"});
+ if(prior.data)return prior.data.post_id===postId&&prior.data.user_id===user.id&&prior.data.content===content&&!prior.data.parent_comment_id?res.json(prior.data):res.status(409).json({error:"Reviewed comment identity changed"});
+ return createCommunityCommentRecord(req,res,commentId,estateId);
+}
 export async function createComment(req: Request, res: Response) {
+ return createCommunityCommentRecord(req,res);
+}
+async function createCommunityCommentRecord(req:Request,res:Response,governedId?:string,governedEstate?:string){
   const user = req.user as any;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
 
@@ -1117,13 +1139,14 @@ export async function createComment(req: Request, res: Response) {
     .maybeSingle();
   if (postErr) return res.status(500).json({ error: postErr.message });
   if (!post?.id) return res.status(404).json({ error: "Post not found" });
-  if (!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
+  if ((governedEstate&&post.estate_id!==governedEstate)||!visibleCommunityPost(post) || !(await hasEstateAccess(user, String(post.estate_id || "")))) {
     return res.status(403).json({ error: "Unauthorized estate access" });
   }
 
   const { data, error } = await supabaseAdmin
     .from("community_comments")
     .insert({
+      ...(governedId?{id:governedId}:{}),
       post_id: postId,
       content,
       parent_comment_id: parent_comment_id ?? null,
