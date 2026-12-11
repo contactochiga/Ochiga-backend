@@ -44,7 +44,7 @@ import type { OyiEvidence } from "../contracts/evidence";
 import type { IntelligenceFact } from "../contracts/canonicalConversation";
 import { evidenceEnvelope } from "../evidence/EvidenceEnvelope";
 import { parseFollowUpIntent, resolveFollowUpReference, resolveFilterFollowUp, prioritizeResultSet, hasFailedRun, parseDomainSwitchIntent, clarificationCandidatesFromRefs, type FollowUpIntent } from "../interpretation/followUpResolver";
-import { loadThreadResultSetContext, loadThreadResultSetsContext, narrowedResultSetContext, filteredResultSetContext, prioritizedResultSetContext, type ResultSetContext } from "../context/resultSetContext";
+import { consumerResultSetFresh, loadThreadResultSetContext, loadThreadResultSetsContext, narrowedResultSetContext, filteredResultSetContext, prioritizedResultSetContext, type ResultSetContext } from "../context/resultSetContext";
 import { isOfficeResultSetDomain, officeFactFromRef, officeFollowUpAnswer } from "../context/officeResultSetReference";
 import { hydrateCanonicalTarget } from "../runtime/canonicalTargetHydrationRegistry";
 import { buildExplainAnswer, buildStatusCheckAnswer, buildFieldAnswer } from "../domains/explainAnswer";
@@ -2938,7 +2938,7 @@ async function resolveAndHydrateSingleObject(context: CanonicalConversationReque
       if(allowed.allowed){
         const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
         let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
-        if(result.status==="answered")response.result_set={...resultSet,selected_object_ref:ref,source_request_id:turn.request_id,source_message:context.input.message,created_at:new Date().toISOString()} as unknown as Record<string,unknown>;
+        if(result.status==="answered")response.result_set={...resultSet,evidence_created_at:resultSet.evidence_created_at || resultSet.created_at,selected_object_ref:ref,source_request_id:turn.request_id,source_message:context.input.message,created_at:new Date().toISOString()} as unknown as Record<string,unknown>;
         response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
         tracer.finish({thread_id:response.thread_id||null,response_state:response.persistence_saved===false?"unsaved":"returned"});
         return response;
@@ -3111,11 +3111,22 @@ async function handlePrioritizeFollowUp(context: CanonicalConversationRequestCon
 // §10 of the closure spec: cross-domain context switching. Only resolves
 // when the referenced domain actually has a stored result set in this
 // thread; otherwise falls through so normal routing can still try.
+async function expiredConsumerReference(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn): Promise<ConversationRunResult> {
+  const capability = syntheticFollowUpCapability("global");
+  const result: DomainResult = {
+    status: "draft",
+    answer: "That earlier reference has expired. Please refresh the relevant list or name the item again so I can use current information.",
+    presentation_policy: NO_ACTIONS_TEXT_PRESENTATION,
+  };
+  const response = capabilityDomainResultToConversationResponse({ context: { ...context, resolvedTurn, legacyFallback: () => canonicalUnavailableFallback({ ...context, resolvedTurn }, "expired_result_set") }, capability, result, evidence: [] });
+  return persistCapabilityResponse(context, response, response.truth, resolvedTurn, capability);
+}
+
 async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, switchIntent: Extract<ReturnType<typeof parseDomainSwitchIntent>, { type: "switch" } | { type: "ambiguous" }>, tracer: ConversationTracer): Promise<ConversationRunResult | null> {
   const { resultSets } = await loadThreadResultSetsContext(context.input.thread_id);
-  const availableDomains = Object.keys(resultSets);
+  const availableDomains = Object.keys(resultSets).filter(domain => context.input.surface !== "consumer" || consumerResultSetFresh(resultSets[domain]));
   if (switchIntent.type === "ambiguous") {
-    if (!availableDomains.length) return null;
+    if (!availableDomains.length) return context.input.surface === "consumer" && Object.keys(resultSets).length ? expiredConsumerReference(context, resolvedTurn) : null;
     if (availableDomains.length === 1) {
       // One topic is not necessarily one object. Preserve ambiguity.
       const set = resultSets[availableDomains[0]];
@@ -3142,6 +3153,7 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
   }
   const targetResultSet = resultSets[switchIntent.domain];
   if (!targetResultSet) return null;
+  if (context.input.surface === "consumer" && !consumerResultSetFresh(targetResultSet)) return expiredConsumerReference(context, resolvedTurn);
   const resolution = resolveFollowUpReference(targetResultSet, { type: "pronoun" });
   if (resolution.status === "ambiguous") return buildAmbiguousFollowUpResponse(context, resolvedTurn, targetResultSet, "domain_switch", resolution.candidates, tracer);
   if (resolution.status === "unresolved") return null;
@@ -3184,6 +3196,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
     if(!owned.error&&owned.data){
       const active=await loadThreadResultSetContext(context.input.thread_id);
       if(active?.domain==="community"){
+        if (!consumerResultSetFresh(active)) return expiredConsumerReference(context, resolvedTurn);
         const intent=parseFollowUpIntent(communityPrompt)||{type:"pronoun" as const};
         const resolution=resolveFollowUpReference(active,intent);
         if(resolution.status==="resolved")return resolveAndHydrateSingleObject(context,resolvedTurn,active,intent,resolution.ref,tracer);
@@ -3223,6 +3236,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
     const {data:ownedThread,error} = await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("home_id",context.oisContext.home_id).eq("estate_id",context.oisContext.estate_id).maybeSingle();
     if (!error && ownedThread) {
       const active = await loadThreadResultSetContext(context.input.thread_id);
+      if (active?.domain === "maintenance" && !consumerResultSetFresh(active) && !subjectSwitch) return expiredConsumerReference(context, resolvedTurn);
       const ref = active?.domain === "maintenance" && active.selected_object_ref?.object_type === "maintenance_request" ? active.selected_object_ref : null;
       const cap = capabilityRegistry.get("maintenance.requests.read");
       if (active?.domain === "maintenance" && (subjectSwitch || ref) && cap && cap.buildReadResponse) {
@@ -3286,6 +3300,7 @@ async function attemptFollowUpResolution(context: CanonicalConversationRequestCo
   const intent = parseFollowUpIntent(context.input.message);
   if (!intent) return null;
   const resultSet = await loadThreadResultSetContext(context.input.thread_id);
+  if (context.input.surface === "consumer" && resultSet && !consumerResultSetFresh(resultSet)) return expiredConsumerReference(context, resolvedTurn);
   // A switch-state pronoun must never resolve to an automation run or other unrelated list.
   if (intent.type === "status_check" && /^is (?:it|that|this) (?:on|off)(?: now)?[?.!]*$/i.test(text(context.input.message)) &&
       resultSet && (resultSet.domain !== "devices" || resultSet.object_refs.some(ref => !["device", "device_channel"].includes(ref.object_type)))) {

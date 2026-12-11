@@ -35,6 +35,8 @@ export type ResultSetContext = {
   source_thread_id: string | null;
   source_message: string;
   created_at: string;
+  // Original evidence snapshot time, not the most recent conversational reuse.
+  evidence_created_at?: string;
 };
 
 // Thread metadata now keeps one result set PER DOMAIN (not a single
@@ -144,6 +146,7 @@ export function buildResultSetContext(input: {
   for (const ref of object_refs) {
     if (ref.metric) { metric = ref.metric; break; }
   }
+  const createdAt = new Date().toISOString();
   return {
     version: 1,
     result_set_id: randomUUID(),
@@ -159,7 +162,8 @@ export function buildResultSetContext(input: {
     source_request_id: input.contract.conversation_request_id,
     source_thread_id: input.contract.thread_id || null,
     source_message: input.message,
-    created_at: new Date().toISOString(),
+    created_at: createdAt,
+    evidence_created_at: createdAt,
   };
 }
 
@@ -171,6 +175,7 @@ export function buildResultSetContext(input: {
 export function narrowedResultSetContext(previous: ResultSetContext, selected: ResultSetObjectRef, input: { contract: Pick<IntelligenceRequestContract, "conversation_request_id" | "thread_id" | "temporal_scope">; message: string }): ResultSetContext {
   return {
     ...previous,
+    evidence_created_at: previous.evidence_created_at || previous.created_at,
     result_set_id: randomUUID(),
     object_refs: [selected],
     result_count: 1,
@@ -189,6 +194,7 @@ export function narrowedResultSetContext(previous: ResultSetContext, selected: R
 export function filteredResultSetContext(previous: ResultSetContext, matched: ResultSetObjectRef[], filterKey: string, filterValue: string, input: { contract: Pick<IntelligenceRequestContract, "conversation_request_id" | "thread_id" | "temporal_scope">; message: string }): ResultSetContext {
   return {
     ...previous,
+    evidence_created_at: previous.evidence_created_at || previous.created_at,
     result_set_id: randomUUID(),
     object_refs: matched,
     result_count: matched.length,
@@ -207,6 +213,7 @@ export function filteredResultSetContext(previous: ResultSetContext, matched: Re
 export function prioritizedResultSetContext(previous: ResultSetContext, ordered: ResultSetObjectRef[], input: { contract: Pick<IntelligenceRequestContract, "conversation_request_id" | "thread_id" | "temporal_scope">; message: string }): ResultSetContext {
   return {
     ...previous,
+    evidence_created_at: previous.evidence_created_at || previous.created_at,
     result_set_id: randomUUID(),
     object_refs: ordered,
     result_count: ordered.length,
@@ -216,6 +223,13 @@ export function prioritizedResultSetContext(previous: ResultSetContext, ordered:
     source_message: input.message,
     created_at: new Date().toISOString(),
   };
+}
+
+// Consumer read continuity is bounded independently of action confirmation.
+export const CONSUMER_RESULT_SET_TTL_MS = 30 * 60 * 1000;
+export function consumerResultSetFresh(set: ResultSetContext, now = Date.now()): boolean {
+  const timestamp = Date.parse(set.evidence_created_at || set.created_at);
+  return Number.isFinite(timestamp) && timestamp <= now && now - timestamp <= CONSUMER_RESULT_SET_TTL_MS;
 }
 
 function parseResultSetsByDomain(metadata: Record<string, unknown>): { resultSets: ResultSetsByDomain; activeDomain: string | null } {
