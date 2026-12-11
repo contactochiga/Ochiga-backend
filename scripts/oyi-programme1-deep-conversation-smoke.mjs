@@ -632,5 +632,13 @@ await check("Consumer evidence expiry is not renewed by filtering or narrowing",
   assert.match(response.answer,/reference has expired/i);
   assert.doesNotMatch(response.answer,/AC not cooling/);
 });
+await check("cached Consumer result set with unknown capability cannot reveal labels", async () => {
+  const list = await run("What maintenance issues are open?");
+  const row = fakeSupabase.db.oyi_conversation_threads.find(r=>r.id===list.thread_id);
+  row.metadata.result_sets.maintenance.capability_key = "unknown.read";
+  const response = await run("Show only the high priority ones.", list.thread_id);
+  assert.match(response.answer, /current access permissions/i);
+  assert.doesNotMatch(response.answer, /AC not cooling/);
+});
 console.log("oyi-programme1-deep-conversation-smoke passed");
 process.exit(0);
