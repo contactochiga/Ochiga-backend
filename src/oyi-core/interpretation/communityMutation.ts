@@ -13,7 +13,7 @@ export type CommunityInteraction={operation:"community.comment.create"|"communit
 export function parseCommunityInteraction(raw:string):CommunityInteraction|null{
  const q=raw.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?/i,"");
  const reference="(?:this|that|the first|the second|the third|the selected) (?:community )?(?:post|announcement)";
- const comment=q.match(new RegExp("^(?:comment on|reply to) ("+reference+")\\s*:\\s*([\\s\\S]*)$","i"));
+ const comment=q.match(new RegExp("^(?:comment on|reply(?: to)?) ("+reference+")\\s*:\\s*([\\s\\S]*)$","i"));
  if(comment){const body=comment[2].trim();return {operation:"community.comment.create",reference:comment[1],body:body&&body.length<=2000?body:null};}
  const like=q.match(new RegExp("^like ("+reference+")[.!]?$","i"));
  return like?{operation:"community.reaction.like",reference:like[1],body:null}:null;
