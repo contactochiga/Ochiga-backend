@@ -8,12 +8,12 @@ const caps=buildPhaseBReadCapabilities();
 const messages=caps.find(c=>c.key==="messages.unread.read");
 const notifications=caps.find(c=>c.key==="notifications.inbox.read");
 assert.ok(messages && notifications);
-for(const [prompt,cap] of [["Do I have unread messages?",messages],["Show my device notifications",notifications],["List notifications for my home",notifications]]){
+for(const [prompt,cap] of [["Do I have unread messages?",messages],["Do I have any new messages?",messages],["Any new messages?",messages],["Show my important notifications",notifications],["Show my device notifications",notifications],["List notifications for my home",notifications]]){
  const frame=parseSemanticFrame(prompt);
  assert.equal(frame.domain,cap.domain,prompt);
  assert.ok(cap.supports(frame),prompt);
 }
-for(const prompt of ["Turn on my living room light","Send a message","Delete my notifications"]){
+for(const prompt of ["Turn on my living room light","Send a message","Delete my notifications","Show new messages and then unlock the door","Show notifications and send a message"]){
  assert.equal(messages.supports(parseSemanticFrame(prompt)),false,prompt);
  assert.equal(notifications.supports(parseSemanticFrame(prompt)),false,prompt);
 }
@@ -33,6 +33,8 @@ try{
  assert.equal(result.status,"answered");assert.match(result.answer,/3 unread message/);
  assert.deepEqual(calls.find(c=>c.table==="dm_thread_members").filters,{user_id:"actor",estate_id:"estate",home_id:"home",is_active:true});
  assert.equal(calls.find(c=>c.table==="dm_messages").filters["neq:sender_id"],"actor");
+ assert.equal(calls.find(c=>c.table==="dm_messages").filters.home_id,"home");
+ assert.equal(calls.find(c=>c.table==="dm_messages").filters.estate_id,"estate");
  calls=[];
  const n=await notifications.buildReadResponse(ctx,await notifications.collectEvidence(ctx));
  assert.equal(n.status,"answered");assert.match(n.answer,/1 are unread/);assert.match(n.answer,/Visitor update/);assert.doesNotMatch(n.answer,/Payment/);
