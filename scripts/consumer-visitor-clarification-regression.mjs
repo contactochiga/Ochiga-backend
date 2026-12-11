@@ -29,3 +29,18 @@ for(const prompt of ["Approve all visitors","Approve visitor James and open gate
 const {governedOutcomeExpression}=require("../dist/oyi-core/presentation/conversationalExpression.js");
 assert.match(governedOutcomeExpression("visitor","visitor.approve","James","confirmed"),/access approved and verified/);
 assert.doesNotMatch(governedOutcomeExpression("visitor","visitor.approve","James","confirmed"),/pass created/);
+
+const {parseVisitorDecision}=require("../dist/oyi-core/interpretation/visitorMutation.js");
+for(const verb of ["approve","deny","revoke"]){
+ const prompt=verb+" visitor James Okafor";
+ assert.deepEqual(parseVisitorDecision(prompt),{operation:"visitor."+verb,name:"James Okafor"});
+ const frame=parseSemanticFrame(prompt);
+ assert.equal(frame.operation,"visitor."+verb);
+ assert.equal(frame.domain,"visitors");
+ assert.equal(frame.mutationIntent,true);
+}
+for(const prompt of ["Revoke all visitors","Deny visitor James and open gate","Revoke visitor James tomorrow","Revoke visitor James then approve John","Revoke visitor James before entry"])assert.equal(parseVisitorDecision(prompt),null,prompt);
+assert.match(governedOutcomeExpression("visitor","visitor.deny","James","confirmed"),/access denied and verified/);
+assert.match(governedOutcomeExpression("visitor","visitor.revoke","James","confirmed"),/access revoked and verified/);
+for(const operation of ["visitor.deny","visitor.revoke"])assert.doesNotMatch(governedOutcomeExpression("visitor",operation,"James","confirmed"),/pass created/);
+console.log("Visitor decision routing and outcome regression passed");
