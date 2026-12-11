@@ -240,5 +240,24 @@ await check("cancellation after confirmation prevents execution", async () => {
   assert.doesNotMatch(yes.answer, /completed and was confirmed/i);
 });
 
+await check("Consumer action outcome projection never treats acceptance as verification", async () => {
+  const {consumerActionOutcome,capabilityDomainResultToConversationResponse} = await import("../dist/oyi-core/capabilities/CapabilityResponseAdapter.js");
+  for (const [status,stage,verified,attempted] of [
+    ["approved","approved",false,false],["queued","queued",false,false],["sent","dispatched",false,true],
+    ["provider_accepted","accepted",false,true],["verifying","verifying",false,true],
+    ["confirmed","verified",true,true],["unobservable","outcome_unverified",false,true],
+    ["timed_out","timed_out",false,true],["failed","failed",false,true],
+    ["provider_rejected","rejected",false,true],["cancelled","cancelled",false,false],
+    ["superseded","superseded",false,false],["unexpected","unknown",false,false]
+  ]) {
+    assert.deepEqual(consumerActionOutcome(status,false),{stage,verified,attempted});
+    const response=capabilityDomainResultToConversationResponse({context:{input:{surface:"consumer"},resolvedTurn:{semantic_frame:{operation:"inspect"},scope:{home_id:"home-1",estate_id:"estate-1"}}},capability:{key:"test.action",domain:"devices",rolloutStatus:"enabled"},result:{status:"answered",answer:"Outcome",metadata:{action_status:status}},evidence:[]});
+    assert.equal(response.execution.outcome_stage,stage);
+    assert.equal(response.execution.outcome_verified,verified);
+    assert.equal(response.execution.current_turn_execution,attempted);
+    if(status==="unobservable"||status==="timed_out")assert.equal(response.truth.truth_state,"unavailable");
+  }
+  assert.deepEqual(consumerActionOutcome("confirmed",true),{stage:"awaiting_confirmation",verified:false,attempted:false});
+});
 console.log("oyi-workflow-action-phase-c-correction-smoke passed");
 process.exit(0);
