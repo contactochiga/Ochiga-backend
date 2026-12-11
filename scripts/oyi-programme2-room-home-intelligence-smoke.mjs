@@ -17,6 +17,7 @@ function clone(value) {
 
 function createFakeSupabase(overrides = {}) {
   const db = {
+    home_memberships: [{ id: "membership-1", home_id: "home-1", user_id: "resident-1", status: "active" }],
     rooms: [
       { id: "room-living", estate_id: "estate-1", home_id: "home-1", name: "Living Room", type: "living_room", floor: 1, ai_profile: {}, created_at: daysAgo(400) },
       { id: "room-kitchen", estate_id: "estate-1", home_id: "home-1", name: "Kitchen", type: "kitchen", floor: 1, ai_profile: {}, created_at: daysAgo(400) },
