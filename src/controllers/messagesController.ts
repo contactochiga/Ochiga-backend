@@ -111,7 +111,7 @@ async function userIdsForHome(homeId: string) {
 
 // Both the current account role and an active estate membership must authorize
 // Facility contact. A client surface hint or legacy estate_id alone is insufficient.
-async function facilityContactIds(estateId: string, candidates: string[]): Promise<Set<string>> {
+export async function facilityContactIds(estateId: string, candidates: string[]): Promise<Set<string>> {
   if (!candidates.length) return new Set();
   const [users,memberships] = await Promise.all([
     supabaseAdmin.from("users").select("id,role").eq("estate_id",estateId).in("id",candidates),
@@ -677,11 +677,13 @@ export async function executeGovernedDirectMessage(input:{actorId:string;estateI
   const {actorId,estateId,homeId,threadId,peerId,body,messageId}=input;
   if(!body.trim()||body.length>2000||actorId===peerId)throw Object.assign(new Error("Invalid message"),{statusCode:400});
   await assertActiveHomeMembership(actorId,estateId,homeId);
-  await assertActiveHomeMembership(peerId,estateId,homeId);
   const [thread,member,peerMember,user]=await Promise.all([getThreadById(threadId),getMember(threadId,actorId),getMember(threadId,peerId),getUserById(actorId)]);
   if(thread.error||member.error||peerMember.error||user.error)throw new Error("Message authority unavailable");
   const t=thread.data,m=member.data,p=peerMember.data;
   if(!t||t.estate_id!==estateId||t.home_id!==homeId||t.kind!=="direct"||t.is_archived||![t.user_a_id,t.user_b_id].includes(actorId)||![t.user_a_id,t.user_b_id].includes(peerId)||!m?.id||!p?.id||m.estate_id!==estateId||m.home_id!==homeId||p.estate_id!==estateId||p.home_id!==homeId||!user.data|| (m.muted_until&&Date.parse(m.muted_until)>Date.now()))throw Object.assign(new Error("Conversation no longer authorized"),{statusCode:403});
+  const homeUsers=await userIdsForHome(homeId);
+  if(!homeUsers.has(peerId)&&!await sharedFacilityThreadAllowed(estateId,t,actorId,false))
+    throw Object.assign(new Error("Recipient no longer authorized"),{statusCode:403});
   const existing=await supabaseAdmin.from("dm_messages").select("id,thread_id,sender_id,body,estate_id,home_id,is_hidden").eq("id",messageId).maybeSingle();
   if(existing.error)throw existing.error;
   if(existing.data){

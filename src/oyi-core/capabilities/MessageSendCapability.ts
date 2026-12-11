@@ -6,7 +6,7 @@ import type { OyiAction } from "../contracts/action";
 import type { CanonicalConversationRequestContext } from "../contracts/conversation";
 import type { OyiDomainActionAdapter, DomainActionAdapterExecution } from "../actions/ActionService";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
-import { executeGovernedDirectMessage } from "../../controllers/messagesController";
+import { executeGovernedDirectMessage, facilityContactIds } from "../../controllers/messagesController";
 import { workflowService, actionService } from "../workflows/defaultWorkflowActionServices";
 import { resultPresentation } from "./ReadCapabilityModules";
 import { randomUUID } from "crypto";
@@ -31,8 +31,18 @@ async function draft(context:CapabilityContext):Promise<DomainResult>{
   if(home.error||members.error)return result("unavailable","I cannot verify the resident directory.");
   if(!home.data||!members.data?.some(m=>m.user_id===s.actorId))return result("permission_restricted","Active home membership could not be verified.");
   if(members.data.length>200)return result("answered","Use Messages to select the recipient in this large household.");
-  const ids=members.data.map(m=>m.user_id).filter(id=>id!==s.actorId);
-  if(!ids.length)return result("answered","No other active household member was found.");
+  const householdIds=new Set(members.data.map(m=>String(m.user_id)).filter(id=>id!==s.actorId));
+  // Only existing active direct conversations can be used; no implicit thread creation.
+  const actorThreads=await supabaseAdmin.from("dm_thread_members").select("thread_id").eq("user_id",s.actorId).eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("is_active",true).limit(201);
+  if(actorThreads.error)return result("unavailable","Conversation records are unavailable.");
+  if((actorThreads.data||[]).length>200)return result("answered","Use Messages to select a conversation.");
+  const threadIds=(actorThreads.data||[]).map(row=>row.thread_id);
+  const direct=threadIds.length?await supabaseAdmin.from("dm_threads").select("user_a_id,user_b_id").eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("kind","direct").eq("is_archived",false).in("id",threadIds):{data:[],error:null};
+  if(direct.error)return result("unavailable","Conversation records are unavailable.");
+  const candidates=Array.from(new Set((direct.data||[]).filter(row=>row.user_a_id===s.actorId||row.user_b_id===s.actorId).map(row=>String(row.user_a_id===s.actorId?row.user_b_id:row.user_a_id)).filter(id=>id&&id!==s.actorId&&!householdIds.has(id))));
+  const contacts=await facilityContactIds(s.estateId,candidates);
+  const ids=Array.from(new Set([...householdIds,...contacts]));
+  if(!ids.length)return result("answered","No authorized messaging recipient was found.");
   const peers=await supabaseAdmin.from("users").select("id,username,full_name").eq("estate_id",s.estateId).in("id",ids);
   if(peers.error)return result("unavailable","Recipient records are unavailable.");
   let referencedThread:string|null=null, referencedPeer:string|null=null;
@@ -52,11 +62,11 @@ async function draft(context:CapabilityContext):Promise<DomainResult>{
   }
   const name=parsed?.recipient.toLowerCase();
   const matches=(peers.data||[]).filter(p=>reply?String(p.id)===referencedPeer:[p.username,p.full_name].some(n=>String(n||"").trim().toLowerCase()===name));
-  if(matches.length!==1)return result("answered","I could not identify exactly one active household member with that name. Use Messages to select the recipient.");
+  if(matches.length!==1)return result("answered","I could not identify exactly one authorized recipient with that name. Use Messages to select the recipient.");
   const peer=matches[0],pair=[s.actorId,peer.id].sort();
   const threads=await supabaseAdmin.from("dm_threads").select("id").eq("estate_id",s.estateId).eq("home_id",s.homeId).eq("kind","direct").eq("is_archived",false).eq("user_a_id",pair[0]).eq("user_b_id",pair[1]).limit(2);
   if(threads.error)return result("unavailable","Conversation records are unavailable.");
-  if(threads.data?.length!==1)return result("answered","Open Messages and start a conversation with this resident first. Nothing has been sent.");
+  if(threads.data?.length!==1)return result("answered","Open Messages and start a conversation with this recipient first. Nothing has been sent.");
   const threadId=String(threads.data[0].id);
   if(reply&&threadId!==referencedThread)return result("permission_restricted","The referenced conversation is no longer available.");
   const threadMembers=await supabaseAdmin.from("dm_thread_members").select("user_id,muted_until").eq("thread_id",threadId).eq("home_id",s.homeId).eq("estate_id",s.estateId).eq("is_active",true);

@@ -5,6 +5,7 @@ const require=createRequire(import.meta.url);
 const {parseSemanticFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
 const {MessageSendAdapter,buildMessageSendCapability,parseDirectMessage}=require("../dist/oyi-core/capabilities/MessageSendCapability.js");
 const {NotificationAckAdapter,buildNotificationAckCapability,notificationTitleFromRequest,bulkNotificationRequest}=require("../dist/oyi-core/capabilities/NotificationAckCapability.js");
+const {facilityContactIds}=require("../dist/controllers/messagesController.js");
 const {supabaseAdmin}=require("../dist/supabase/supabaseClient.js");
 const send=buildMessageSendCapability(),ack=buildNotificationAckCapability();
 for(const [prompt,cap] of [['Send a message to Jane: Turn off the kitchen light',send],['Mark notification "Visitor update" as read',ack],['Mark all my notifications as read',ack]]){
@@ -28,6 +29,14 @@ const hash=createHash("sha256").update(ids.join(",")).digest("hex");
 const batchId=hash.slice(0,8)+"-"+hash.slice(8,12)+"-4"+hash.slice(13,16)+"-a"+hash.slice(17,20)+"-"+hash.slice(20,32);
 const batch={...n,target:{...n.target,object_type:"notification_batch",canonical_id:batchId},requested_state:{status:"read",notification_ids:ids}};
 const original=supabaseAdmin.from;
+// Exercise the actual shared recipient lookup: both live role and active estate role must match.
+try {
+ const filters=[];
+ supabaseAdmin.from=function(table){const f={table};filters.push(f);return {select(){return this;},eq(k,v){f[k]=v;return this;},in(k,v){f[k]=v;return this;},then(resolve,reject){return Promise.resolve({data:table==="users"?[{id:"manager",role:"manager"},{id:"revoked",role:"manager"},{id:"resident",role:"resident"}]:[{user_id:"manager",role:"facility_manager"},{user_id:"resident",role:"facility_manager"}]}).then(resolve,reject);}};};
+ assert.deepEqual([...await facilityContactIds("estate",["manager","revoked","resident"])],["manager"]);
+ assert.equal(filters.find(f=>f.table==="estate_memberships").status,"active");
+ assert.ok(filters.every(f=>f.estate_id==="estate"));
+} finally {supabaseAdmin.from=original;}
 let calls=[],mode="ok";
 supabaseAdmin.from=function(table){
  const filters={};const call={table,filters};calls.push(call);
