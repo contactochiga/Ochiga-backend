@@ -7,6 +7,7 @@ import { logger } from "../../../observability/logger";
 import { operationalMetrics } from "../../../observability/metrics";
 import {
   readModule,
+  communicationEvidence,
   evidenceFromFact,
   factsFromEvidence,
   requestContract,
@@ -23,6 +24,7 @@ import type { AggregateResult, AggregateOperation } from "./aggregateContract";
 import type { ContributorContext } from "./contributorTypes";
 import { loadHomeDeviceInventoryFacts, loadRecentDeviceChangeFacts } from "../devices/deviceEvidence";
 import { buildContributorSummary } from "../contributorSummary";
+import { capabilityService } from "../../capabilities/CapabilityService";
 import { buildResultSetContext, type ResultSetContext } from "../../context/resultSetContext";
 
 function text(value: unknown) {
@@ -91,10 +93,30 @@ async function runHomeAggregate(context: CapabilityContext, operation: Aggregate
   const contract = requestContract(context);
   const scope = { ...currentScope(context), room_id: null };
   const contributorContext: ContributorContext = { input: context.input, oisContext: context.oisContext, contract, scope, operation };
+  // Personal communication belongs to the requesting resident, not a room or
+  // household-wide mailbox. Reuse the direct-read authority and counts-only
+  // evidence path; never fetch bodies or titles during general awareness.
+  const communicationContributors = (["messages", "notifications"] as const).map(domain => ({
+    domain,
+    supports: () => operation !== "activity",
+    contribute: async () => {
+      const key = domain === "messages" ? "messages.unread.read" : "notifications.inbox.read";
+      const authority = capabilityService.canUse(key, { actor: context.actor, oisContext: context.oisContext, surface: context.input.surface, scope: context.resolvedTurn.scope });
+      const facts = authority.allowed ? factsFromEvidence(await communicationEvidence(context, domain, true)) : [];
+      if (!facts.length) return buildContributorSummary({domain, facts: [], summary: "", status: "permission_restricted"});
+      return buildContributorSummary({domain, facts, summary: facts[0].statement,
+        isAttention: fact => {
+          const counts = fact.value as Record<string, number> | null;
+          return fact.truth_state !== "unavailable" && Number(counts?.[domain === "messages" ? "unread" : "attention"] || 0) > 0;
+        },
+        severityFor: items => items.length ? "info" : "none",
+      });
+    },
+  }));
   const contributors = devicesFacts === "recent"
     ? HOME_CONTRIBUTORS.map((contributor) => contributor.domain === "devices" ? recentDevicesHomeContributor : contributor)
     : HOME_CONTRIBUTORS;
-  const { contributors: results, latencyByDomain, aggregateLatencyMs } = await runContributors(contributors, contributorContext);
+  const { contributors: results, latencyByDomain, aggregateLatencyMs } = await runContributors([...contributors, ...communicationContributors], contributorContext);
   const summaryText = operation === "activity" ? "" : "";
   const aggregate = composeAggregateResult({
     scopeType: "home",
