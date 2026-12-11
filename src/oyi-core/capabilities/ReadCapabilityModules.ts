@@ -1,3 +1,4 @@
+import { namedConversationRead } from "../interpretation/SemanticFrameParser";
 import { buildResultSetContext } from "../context/resultSetContext";
 import { isMaintenanceLifecycleFollowUp } from "../domains/maintenance/maintenanceTargetResolver";
 import type { CapabilityContext, CapabilityModule, CapabilityPresentationPolicy, CapabilityRolloutStatus, EvidenceRequirement, ScopeRequirement } from "../contracts/capability";
@@ -314,6 +315,36 @@ async function communicationEvidence(context: CapabilityContext, domain: "messag
       if (threads.error) throw threads.error;
       const authorized = new Set((threads.data || []).map(row=>row.id));
       const prompt = context.input.message || "";
+      const namedPeer = namedConversationRead(prompt);
+      if (namedPeer) {
+        if (!authorized.size) return [fact("No active conversations were found in this home.", true)];
+        const direct = await supabaseAdmin.from("dm_threads").select("id,user_a_id,user_b_id")
+          .in("id",Array.from(authorized)).eq("estate_id",estate).eq("home_id",home).eq("kind","direct").eq("is_archived",false);
+        if (direct.error) throw direct.error;
+        const pairs = (direct.data || []).filter(row => row.user_a_id === actor.id || row.user_b_id === actor.id);
+        const peerIds = Array.from(new Set(pairs.map(row => row.user_a_id === actor.id ? row.user_b_id : row.user_a_id))).filter(Boolean);
+        if (!peerIds.length) return [fact("No matching direct conversation was found in this home.", true)];
+        const peers = await supabaseAdmin.from("users").select("id,full_name,username").eq("estate_id",estate).in("id",peerIds);
+        if (peers.error) throw peers.error;
+        const matched = (peers.data || []).filter(row => [row.full_name,row.username].some(value => String(value || "").trim().toLowerCase() === namedPeer.toLowerCase()));
+        if (matched.length !== 1) return [fact("I could not identify exactly one matching conversation. Use the exact resident name or select it in Messages.", true)];
+        const peer = matched[0];
+        const selected = pairs.filter(row => row.user_a_id === peer.id || row.user_b_id === peer.id);
+        if (selected.length !== 1) return [fact("I could not identify exactly one active direct conversation.", true)];
+        const history = await supabaseAdmin.from("dm_messages").select("id,body,sender_id,created_at")
+          .eq("thread_id",selected[0].id).eq("estate_id",estate).eq("home_id",home).eq("is_hidden",false)
+          .in("sender_id",[actor.id,peer.id]).order("created_at",{ascending:false}).order("id",{ascending:false}).limit(10);
+        if (history.error) throw history.error;
+        const label = String(peer.full_name || peer.username || "Resident").replace(/[\r\n]+/g," ").slice(0,120);
+        const messages = history.data || [];
+        if (!messages.length) return [fact("No visible messages were found in this conversation.",true)];
+        const lines = messages.slice().reverse().map(row => {
+          const body = String(row.body || "").replace(/[\r\n]+/g," ").trim();
+          const preview = body ? body.slice(0,300) + (body.length > 300 ? "…" : "") : "[No text preview]";
+          return (row.sender_id === actor.id ? "You" : label) + ": " + JSON.stringify(preview);
+        });
+        return [fact("Recent conversation with " + label + " (up to ten messages, chronological excerpts; not a complete history):\n" + lines.join("\n") + "\nNothing was marked as read.",true)];
+      }
       // Only explicit recent/latest inbox reads retrieve message content.
       // Keep the existing unread-count path unchanged.
       if (/\b(?:recent|latest) messages?\b/i.test(prompt) && !/\b(?:unread|new|how many)\b/i.test(prompt)) {
@@ -375,7 +406,7 @@ function communicationReadModule(domain: "messages" | "notifications") {
     evidenceRequirements:[readRequirement(domain,domain==="messages"?"relationship_context":"notification_inbox")],
     supports: frame=>frame.domain===domain && !frame.mutationIntent && ["list","inspect","inform","summarize"].includes(frame.operation)
       && !/\b(?:delete|remove|clear|dismiss|acknowledge|mark|send|reply|archive|mute|unsubscribe)\b/i.test(frame.normalizedText)
-      && (domain==="notifications" || /\b(?:unread|new|recent|latest)\b|\bhow many\b/i.test(frame.normalizedText)),
+      && (domain==="notifications" || Boolean(namedConversationRead(frame.rawText)) || /\b(?:unread|new|recent|latest)\b|\bhow many\b/i.test(frame.normalizedText)),
     collect: context=>communicationEvidence(context,domain),
     answer: (_context,evidence)=>{
       const fact=factsFromEvidence(evidence)[0];
