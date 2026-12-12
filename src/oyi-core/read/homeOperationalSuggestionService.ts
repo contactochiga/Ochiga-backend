@@ -34,32 +34,38 @@ export async function readHomeOperationalSuggestions(context:OisContext){
  const facts=outcomes.flatMap(o=>o.status==="fulfilled"?o.value:[]);
  const partial=outcomes.some(o=>o.status==="rejected")||facts.some(f=>f.truth_state==="unavailable");
  const suggestions=projectOperationalSuggestions(facts,scope,context.permissions);
+ const sourceDiagnostics=outcomes.map((o,i)=>({permission:allowed[i].permission,status:o.status,confirmed:o.status==="fulfilled"?o.value.filter(f=>f.truth_state==="confirmed").length:0,unavailable:o.status==="fulfilled"?o.value.filter(f=>f.truth_state==="unavailable").length:0}));
+ const behavioralDiagnostics={device:"not_needed",module:"not_needed",deviceRows:0,threadRows:0,messageRows:0};
  let usagePartial=false;
  const deviceSuggestions: typeof suggestions=[];
  const moduleSuggestions: typeof suggestions=[];
  const loadDeviceUsage=async()=>{
- if(context.permissions.includes("devices.read")&&suggestions.length<3&&!suggestions.some(s=>s.domain==="device")){
+ if(context.permissions.includes("devices.read")&&new Set(suggestions.map(s=>s.domain)).size<3&&!suggestions.some(s=>s.domain==="device")){
+  behavioralDiagnostics.device="reading";
   try{
    const history=await supabaseAdmin.from("ai_execution_ledger").select("id,actor_user_id,initiator_id,estate_id,home_id,device_id,origin,execution_source,execution_status,verified,automation_reference,requested_at,metadata").eq("actor_user_id",context.actor_id).eq("estate_id",scope.estateId).eq("home_id",scope.homeId).eq("origin","app").eq("execution_source","app").eq("verified",true).eq("execution_status","executed").gte("requested_at",new Date(Date.now()-14*86400000).toISOString()).order("requested_at",{ascending:false}).limit(500);
-   if(history.error||!Array.isArray(history.data)||history.data.length>=500)usagePartial=true;
-   else deviceSuggestions.push(...projectUsageSuggestions(history.data,facts,{...scope,actorId:context.actor_id},context.permissions));
-  }catch{usagePartial=true;}
+   if(history.error||!Array.isArray(history.data)||history.data.length>=500){usagePartial=true;behavioralDiagnostics.device=history.error?"query_failed":"invalid_or_capped";}
+   else {behavioralDiagnostics.deviceRows=history.data.length;deviceSuggestions.push(...projectUsageSuggestions(history.data,facts,{...scope,actorId:context.actor_id},context.permissions));behavioralDiagnostics.device="available";}
+  }catch{usagePartial=true;behavioralDiagnostics.device="exception";}
  }
  };
  const loadModuleUsage=async()=>{
  if(new Set(suggestions.filter(x=>!x.id.startsWith("usage:")).map(x=>x.domain)).size<3){
+  behavioralDiagnostics.module="reading";
   try{
    const since=new Date(Date.now()-14*86400000).toISOString();
    const threads=await supabaseAdmin.from("oyi_conversation_threads").select("id,user_id,surface,estate_id,home_id").eq("user_id",context.actor_id).eq("surface","consumer").eq("estate_id",scope.estateId).eq("home_id",scope.homeId).gte("updated_at",since).order("updated_at",{ascending:false}).limit(100);
-   if(threads.error||!Array.isArray(threads.data)||threads.data.length>=100)usagePartial=true;
+   if(threads.error||!Array.isArray(threads.data)||threads.data.length>=100){usagePartial=true;behavioralDiagnostics.module=threads.error?"thread_query_failed":"threads_invalid_or_capped";}
    else if(threads.data.length){
+    behavioralDiagnostics.threadRows=threads.data.length;
     const messages=await supabaseAdmin.from("oyi_conversation_messages").select("id,thread_id,user_id,role,created_at,metadata").in("thread_id",threads.data.map(t=>t.id)).eq("user_id",context.actor_id).eq("role","assistant").gte("created_at",since).order("created_at",{ascending:false}).limit(300);
-    if(messages.error||!Array.isArray(messages.data)||messages.data.length>=300)usagePartial=true;
-    else moduleSuggestions.push(...projectModuleEngagement(messages.data,threads.data,{...scope,actorId:context.actor_id},context.permissions));
-   }
-  }catch{usagePartial=true;}
+    if(messages.error||!Array.isArray(messages.data)||messages.data.length>=300){usagePartial=true;behavioralDiagnostics.module=messages.error?"message_query_failed":"messages_invalid_or_capped";}
+    else {behavioralDiagnostics.messageRows=messages.data.length;moduleSuggestions.push(...projectModuleEngagement(messages.data,threads.data,{...scope,actorId:context.actor_id},context.permissions));behavioralDiagnostics.module="available";}
+   }else behavioralDiagnostics.module="available";
+  }catch{usagePartial=true;behavioralDiagnostics.module="exception";}
  }
  };
  await Promise.all([loadDeviceUsage(),loadModuleUsage()]);
+ console.info(JSON.stringify({message:"home_evidence_coverage",sources:sourceDiagnostics,behavioral:behavioralDiagnostics,operational_candidates:suggestions.length,device_usage_candidates:deviceSuggestions.length,module_usage_candidates:moduleSuggestions.length}));
  return {suggestions:[...suggestions,...deviceSuggestions,...moduleSuggestions],partial:partial||usagePartial};
 }

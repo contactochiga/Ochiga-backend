@@ -8,7 +8,7 @@ const DAY=86400000;
 export function projectUsageSuggestions(rows:Row[],facts:IntelligenceFact[],scope:{actorId:string;estateId:string;homeId:string},permissions:readonly string[],now=Date.now()):HomeSuggestion[]{
  if(!permissions.includes("devices.read"))return [];
  const inventory=new Map<string,IntelligenceFact>();
- for(const f of facts){const v=obj(f.value);if(f.fact_type==="device_availability"&&f.truth_state==="confirmed"&&f.scope.estate_id===scope.estateId&&f.scope.home_id===scope.homeId&&f.object?.object_type==="device"&&f.object.canonical_id&&v.is_virtual===false&&v.freshness==="fresh")inventory.set(f.object.canonical_id,f);}
+ for(const f of facts){const v=obj(f.value);if(f.fact_type==="device_availability"&&["confirmed","observed","unavailable"].includes(f.truth_state)&&f.scope.estate_id===scope.estateId&&f.scope.home_id===scope.homeId&&f.object?.object_type==="device"&&f.object.canonical_id&&v.is_virtual===false )inventory.set(f.object.canonical_id,f);}
  const counts=new Map<string,{score:number;count:number;last:number}>();
  const seen=new Set<string>();
  for(const r of rows){
@@ -20,6 +20,7 @@ export function projectUsageSuggestions(rows:Row[],facts:IntelligenceFact[],scop
  if(!best)return [];
  const f=inventory.get(best[0])!,v=obj(f.value),label=String(f.object?.label||"Device").replace(/[\r\n]/g," ").trim().slice(0,100);
  // Device names are display data only. Prompt remains bounded and read-only.
- const status=v.availability==="offline"?"Offline":v.availability==="online"&&v.operating_state===true?"On":v.availability==="online"&&v.operating_state===false?"Off":"Current power state unverified";
+ const fresh=f.truth_state==="confirmed"&&v.freshness==="fresh";
+ const status=!fresh?"Current state unverified":v.availability==="offline"?"Offline":v.availability==="online"&&v.operating_state===true?"On":v.availability==="online"&&v.operating_state===false?"Off":"Current power state unverified";
  return [{id:"usage:"+best[0],domain:"device",relevance_score:best[1].score,label,description:status+" · Frequently used",target:{target_type:"device",target_id:best[0],home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"},prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
 }
