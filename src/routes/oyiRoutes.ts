@@ -115,6 +115,7 @@ router.get("/home/suggestions", requireAuth, resolveRequestContext, async (req,r
       routinePartial=routine.partial;
       suggestions=mergeHomeSuggestions(current,live?.suggestions||[],Date.now(),prediction?.suggestions||[],routine.suggestions);
     }
+    console.info(JSON.stringify({message:"home_suggestion_projection",canonical_count:current.length,operational_count:live?.suggestions.length??0,predictive_count:prediction?.suggestions.length??0,returned_count:suggestions.length,domains:suggestions.map(s=>s.domain),partial:partial||routinePartial,permissions_count:context.permissions.length,source_status:[awareness.status,operational.status,predictive.status]}));
     return res.json({ok:ok||suggestions.length>0,scope:{actor_id:actor.id,estate_id:scope.estateId,home_id:scope.homeId},status:!ok&&!suggestions.length?"unavailable":partial||routinePartial?"partial":"available",suggestions});
   } catch {
     return res.status(503).json({ok:false,error:"Home suggestions unavailable"});
