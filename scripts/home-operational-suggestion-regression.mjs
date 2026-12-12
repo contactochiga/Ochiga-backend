@@ -102,3 +102,20 @@ assert.equal(mergeHomeSuggestions([],live,now,[],discovery)[0].domain,"security"
 assert.equal(mergeHomeSuggestions([],personal,now,[],discovery)[0].id,personal[0].id);
 assert.ok(mergeHomeSuggestions([],personal,now,[],discovery).slice(1).every(x=>x.id.startsWith("discovery:")));
 console.log("Home permission-scoped discovery regression passed");
+
+const {projectHomeReadPermissions,permissionAliases}=require("../dist/oyi-core/capabilities/readPermissionPolicy.js");
+const residentGrants=["wallets.read","support.read","services.read","devices.read","visitors.create","community.read"];
+const projectedGrants=projectHomeReadPermissions(residentGrants);
+for(const p of ["wallet.read","maintenance.read","utilities.read","automations.read","scenes.read","visitors.read"])assert.ok(projectedGrants.includes(p));
+assert.ok(!projectedGrants.includes("security.read"));
+assert.ok(!projectedGrants.includes("devices.control"));
+assert.deepEqual(projectHomeReadPermissions([]),[]);
+assert.ok(!projectHomeReadPermissions(["wallet.read","wallets.read"],["wallets.read"]).includes("wallet.read"));
+assert.ok(!projectHomeReadPermissions(["wallets.read","services.read","utilities.read"],["services.read"]).includes("utilities.read"));
+assert.ok(!projectHomeReadPermissions(["devices.read","automations.read"],["devices.read"]).includes("automations.read"));
+assert.ok(!projectHomeReadPermissions(["visitors.create","visitors.manage"],["visitors.create"]).includes("visitors.read"));
+assert.ok(!projectHomeReadPermissions(["wallets.read"]).includes("utilities.read"));
+assert.ok(permissionAliases("wallet.read").includes("wallets.read"));
+assert.ok(projectHomeDiscoverySuggestions(scope,projectedGrants,now).some(x=>x.domain==="wallet"));
+assert.ok(projectHomeDiscoverySuggestions(scope,projectedGrants,now).some(x=>x.domain==="maintenance"));
+console.log("Home scoped read permission regression passed");

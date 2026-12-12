@@ -7,6 +7,7 @@ import type { OyiSurface } from "../../services/oyiUnifiedIntelligenceService";
 import type { CapabilityContext, CapabilityModule, CapabilityRolloutStatus } from "../contracts/capability";
 import type { OyiEvidence } from "../contracts/evidence";
 import type { SemanticFrame } from "../contracts/semanticFrame";
+import { permissionAliases } from "./readPermissionPolicy";
 import { capabilityRegistry } from "./CapabilityRegistry";
 import { capabilityEnabled } from "./CapabilityRollout";
 
@@ -54,20 +55,6 @@ function unique(values: string[]) {
 function actorPermissions(actor: AuthUser | null) {
   if (!actor) return [];
   return unique([...(actor.permissions || []), ...permissionsForRole(actor.role, actor.permission_scopes || [])]);
-}
-
-function permissionAliases(permission: string) {
-  const aliases: Record<string, string[]> = {
-    "wallet.read": ["wallets.read"],
-    "maintenance.read": ["support.read"],
-    "visitors.read": ["visitors.create", "visitors.manage"],
-    "security.read": ["support.read", "visitors.manage", "cameras.view"],
-    "utilities.read": ["services.read", "wallets.read"],
-    "scenes.read": ["devices.read"],
-    "automations.read": ["devices.read"],
-    "messages.read": ["community.read"],
-  };
-  return [permission, ...(aliases[permission] || [])];
 }
 
 function hasAnyPermission(actor: AuthUser | null, permission: string) {

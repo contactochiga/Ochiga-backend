@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { projectHomeReadPermissions } from "../oyi-core/capabilities/readPermissionPolicy";
 import { listActiveAwareness } from "../oyi-core/read/canonicalAwarenessReadService";
 import { readHomeRoutineSuggestions } from "../oyi-core/read/homeRoutineSuggestionService";
 import { readHomePredictiveSuggestions } from "../oyi-core/read/homePredictiveSuggestionService";
@@ -93,7 +94,8 @@ router.get("/awareness", requireAuth, resolveRequestContext, async (req, res) =>
 // execution is created by loading suggestions.
 router.get("/home/suggestions", requireAuth, resolveRequestContext, async (req,res) => {
   res.setHeader("Cache-Control","private, no-store");
-  const actor=req.user, context=req.oisContext;
+  const actor=req.user, rawContext=req.oisContext;
+  const context=rawContext&&actor?{...rawContext,permissions:projectHomeReadPermissions(rawContext.permissions,actor.household_denied_permissions)}:rawContext;
   if(!actor || !context || context.surface!=="consumer" || context.actor_id!==actor.id || !context.estate_id || !context.home_id ||
      String(req.query.estate_id||"")!==context.estate_id || String(req.query.home_id||"")!==context.home_id) {
     return res.status(403).json({ok:false,error:"Home suggestion context unavailable"});
