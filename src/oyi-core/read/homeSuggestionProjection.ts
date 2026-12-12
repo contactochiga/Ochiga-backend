@@ -47,7 +47,7 @@ export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estat
 export function mergeHomeSuggestions(canonical:HomeSuggestion[],live:HomeSuggestion[],now=Date.now(),predictive:HomeSuggestion[]=[],behavioural:HomeSuggestion[]=[]):HomeSuggestion[]{
  const tier=(x:HomeSuggestion)=>x.id.startsWith("usage:")?3:x.id.startsWith("routine:")?2:x.id.startsWith("prediction:")?1:0;
  const ranked=[...live,...canonical,...predictive,...behavioural].filter(x=>Number.isFinite(Date.parse(x.expires_at))&&Date.parse(x.expires_at)>now&&urgencyRank[x.urgency])
- .sort((a,b)=>tier(a)-tier(b)||urgencyRank[b.urgency]-urgencyRank[a.urgency]||(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain)));
+ .sort((a,b)=>tier(a)-tier(b)||urgencyRank[b.urgency]-urgencyRank[a.urgency]||(tier(a)===3&&tier(b)===3?0:(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain))));
  const domains=new Set<string>(),promptsSeen=new Set<string>(),out:HomeSuggestion[]=[];
  for(const item of ranked){
    const domain=item.domain==="camera"?"security":item.domain;
