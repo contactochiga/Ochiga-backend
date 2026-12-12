@@ -15,7 +15,7 @@ const prompts: Record<string, { label: string; prompt: string; permission: strin
 const aliases: Record<string,string> = { visitors:"visitor", devices:"device", utilities:"utility", automations:"automation", scenes:"scene", cameras:"camera" };
 const urgencyRank: Record<string,number> = { urgent:3, act:2, review:1 };
 const domainOrder = ["security","camera","visitor","utility","maintenance","device","automation","wallet","community","scene"];
-export type HomeSuggestion = { id:string; domain:string; label:string; description?:string; prompt:string; urgency:string; expires_at:string };
+export type HomeSuggestion = { id:string; domain:string; label:string; description?:string; target?:{target_type:"device";target_id:string;home_id:string;estate_id:string;open_as:"page"}; prompt:string; urgency:string; expires_at:string };
 
 export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estateId:string;homeId:string}, permissions: readonly string[], now=Date.now()): HomeSuggestion[] {
   const eligible = items.flatMap(item => {

@@ -20,6 +20,6 @@ export function projectUsageSuggestions(rows:Row[],facts:IntelligenceFact[],scop
  if(!best)return [];
  const f=inventory.get(best[0])!,v=obj(f.value),label=String(f.object?.label||"Device").replace(/[\r\n]/g," ").trim().slice(0,100);
  // Device names are display data only. Prompt remains bounded and read-only.
- const status=v.availability==="offline"?"Offline":v.operating_state===true?"On":v.operating_state===false?"Off":"Current power state unverified";
- return [{id:"usage:"+best[0],domain:"device",label,description:status+" · Frequently used",prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
+ const status=v.availability==="offline"?"Offline":v.availability==="online"&&v.operating_state===true?"On":v.availability==="online"&&v.operating_state===false?"Off":"Current power state unverified";
+ return [{id:"usage:"+best[0],domain:"device",label,description:status+" · Frequently used",target:{target_type:"device",target_id:best[0],home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"},prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
 }

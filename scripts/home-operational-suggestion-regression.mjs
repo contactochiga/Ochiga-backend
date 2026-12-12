@@ -69,3 +69,5 @@ assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,fresh
 assert.equal(projectUsageSuggestions(events,[used],resident,[],now).length,0);
 assert.equal(mergeHomeSuggestions([],personal.concat(live),now)[0].domain,"security");
 console.log("Home usage relevance regression passed");
+
+assert.deepEqual(personal[0].target,{target_type:"device",target_id:lamp.id,home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"});
