@@ -65,7 +65,7 @@ const used={...fact("device_availability",{is_virtual:false,freshness:"fresh",av
 const personal=projectUsageSuggestions(events,[used],resident,permissions,now);
 assert.equal(personal.length,1);assert.equal(personal[0].description,"On · Frequently used");
 assert.equal(projectUsageSuggestions(events,[used],{...resident,actorId:"other"},permissions,now).length,0);
-assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,freshness:"stale"}}],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[{...used,truth_state:"observed",value:{...used.value,freshness:"stale"}}],resident,permissions,now)[0].description,"Current state unverified · Frequently used");
 assert.equal(projectUsageSuggestions(events,[used],resident,[],now).length,0);
 assert.equal(mergeHomeSuggestions([],personal.concat(live),now)[0].domain,"security");
 console.log("Home usage relevance regression passed");
@@ -119,3 +119,14 @@ assert.ok(permissionAliases("wallet.read").includes("wallets.read"));
 assert.ok(projectHomeDiscoverySuggestions(scope,projectedGrants,now).some(x=>x.domain==="wallet"));
 assert.ok(projectHomeDiscoverySuggestions(scope,projectedGrants,now).some(x=>x.domain==="maintenance"));
 console.log("Home scoped read permission regression passed");
+
+assert.equal(projectUsageSuggestions(events,[{...used,truth_state:"unavailable",value:{...used.value,freshness:"unknown"}}],resident,permissions,now)[0].description,"Current state unverified · Frequently used");
+assert.equal(projectUsageSuggestions(events,[{...used,truth_state:"permission_restricted"}],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[{...used,scope:{...used.scope,home_id:"other"}}],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,is_virtual:true}}],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events.map(e=>({...e,verified:false})),[used],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[],resident,permissions,now).length,0);
+const sameDay=[engagement("wallet",0),{...engagement("wallet",1),created_at:iso(now-hour)}];
+assert.equal(projectModuleEngagement(sameDay,[thread],resident,permissions,now)[0].description,"Recently discussed with Oyi");
+assert.equal(projectModuleEngagement(engagementRows,[thread],resident,permissions,now)[0].description,"Frequently discussed with Oyi");
+console.log("Independent usage and state truth regression passed");
