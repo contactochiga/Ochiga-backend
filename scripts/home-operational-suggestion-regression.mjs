@@ -88,3 +88,17 @@ console.log("Cross-module conversation engagement regression passed");
 assert.equal(mergeHomeSuggestions([], [{...personal[0],relevance_score:1},{...engaged[0],relevance_score:5}],now)[0].domain,engaged[0].domain);
 assert.equal(mergeHomeSuggestions([], [{...personal[0],relevance_score:5},{...engaged[0],relevance_score:1}],now)[0].domain,"device");
 assert.equal(mergeHomeSuggestions([], live.concat([{...engaged[0],relevance_score:100}]),now)[0].domain,"security");
+
+const {projectHomeDiscoverySuggestions}=require("../dist/oyi-core/read/homeSuggestionProjection.js");
+const discovery=projectHomeDiscoverySuggestions(scope,permissions,now);
+assert.ok(discovery.length>=3);
+assert.equal(projectHomeDiscoverySuggestions(scope,[],now).length,0);
+assert.equal(projectHomeDiscoverySuggestions({...scope,homeId:""},permissions,now).length,0);
+assert.deepEqual(projectHomeDiscoverySuggestions(scope,["wallet.read"],now).map(x=>x.domain),["wallet"]);
+assert.equal(mergeHomeSuggestions([],[],now,[],discovery).length,3);
+assert.equal(new Set(mergeHomeSuggestions([],[],now,[],discovery).map(x=>x.domain)).size,3);
+assert.equal(mergeHomeSuggestions([],[],now+60000,[],discovery).length,0);
+assert.equal(mergeHomeSuggestions([],live,now,[],discovery)[0].domain,"security");
+assert.equal(mergeHomeSuggestions([],personal,now,[],discovery)[0].id,personal[0].id);
+assert.ok(mergeHomeSuggestions([],personal,now,[],discovery).slice(1).every(x=>x.id.startsWith("discovery:")));
+console.log("Home permission-scoped discovery regression passed");
