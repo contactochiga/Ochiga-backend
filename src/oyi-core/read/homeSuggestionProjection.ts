@@ -42,10 +42,33 @@ export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estat
   return result;
 }
 
+/** Permission-scoped discovery is not an assertion about current activity.
+ * Only used after all evidence-backed candidates, never as a mutation. */
+export function projectHomeDiscoverySuggestions(scope:{estateId:string;homeId:string},permissions:readonly string[],now=Date.now()):HomeSuggestion[]{
+ if(!scope.estateId||!scope.homeId)return [];
+ const order=["device","community","wallet","maintenance","utility","visitor","automation","scene","security"];
+ return order.flatMap(domain=>{
+  const action=prompts[domain];
+  if(!permissions.includes(action.permission))return [];
+  const copy:Record<string,{label:string;prompt:string}>={
+   device:{label:"Check your devices",prompt:"Show my devices and their current status"},
+   community:{label:"Explore estate updates",prompt:"Show the latest community posts"},
+   wallet:{label:"Review your wallet",prompt:"Show recent wallet transactions"},
+   maintenance:{label:"Review maintenance",prompt:"Show my current maintenance requests"},
+   utility:{label:"Review utilities",prompt:"Show my utility service accounts"},
+   visitor:{label:"Review visitor access",prompt:"Show my pending visitors"},
+   automation:{label:"Explore automations",prompt:"Show recent automation activity"},
+   scene:{label:"Explore scenes",prompt:"Show my scenes"},
+   security:{label:"Review security",prompt:"Show current security incidents"}
+  };
+  return [{id:"discovery:"+domain,domain,...copy[domain],description:"Available for this home",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
+ });
+}
+
 /** One display rank across both evidence sources. Live records take precedence
  * for the same domain at equal urgency; all candidates must still be current. */
 export function mergeHomeSuggestions(canonical:HomeSuggestion[],live:HomeSuggestion[],now=Date.now(),predictive:HomeSuggestion[]=[],behavioural:HomeSuggestion[]=[]):HomeSuggestion[]{
- const tier=(x:HomeSuggestion)=>x.id.startsWith("usage:")?3:x.id.startsWith("routine:")?2:x.id.startsWith("prediction:")?1:0;
+ const tier=(x:HomeSuggestion)=>x.id.startsWith("discovery:")?4:x.id.startsWith("usage:")?3:x.id.startsWith("routine:")?2:x.id.startsWith("prediction:")?1:0;
  const ranked=[...live,...canonical,...predictive,...behavioural].filter(x=>Number.isFinite(Date.parse(x.expires_at))&&Date.parse(x.expires_at)>now&&urgencyRank[x.urgency])
  .sort((a,b)=>tier(a)-tier(b)||urgencyRank[b.urgency]-urgencyRank[a.urgency]||(tier(a)===3&&tier(b)===3?(b.relevance_score??0)-(a.relevance_score??0):(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain))));
  const domains=new Set<string>(),promptsSeen=new Set<string>(),out:HomeSuggestion[]=[];

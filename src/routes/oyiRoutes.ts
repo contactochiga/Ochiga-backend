@@ -3,7 +3,7 @@ import { listActiveAwareness } from "../oyi-core/read/canonicalAwarenessReadServ
 import { readHomeRoutineSuggestions } from "../oyi-core/read/homeRoutineSuggestionService";
 import { readHomePredictiveSuggestions } from "../oyi-core/read/homePredictiveSuggestionService";
 import { readHomeOperationalSuggestions } from "../oyi-core/read/homeOperationalSuggestionService";
-import { projectHomeSuggestions, mergeHomeSuggestions } from "../oyi-core/read/homeSuggestionProjection";
+import { projectHomeSuggestions, mergeHomeSuggestions, projectHomeDiscoverySuggestions } from "../oyi-core/read/homeSuggestionProjection";
 import { requireAuth } from "../middleware/auth";
 import { resolveRequestContext } from "../middleware/contextResolver";
 import { getOyiConversationMessages, listOyiConversationThreads } from "../services/oyiUnifiedIntelligenceService";
@@ -115,7 +115,12 @@ router.get("/home/suggestions", requireAuth, resolveRequestContext, async (req,r
       routinePartial=routine.partial;
       suggestions=mergeHomeSuggestions(current,live?.suggestions||[],Date.now(),prediction?.suggestions||[],routine.suggestions);
     }
-    console.info(JSON.stringify({message:"home_suggestion_projection",canonical_count:current.length,operational_count:live?.suggestions.length??0,predictive_count:prediction?.suggestions.length??0,returned_count:suggestions.length,domains:suggestions.map(s=>s.domain),partial:partial||routinePartial,permissions_count:context.permissions.length,source_status:[awareness.status,operational.status,predictive.status]}));
+    const evidenceCount=suggestions.length;
+    if(evidenceCount<3){
+      const discovery=projectHomeDiscoverySuggestions(scope,context.permissions);
+      suggestions=mergeHomeSuggestions([],suggestions,Date.now(),[],discovery);
+    }
+    console.info(JSON.stringify({message:"home_suggestion_projection",canonical_count:current.length,operational_count:live?.suggestions.length??0,predictive_count:prediction?.suggestions.length??0,returned_count:suggestions.length,evidence_count:evidenceCount,discovery_count:suggestions.filter(s=>s.id.startsWith("discovery:")).length,domains:suggestions.map(s=>s.domain),partial:partial||routinePartial,permissions_count:context.permissions.length,source_status:[awareness.status,operational.status,predictive.status]}));
     return res.json({ok:ok||suggestions.length>0,scope:{actor_id:actor.id,estate_id:scope.estateId,home_id:scope.homeId},status:!ok&&!suggestions.length?"unavailable":partial||routinePartial?"partial":"available",suggestions});
   } catch {
     return res.status(503).json({ok:false,error:"Home suggestions unavailable"});
