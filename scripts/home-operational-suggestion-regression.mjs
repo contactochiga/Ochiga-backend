@@ -84,3 +84,7 @@ assert.equal(projectModuleEngagement(engagementRows,[thread],resident,[],now).le
 assert.equal(projectModuleEngagement([engagementRows[0],engagementRows[0]],[thread],resident,permissions,now).length,0);
 assert.equal(mergeHomeSuggestions([],live.concat(engaged),now)[0].domain,"security");
 console.log("Cross-module conversation engagement regression passed");
+
+assert.equal(mergeHomeSuggestions([], [{...personal[0],relevance_score:1},{...engaged[0],relevance_score:5}],now)[0].domain,engaged[0].domain);
+assert.equal(mergeHomeSuggestions([], [{...personal[0],relevance_score:5},{...engaged[0],relevance_score:1}],now)[0].domain,"device");
+assert.equal(mergeHomeSuggestions([], live.concat([{...engaged[0],relevance_score:100}]),now)[0].domain,"security");
