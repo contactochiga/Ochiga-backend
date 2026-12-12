@@ -59,3 +59,28 @@ assert.equal(projectRoutineSuggestions(events.map((e,i)=>({...e,requested_at:iso
 assert.deepEqual(mergeHomeSuggestions([],current.slice(0,1),now,projected,routines).map(x=>x.id),[current[0].id,projected[0].id,routines[0].id]);
 assert.equal(mergeHomeSuggestions([],[],now+60000,[],routines).length,0);
 console.log("Home behavioural suggestion regression passed");
+
+const {projectUsageSuggestions}=require("../dist/oyi-core/read/homeUsageSuggestionProjection.js");
+const used={...fact("device_availability",{is_virtual:false,freshness:"fresh",availability:"online",operating_state:true}),object:{object_type:"device",canonical_id:lamp.id,label:"Bedroom light"}};
+const personal=projectUsageSuggestions(events,[used],resident,permissions,now);
+assert.equal(personal.length,1);assert.equal(personal[0].description,"On · Frequently used");
+assert.equal(projectUsageSuggestions(events,[used],{...resident,actorId:"other"},permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,freshness:"stale"}}],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[used],resident,[],now).length,0);
+assert.equal(mergeHomeSuggestions([],personal.concat(live),now)[0].domain,"security");
+console.log("Home usage relevance regression passed");
+
+assert.deepEqual(personal[0].target,{target_type:"device",target_id:lamp.id,home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"});
+
+const {projectModuleEngagement}=require("../dist/oyi-core/read/homeModuleEngagementProjection.js");
+const thread={id:"thread",user_id:resident.actorId,surface:"consumer",estate_id:scope.estateId,home_id:scope.homeId};
+const engagement=(domain,i)=>({thread_id:thread.id,user_id:resident.actorId,role:"assistant",created_at:iso(now-i*24*hour),metadata:{canonical_response_authoritative:true,persistence_saved:true,conversation_request_id:domain+i,resolved_turn:{scope:{estate_id:scope.estateId,home_id:scope.homeId},semantic_frame:{domain,operation:"list",mutationIntent:false}}}});
+const engagementRows=[engagement("wallet",0),engagement("wallet",1),engagement("community",0),engagement("community",1)];
+const engaged=projectModuleEngagement(engagementRows,[thread],resident,permissions,now);
+assert.equal(engaged.length,2);assert.ok(engaged.some(x=>x.domain==="wallet"));
+assert.equal(projectModuleEngagement(engagementRows,[{...thread,home_id:"other"}],resident,permissions,now).length,0);
+assert.equal(projectModuleEngagement(engagementRows,[thread],{...resident,actorId:"other"},permissions,now).length,0);
+assert.equal(projectModuleEngagement(engagementRows,[thread],resident,[],now).length,0);
+assert.equal(projectModuleEngagement([engagementRows[0],engagementRows[0]],[thread],resident,permissions,now).length,0);
+assert.equal(mergeHomeSuggestions([],live.concat(engaged),now)[0].domain,"security");
+console.log("Cross-module conversation engagement regression passed");

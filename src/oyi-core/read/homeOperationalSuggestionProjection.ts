@@ -14,16 +14,16 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
   if(!community&&fact.scope.home_id!==scope.homeId)continue;
   const v=(fact.value&&typeof fact.value==="object"?fact.value:{}) as Record<string,unknown>;
   const status=lower(v.status);
-  const add=(domain:string,permission:string,label:string,prompt:string,urgency="review",deadline=now+60000)=>{
+  const add=(domain:string,permission:string,label:string,prompt:string,urgency="review",deadline=now+60000,description?:string)=>{
    if(!permissions.includes(permission)||!Number.isFinite(deadline)||deadline<=now)return;
-   result.push({id:"live:"+fact.fact_id,domain,label,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
+   result.push({id:"live:"+fact.fact_id,domain,label,description,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
   };
   switch(fact.fact_type){
    case "maintenance_request":{
     if(!["open","pending","assigned","accepted","in_progress","scheduled","reopened","awaiting_approval","submitted"].includes(status))break;
     const start=date(v.scheduled_at),end=date(v.scheduled_end_at);
     if(["scheduled","confirmed","accepted"].includes(lower(v.appointment_status))&&upcoming(v.scheduled_at,now,DAY)){
-      add("maintenance","maintenance.read","Upcoming maintenance appointment","Show my upcoming maintenance appointments",start-now<=2*HOUR?"act":"review",start);
+      add("maintenance","maintenance.read","Upcoming maintenance appointment","Show my upcoming maintenance appointments",start-now<=2*HOUR?"act":"review",start,"Confirmed appointment within 24 hours.");
     }else if(["scheduled","confirmed","accepted","in_progress"].includes(lower(v.appointment_status))&&start<=now&&end>now){
       add("maintenance","maintenance.read","Current maintenance appointment","Show my current maintenance requests","act",end);
     }else{
@@ -37,7 +37,7 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
     if(!v.resolved_at&&!v.closed_at&&["open","active","unresolved","investigating","escalated","pending","acknowledged"].includes(status))add("security","security.read","Review security incidents","Show current security incidents",["critical","high"].includes(lower(v.severity))?"urgent":"act");
     break;
    case "device_availability":
-    if(v.is_virtual!==true&&lower(v.freshness)==="fresh"&&["offline","unreachable"].includes(lower(v.availability)))add("device","devices.read","Check offline devices","Show offline devices","act");
+    if(v.is_virtual!==true&&lower(v.freshness)==="fresh"&&["offline","unreachable"].includes(lower(v.availability)))add("device","devices.read","Check offline devices","Show offline devices","act",now+60000,"A connected device is currently reported offline.");
     break;
    case "service_account":{
     const utility=fact.domain==="utilities";const domain=utility?"utility":"services";const permission=utility?"utilities.read":"services.read";
@@ -48,13 +48,13 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
     break;
    }
    case "wallet_transaction":
-    if(status==="failed"&&recent(v.date,now,DAY))add("wallet","wallet.read","Review recent wallet issue","Show recent wallet transactions","review",date(v.date)+DAY);
+    if(status==="failed"&&recent(v.date,now,DAY))add("wallet","wallet.read","Review recent wallet issue","Show recent wallet transactions","review",date(v.date)+DAY,"A wallet transaction failed within the last 24 hours.");
     break;
    case "automation":
-    if(v.enabled===true&&["failed","partial","error"].includes(lower(v.last_run_status))&&recent(v.last_run_at,now,DAY))add("automation","automations.read","Review latest automation run","Show recent automation activity","act",date(v.last_run_at)+DAY);
+    if(v.enabled===true&&["failed","partial","error"].includes(lower(v.last_run_status))&&recent(v.last_run_at,now,DAY))add("automation","automations.read","Review latest automation run","Show recent automation activity","act",date(v.last_run_at)+DAY,"An enabled automation recently failed or ran partially.");
     break;
    case "community_post":
-    if(community&&v.is_official===true&&lower(v.priority)==="high"&&recent(fact.occurred_at,now,DAY))add("community","community.read","Recent important estate update","Show the latest community posts","review",date(fact.occurred_at)+DAY);
+    if(community&&v.is_official===true&&lower(v.priority)==="high"&&recent(fact.occurred_at,now,DAY))add("community","community.read","Recent important estate update","Show the latest community posts","review",date(fact.occurred_at)+DAY,"An important official estate announcement was posted within 24 hours.");
     break;
   }
  }
