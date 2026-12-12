@@ -16,7 +16,7 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
   const status=lower(v.status);
   const add=(domain:string,permission:string,label:string,prompt:string,urgency="review",deadline=now+60000,description?:string)=>{
    if(!permissions.includes(permission)||!Number.isFinite(deadline)||deadline<=now)return;
-   result.push({id:"live:"+fact.fact_id,domain,label,description,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
+   result.push({id:(label==="Recent estate updates"?"discovery:":"live:")+fact.fact_id,domain,label,description,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
   };
   switch(fact.fact_type){
    case "maintenance_request":{
@@ -55,6 +55,7 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
     break;
    case "community_post":
     if(community&&v.is_official===true&&lower(v.priority)==="high"&&recent(fact.occurred_at,now,DAY))add("community","community.read","Recent important estate update","Show the latest community posts","review",date(fact.occurred_at)+DAY,"An important official estate announcement was posted within 24 hours.");
+    else if(community&&recent(fact.occurred_at,now,7*DAY))add("community","community.read","Recent estate updates","Show the latest community posts","review",date(fact.occurred_at)+7*DAY,"Recent published community information.");
     break;
   }
  }
