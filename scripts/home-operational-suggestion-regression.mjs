@@ -91,3 +91,7 @@ assert.equal(mergeHomeSuggestions([], live.concat([{...engaged[0],relevance_scor
 
 const discovery=projectOperationalSuggestions([{...community,occurred_at:iso(now-48*hour)}],scope,permissions,now);
 assert.equal(discovery.length,1);assert.ok(discovery[0].id.startsWith("discovery:"));assert.equal(mergeHomeSuggestions([],discovery.concat(personal),now)[0].domain,"device");
+
+const contextualFacts=[used,fact("wallet_transaction",{status:"completed",date:iso(now-hour)}),fact("visitor_access",{status:"approved",expires_at:iso(now+hour)})];
+const contextual=projectOperationalSuggestions(contextualFacts,scope,permissions,now);
+assert.equal(contextual.length,3);assert.ok(contextual.every(x=>x.id.startsWith("discovery:")));assert.equal(projectOperationalSuggestions(contextualFacts,scope,[],now).length,0);assert.equal(projectOperationalSuggestions(contextualFacts,{...scope,homeId:"other"},permissions,now).length,0);
