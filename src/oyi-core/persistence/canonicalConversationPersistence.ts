@@ -228,6 +228,8 @@ export async function persistCanonicalConversationTurn(input: {
     },
   };
   const executionRecord = recordOf(response.execution);
+  const orchestratorMetadata = recordOf(executionRecord.orchestrator_v2);
+  const resolvedTurnMetadata = Object.keys(recordOf(response.resolved_turn)).length ? recordOf(response.resolved_turn) : recordOf(orchestratorMetadata.resolved_turn);
   const normalizedTurnMetadata = recordOf(executionRecord.normalized_turn);
   const resolvedOyiTurnMetadata = recordOf(executionRecord.resolved_oyi_turn);
   const workflowMetadata = recordOf(executionRecord.workflow);
@@ -389,7 +391,7 @@ export async function persistCanonicalConversationTurn(input: {
     current_turn_execution: null,
     referenced_historical_execution: recordOf(response.execution).referenced_execution || null,
     canonical_request_contract: contract,
-    resolved_turn: recordOf(response.resolved_turn),
+    resolved_turn: resolvedTurnMetadata,
     resolved_oyi_turn: resolvedOyiTurnMetadata,
     normalized_turn: normalizedTurnMetadata,
     workflow: workflowMetadata,
@@ -471,7 +473,7 @@ export async function persistCanonicalConversationTurn(input: {
         assistant_message_id: assistantId,
         conversation_request_id: contract.conversation_request_id,
         canonical_request_contract: contract,
-        resolved_turn: recordOf(response.resolved_turn),
+        resolved_turn: resolvedTurnMetadata,
         resolved_oyi_turn: resolvedOyiTurnMetadata,
         normalized_turn: normalizedTurnMetadata,
         workflow: workflowMetadata,
