@@ -17,7 +17,7 @@ assert.equal(live.length,5);
 assert.ok(live.some(x=>x.label==="Upcoming maintenance appointment"));
 assert.equal(projectOperationalSuggestions([appointment],scope,[],now).length,0);
 assert.equal(projectOperationalSuggestions([appointment],{...scope,homeId:"other"},permissions,now).length,0);
-assert.equal(projectOperationalSuggestions([{...appointment,truth_state:"unavailable"},fact("maintenance_request",{status:"completed",appointment_status:"confirmed",scheduled_at:iso(now+hour)}),fact("visitor_access",{status:"pending",expires_at:iso(now)}),fact("security_incident",{status:"resolved",severity:"high"}),fact("device_availability",{freshness:"stale",availability:"offline"}),{...community,occurred_at:iso(now-48*hour)}],scope,permissions,now).length,0);
+assert.equal(projectOperationalSuggestions([{...appointment,truth_state:"unavailable"},fact("maintenance_request",{status:"completed",appointment_status:"confirmed",scheduled_at:iso(now+hour)}),fact("visitor_access",{status:"pending",expires_at:iso(now)}),fact("security_incident",{status:"resolved",severity:"high"}),fact("device_availability",{freshness:"stale",availability:"offline"}),{...community,occurred_at:iso(now-8*24*hour)}],scope,permissions,now).length,0);
 const canonical=projectHomeSuggestions([{awarenessId:"a",incidentId:"i",domain:"maintenance",urgency:"act",status:"open",freshness:"current",expiresAt:iso(now+hour),scope}],scope,permissions,now);
 assert.equal(canonical.length,1);
 const merged=mergeHomeSuggestions(canonical,live,now);
@@ -88,3 +88,10 @@ console.log("Cross-module conversation engagement regression passed");
 assert.equal(mergeHomeSuggestions([], [{...personal[0],relevance_score:1},{...engaged[0],relevance_score:5}],now)[0].domain,engaged[0].domain);
 assert.equal(mergeHomeSuggestions([], [{...personal[0],relevance_score:5},{...engaged[0],relevance_score:1}],now)[0].domain,"device");
 assert.equal(mergeHomeSuggestions([], live.concat([{...engaged[0],relevance_score:100}]),now)[0].domain,"security");
+
+const discovery=projectOperationalSuggestions([{...community,occurred_at:iso(now-48*hour)}],scope,permissions,now);
+assert.equal(discovery.length,1);assert.ok(discovery[0].id.startsWith("discovery:"));assert.equal(mergeHomeSuggestions([],discovery.concat(personal),now)[0].domain,"device");
+
+const contextualFacts=[used,fact("wallet_transaction",{status:"completed",date:iso(now-hour)}),fact("visitor_access",{status:"approved",expires_at:iso(now+hour)})];
+const contextual=projectOperationalSuggestions(contextualFacts,scope,permissions,now);
+assert.equal(contextual.length,3);assert.ok(contextual.every(x=>x.id.startsWith("discovery:")));assert.equal(projectOperationalSuggestions(contextualFacts,scope,[],now).length,0);assert.equal(projectOperationalSuggestions(contextualFacts,{...scope,homeId:"other"},permissions,now).length,0);

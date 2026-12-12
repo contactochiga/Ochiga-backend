@@ -14,9 +14,9 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
   if(!community&&fact.scope.home_id!==scope.homeId)continue;
   const v=(fact.value&&typeof fact.value==="object"?fact.value:{}) as Record<string,unknown>;
   const status=lower(v.status);
-  const add=(domain:string,permission:string,label:string,prompt:string,urgency="review",deadline=now+60000,description?:string)=>{
+  const add=(domain:string,permission:string,label:string,prompt:string,urgency="review",deadline=now+60000,description?:string,discovery=false)=>{
    if(!permissions.includes(permission)||!Number.isFinite(deadline)||deadline<=now)return;
-   result.push({id:"live:"+fact.fact_id,domain,label,description,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
+   result.push({id:(discovery?"discovery:":"live:")+fact.fact_id,domain,label,description,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
   };
   switch(fact.fact_type){
    case "maintenance_request":{
@@ -32,12 +32,14 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
    }
    case "visitor_access":
     if(status==="pending"&&date(v.expires_at)>now)add("visitor","visitors.read","Review pending visitors","Show my pending visitors","review",date(v.expires_at));
+    else if(status==="approved"&&date(v.expires_at)>now)add("visitor","visitors.read","Review approved visitors","Show my approved visitors","review",date(v.expires_at),undefined,true);
     break;
    case "security_incident":
     if(!v.resolved_at&&!v.closed_at&&["open","active","unresolved","investigating","escalated","pending","acknowledged"].includes(status))add("security","security.read","Review security incidents","Show current security incidents",["critical","high"].includes(lower(v.severity))?"urgent":"act");
     break;
    case "device_availability":
     if(v.is_virtual!==true&&lower(v.freshness)==="fresh"&&["offline","unreachable"].includes(lower(v.availability)))add("device","devices.read","Check offline devices","Show offline devices","act",now+60000,"A connected device is currently reported offline.");
+    else if(v.is_virtual!==true&&lower(v.freshness)==="fresh"&&lower(v.availability)==="online")add("device","devices.read","Review connected devices","Show device status","review",now+60000,undefined,true);
     break;
    case "service_account":{
     const utility=fact.domain==="utilities";const domain=utility?"utility":"services";const permission=utility?"utilities.read":"services.read";
@@ -49,12 +51,14 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
    }
    case "wallet_transaction":
     if(status==="failed"&&recent(v.date,now,DAY))add("wallet","wallet.read","Review recent wallet issue","Show recent wallet transactions","review",date(v.date)+DAY,"A wallet transaction failed within the last 24 hours.");
+    else if(["successful","completed","success"].includes(status)&&recent(v.date,now,7*DAY))add("wallet","wallet.read","Recent wallet activity","Show recent wallet transactions","review",date(v.date)+7*DAY,undefined,true);
     break;
    case "automation":
     if(v.enabled===true&&["failed","partial","error"].includes(lower(v.last_run_status))&&recent(v.last_run_at,now,DAY))add("automation","automations.read","Review latest automation run","Show recent automation activity","act",date(v.last_run_at)+DAY,"An enabled automation recently failed or ran partially.");
     break;
    case "community_post":
     if(community&&v.is_official===true&&lower(v.priority)==="high"&&recent(fact.occurred_at,now,DAY))add("community","community.read","Recent important estate update","Show the latest community posts","review",date(fact.occurred_at)+DAY,"An important official estate announcement was posted within 24 hours.");
+    else if(community&&recent(fact.occurred_at,now,7*DAY))add("community","community.read","Recent estate updates","Show the latest community posts","review",date(fact.occurred_at)+7*DAY,"Recent published community information.",true);
     break;
   }
  }
