@@ -15,7 +15,7 @@ const prompts: Record<string, { label: string; prompt: string; permission: strin
 const aliases: Record<string,string> = { visitors:"visitor", devices:"device", utilities:"utility", automations:"automation", scenes:"scene", cameras:"camera" };
 const urgencyRank: Record<string,number> = { urgent:3, act:2, review:1 };
 const domainOrder = ["security","camera","visitor","utility","maintenance","device","automation","wallet","community","scene"];
-export type HomeSuggestion = { id:string; domain:string; label:string; prompt:string; urgency:string; expires_at:string };
+export type HomeSuggestion = { id:string; domain:string; label:string; description?:string; prompt:string; urgency:string; expires_at:string };
 
 export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estateId:string;homeId:string}, permissions: readonly string[], now=Date.now()): HomeSuggestion[] {
   const eligible = items.flatMap(item => {
@@ -45,7 +45,7 @@ export function projectHomeSuggestions(items: AwarenessReadItem[], scope: {estat
 /** One display rank across both evidence sources. Live records take precedence
  * for the same domain at equal urgency; all candidates must still be current. */
 export function mergeHomeSuggestions(canonical:HomeSuggestion[],live:HomeSuggestion[],now=Date.now(),predictive:HomeSuggestion[]=[],behavioural:HomeSuggestion[]=[]):HomeSuggestion[]{
- const tier=(x:HomeSuggestion)=>x.id.startsWith("routine:")?2:x.id.startsWith("prediction:")?1:0;
+ const tier=(x:HomeSuggestion)=>x.id.startsWith("usage:")?3:x.id.startsWith("routine:")?2:x.id.startsWith("prediction:")?1:0;
  const ranked=[...live,...canonical,...predictive,...behavioural].filter(x=>Number.isFinite(Date.parse(x.expires_at))&&Date.parse(x.expires_at)>now&&urgencyRank[x.urgency])
  .sort((a,b)=>tier(a)-tier(b)||urgencyRank[b.urgency]-urgencyRank[a.urgency]||(domainOrder.indexOf(a.domain)<0?99:domainOrder.indexOf(a.domain))-(domainOrder.indexOf(b.domain)<0?99:domainOrder.indexOf(b.domain)));
  const domains=new Set<string>(),promptsSeen=new Set<string>(),out:HomeSuggestion[]=[];

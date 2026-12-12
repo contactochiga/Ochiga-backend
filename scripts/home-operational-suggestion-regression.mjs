@@ -59,3 +59,13 @@ assert.equal(projectRoutineSuggestions(events.map((e,i)=>({...e,requested_at:iso
 assert.deepEqual(mergeHomeSuggestions([],current.slice(0,1),now,projected,routines).map(x=>x.id),[current[0].id,projected[0].id,routines[0].id]);
 assert.equal(mergeHomeSuggestions([],[],now+60000,[],routines).length,0);
 console.log("Home behavioural suggestion regression passed");
+
+const {projectUsageSuggestions}=require("../dist/oyi-core/read/homeUsageSuggestionProjection.js");
+const used={...fact("device_availability",{is_virtual:false,freshness:"fresh",availability:"online",operating_state:true}),object:{object_type:"device",canonical_id:lamp.id,label:"Bedroom light"}};
+const personal=projectUsageSuggestions(events,[used],resident,permissions,now);
+assert.equal(personal.length,1);assert.equal(personal[0].description,"On · Frequently used");
+assert.equal(projectUsageSuggestions(events,[used],{...resident,actorId:"other"},permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,freshness:"stale"}}],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(events,[used],resident,[],now).length,0);
+assert.equal(mergeHomeSuggestions([],personal.concat(live),now)[0].domain,"security");
+console.log("Home usage relevance regression passed");

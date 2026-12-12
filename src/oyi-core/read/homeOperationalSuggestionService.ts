@@ -9,6 +9,8 @@ import { loadServiceAccountFacts, UTILITY_SERVICE_KEYS } from "../domains/utilit
 import { loadWalletTransactionFacts } from "../domains/wallet/walletEvidence";
 import { loadAutomationFacts } from "../domains/automations/sceneAutomationEvidence";
 import { loadCommunityPostFacts } from "../domains/community/communityEvidence";
+import { supabaseAdmin } from "../../supabase/supabaseClient";
+import { projectUsageSuggestions } from "./homeUsageSuggestionProjection";
 import { projectOperationalSuggestions } from "./homeOperationalSuggestionProjection";
 
 export async function readHomeOperationalSuggestions(context:OisContext){
@@ -30,5 +32,14 @@ export async function readHomeOperationalSuggestions(context:OisContext){
  const outcomes=await Promise.allSettled(allowed.map(t=>t.load()));
  const facts=outcomes.flatMap(o=>o.status==="fulfilled"?o.value:[]);
  const partial=outcomes.some(o=>o.status==="rejected")||facts.some(f=>f.truth_state==="unavailable");
- return {suggestions:projectOperationalSuggestions(facts,scope,context.permissions),partial};
+ const suggestions=projectOperationalSuggestions(facts,scope,context.permissions);
+ let usagePartial=false;
+ if(context.permissions.includes("devices.read")&&suggestions.length<3&&!suggestions.some(s=>s.domain==="device")){
+  try{
+   const history=await supabaseAdmin.from("ai_execution_ledger").select("id,actor_user_id,initiator_id,estate_id,home_id,device_id,origin,execution_source,execution_status,verified,automation_reference,requested_at,metadata").eq("actor_user_id",context.actor_id).eq("estate_id",scope.estateId).eq("home_id",scope.homeId).eq("origin","app").eq("execution_source","app").eq("verified",true).eq("execution_status","executed").gte("requested_at",new Date(Date.now()-14*86400000).toISOString()).order("requested_at",{ascending:false}).limit(500);
+   if(history.error||!Array.isArray(history.data)||history.data.length>=500)usagePartial=true;
+   else suggestions.push(...projectUsageSuggestions(history.data,facts,{...scope,actorId:context.actor_id},context.permissions));
+  }catch{usagePartial=true;}
+ }
+ return {suggestions,partial:partial||usagePartial};
 }
