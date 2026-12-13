@@ -14,6 +14,8 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
   if(!community&&fact.scope.home_id!==scope.homeId)continue;
   const v=(fact.value&&typeof fact.value==="object"?fact.value:{}) as Record<string,unknown>;
   const status=lower(v.status);
+  const safeLabel=(x:unknown)=>typeof x==="string"?x.replace(/[\r\n\t]+/g," ").trim().slice(0,80):"";
+  const maintenanceDetail=()=>{const category=safeLabel(v.category).replace(/[_-]+/g," ");const label=safeLabel(v.title||fact.object?.label);const subject=label&&!/^maintenance request$/i.test(label)?label:category||"Maintenance request";return `${subject} · ${status.replace(/_/g," ")}`;};
   const add=(domain:string,permission:string,label:string,prompt:string,urgency="review",deadline=now+60000,description?:string)=>{
    if(!permissions.includes(permission)||!Number.isFinite(deadline)||deadline<=now)return;
    result.push({id:"live:"+fact.fact_id,domain,label,description,prompt,urgency,expires_at:new Date(Math.min(now+60000,deadline)).toISOString()});
@@ -25,9 +27,9 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
     if(["scheduled","confirmed","accepted"].includes(lower(v.appointment_status))&&upcoming(v.scheduled_at,now,DAY)){
       add("maintenance","maintenance.read","Upcoming maintenance appointment","Show my upcoming maintenance appointments",start-now<=2*HOUR?"act":"review",start,"Confirmed appointment within 24 hours.");
     }else if(["scheduled","confirmed","accepted","in_progress"].includes(lower(v.appointment_status))&&start<=now&&end>now){
-      add("maintenance","maintenance.read","Current maintenance appointment","Show my current maintenance requests","act",end);
+      add("maintenance","maintenance.read","Current maintenance appointment","Show my current maintenance requests","act",end,maintenanceDetail());
     }else{
-      add("maintenance","maintenance.read","Review maintenance requests","Show my current maintenance requests",["urgent","high","critical"].includes(lower(v.priority))?"act":"review");
+      add("maintenance","maintenance.read","Review maintenance requests","Show my current maintenance requests",["urgent","high","critical"].includes(lower(v.priority))?"act":"review",now+60000,maintenanceDetail());
     }break;
    }
    case "visitor_access":
