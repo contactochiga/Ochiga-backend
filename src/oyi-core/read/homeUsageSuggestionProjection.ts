@@ -13,7 +13,7 @@ export function projectUsageSuggestions(rows:Row[],facts:IntelligenceFact[],scop
  const seen=new Set<string>();
  for(const r of rows){
   const id=String(r.id||""),device=String(r.device_id||""),at=Date.parse(String(r.requested_at||"")),result=obj(obj(r.metadata).result);
-  if(!id||seen.has(id)||!inventory.has(device)||r.actor_user_id!==scope.actorId||r.initiator_id!==scope.actorId||r.home_id!==scope.homeId||r.estate_id!==scope.estateId||r.origin!=="app"||r.execution_source!=="app"||r.execution_status!=="executed"||r.verified!==true||r.automation_reference||result.source!=="app"||result.physical_effect_status!=="confirmed"||!Number.isFinite(at)||at>now||at<now-14*DAY)continue;
+  if(!id||seen.has(id)||!inventory.has(device)||r.actor_user_id!==scope.actorId||r.initiator_id!==scope.actorId||r.home_id!==scope.homeId||r.estate_id!==scope.estateId||r.origin!=="app"||r.execution_source!=="app"||r.execution_status!=="executed"||r.verified!==true||r.automation_reference||result.source!=="app"||!(result.physical_effect_status==="confirmed"||(result.physical_effect_status==="inferred"&&result.final_status==="state_confirmed"&&result.confirmation_status==="state_confirmed"&&result.truth_state==="state_confirmed"&&result.canonical_device_id===device))||!Number.isFinite(at)||at>now||at<now-14*DAY)continue;
   seen.add(id);const old=counts.get(device)||{score:0,count:0,last:0};counts.set(device,{score:old.score+Math.exp(-(now-at)/(7*DAY)),count:old.count+1,last:Math.max(at,old.last)});
  }
  const best=[...counts].filter(([,v])=>v.count>=2).sort((a,b)=>b[1].score-a[1].score||b[1].last-a[1].last||a[0].localeCompare(b[0]))[0];

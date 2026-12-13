@@ -130,3 +130,12 @@ const sameDay=[engagement("wallet",0),{...engagement("wallet",1),created_at:iso(
 assert.equal(projectModuleEngagement(sameDay,[thread],resident,permissions,now)[0].description,"Recently discussed with Oyi");
 assert.equal(projectModuleEngagement(engagementRows,[thread],resident,permissions,now)[0].description,"Frequently discussed with Oyi");
 console.log("Independent usage and state truth regression passed");
+
+const stateConfirmedEvents=events.map(e=>({...e,metadata:{result:{...e.metadata.result,physical_effect_status:"inferred",truth_state:"state_confirmed",canonical_device_id:lamp.id}}}));
+assert.equal(projectUsageSuggestions(stateConfirmedEvents,[used],resident,permissions,now).length,1);
+for(const patch of [{truth_state:"unknown"},{confirmation_status:"provider_accepted"},{final_status:"failed"},{canonical_device_id:"other"},{physical_effect_status:"contradicted"}]){
+ assert.equal(projectUsageSuggestions(stateConfirmedEvents.map(e=>({...e,metadata:{result:{...e.metadata.result,...patch}}})),[used],resident,permissions,now).length,0);
+}
+assert.equal(projectUsageSuggestions(stateConfirmedEvents.map(e=>({...e,initiator_id:"other"})),[used],resident,permissions,now).length,0);
+assert.equal(projectUsageSuggestions(stateConfirmedEvents.map(e=>({...e,automation_reference:"rule"})),[used],resident,permissions,now).length,0);
+console.log("Persisted canonical state-confirmation usage regression passed");
