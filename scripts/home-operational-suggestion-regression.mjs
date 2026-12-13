@@ -149,3 +149,11 @@ assert.equal(maintenanceDetailSuggestion.description,"Kitchen tap repair · assi
 assert.equal(maintenanceDetailSuggestion.prompt,"Show my current maintenance requests");
 assert.equal(projectOperationalSuggestions([maintenanceDetailFact],scope,[],now).length,0);
 console.log("Evidence-specific Home presentation regression passed");
+
+const expiringDevice={...used,value:{...used.value,state_valid_until:iso(now+5000)}};
+assert.equal(projectUsageSuggestions(events,[expiringDevice],resident,permissions,now)[0].expires_at,iso(now+5000));
+assert.equal(projectUsageSuggestions(events,[{...expiringDevice,value:{...expiringDevice.value,state_valid_until:iso(now-1)}}],resident,permissions,now)[0].description,"Current state unverified · Frequently used");
+const expiringOffline=fact("device_availability",{freshness:"fresh",availability:"offline",is_virtual:false,state_valid_until:iso(now+5000)});
+assert.equal(projectOperationalSuggestions([expiringOffline],scope,permissions,now)[0].expires_at,iso(now+5000));
+assert.equal(projectOperationalSuggestions([expiringOffline],scope,permissions,now+5000).length,0);
+console.log("Home current-state validity boundary regression passed");

@@ -38,9 +38,11 @@ export function projectOperationalSuggestions(facts: IntelligenceFact[], scope:{
    case "security_incident":
     if(!v.resolved_at&&!v.closed_at&&["open","active","unresolved","investigating","escalated","pending","acknowledged"].includes(status))add("security","security.read","Review security incidents","Show current security incidents",["critical","high"].includes(lower(v.severity))?"urgent":"act");
     break;
-   case "device_availability":
-    if(v.is_virtual!==true&&lower(v.freshness)==="fresh"&&["offline","unreachable"].includes(lower(v.availability)))add("device","devices.read","Check offline devices","Show offline devices","act",now+60000,"A connected device is currently reported offline.");
+   case "device_availability": {
+    const stateDeadline=typeof v.state_valid_until==="string"?date(v.state_valid_until):now+60000;
+    if(v.is_virtual!==true&&lower(v.freshness)==="fresh"&&["offline","unreachable"].includes(lower(v.availability)))add("device","devices.read","Check offline devices","Show offline devices","act",stateDeadline,"A connected device is currently reported offline.");
     break;
+   }
    case "service_account":{
     const utility=fact.domain==="utilities";const domain=utility?"utility":"services";const permission=utility?"utilities.read":"services.read";
     const prompt=utility?"Show my utility service accounts":"Show my active services";

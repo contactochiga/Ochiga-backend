@@ -23,7 +23,8 @@ export function projectUsageSuggestions(rows:Row[],facts:IntelligenceFact[],scop
  const kind=[v.category,v.type,v.device_family].map(x=>String(x||"").toLowerCase()).join(" ");
  const device_kind=/\b(ac|air[_ -]?conditioner|climate|thermostat|hvac)\b/.test(kind)?"climate":/\b(fan)\b/.test(kind)?"fan":/\b(tv|television|media)\b/.test(kind)?"media":/\b(lock|door)\b/.test(kind)?"lock":/\b(light|lighting|lamp|bulb)\b/.test(kind)?"light":/\b(switch|socket|plug|outlet)\b/.test(kind)?"switch":"device";
  // Device names are display data only. Prompt remains bounded and read-only.
- const fresh=f.truth_state==="confirmed"&&v.freshness==="fresh";
+ const stateDeadline=typeof v.state_valid_until==="string"?Date.parse(v.state_valid_until):null;
+ const fresh=f.truth_state==="confirmed"&&v.freshness==="fresh"&&(stateDeadline===null||(Number.isFinite(stateDeadline)&&stateDeadline>now));
  const status=!fresh?"Current state unverified":v.availability==="offline"?"Offline":v.availability==="online"&&v.operating_state===true?"On":v.availability==="online"&&v.operating_state===false?"Off":"Current power state unverified";
- return [{id:"usage:"+best[0],domain:"device",device_kind,relevance_score:best[1].score,label,description:status+" · Frequently used",target:{target_type:"device",target_id:best[0],home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"},prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
+ return [{id:"usage:"+best[0],domain:"device",device_kind,relevance_score:best[1].score,label,description:status+" · Frequently used",target:{target_type:"device",target_id:best[0],home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"},prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(fresh&&stateDeadline!==null?Math.min(now+60000,stateDeadline):now+60000).toISOString()}];
 }
