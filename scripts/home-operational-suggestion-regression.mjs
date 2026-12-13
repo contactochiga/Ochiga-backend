@@ -139,3 +139,13 @@ for(const patch of [{truth_state:"unknown"},{confirmation_status:"provider_accep
 assert.equal(projectUsageSuggestions(stateConfirmedEvents.map(e=>({...e,initiator_id:"other"})),[used],resident,permissions,now).length,0);
 assert.equal(projectUsageSuggestions(stateConfirmedEvents.map(e=>({...e,automation_reference:"rule"})),[used],resident,permissions,now).length,0);
 console.log("Persisted canonical state-confirmation usage regression passed");
+
+assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,category:"air_conditioner"}}],resident,permissions,now)[0].device_kind,"climate");
+assert.equal(projectUsageSuggestions(events,[{...used,value:{...used.value,category:"switch"}}],resident,permissions,now)[0].device_kind,"switch");
+assert.equal(projectUsageSuggestions(events,[used],resident,permissions,now)[0].device_kind,"device");
+const maintenanceDetailFact=fact("maintenance_request",{status:"assigned",title:"Kitchen tap repair",priority:"high"});
+const maintenanceDetailSuggestion=projectOperationalSuggestions([maintenanceDetailFact],scope,permissions,now)[0];
+assert.equal(maintenanceDetailSuggestion.description,"Kitchen tap repair · assigned");
+assert.equal(maintenanceDetailSuggestion.prompt,"Show my current maintenance requests");
+assert.equal(projectOperationalSuggestions([maintenanceDetailFact],scope,[],now).length,0);
+console.log("Evidence-specific Home presentation regression passed");

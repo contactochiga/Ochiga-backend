@@ -19,8 +19,11 @@ export function projectUsageSuggestions(rows:Row[],facts:IntelligenceFact[],scop
  const best=[...counts].filter(([,v])=>v.count>=2).sort((a,b)=>b[1].score-a[1].score||b[1].last-a[1].last||a[0].localeCompare(b[0]))[0];
  if(!best)return [];
  const f=inventory.get(best[0])!,v=obj(f.value),label=String(f.object?.label||"Device").replace(/[\r\n]/g," ").trim().slice(0,100);
+ // Category and type are canonical inventory metadata, not an instruction.
+ const kind=[v.category,v.type,v.device_family].map(x=>String(x||"").toLowerCase()).join(" ");
+ const device_kind=/\b(ac|air[_ -]?conditioner|climate|thermostat|hvac)\b/.test(kind)?"climate":/\b(fan)\b/.test(kind)?"fan":/\b(tv|television|media)\b/.test(kind)?"media":/\b(lock|door)\b/.test(kind)?"lock":/\b(light|lighting|lamp|bulb)\b/.test(kind)?"light":/\b(switch|socket|plug|outlet)\b/.test(kind)?"switch":"device";
  // Device names are display data only. Prompt remains bounded and read-only.
  const fresh=f.truth_state==="confirmed"&&v.freshness==="fresh";
  const status=!fresh?"Current state unverified":v.availability==="offline"?"Offline":v.availability==="online"&&v.operating_state===true?"On":v.availability==="online"&&v.operating_state===false?"Off":"Current power state unverified";
- return [{id:"usage:"+best[0],domain:"device",relevance_score:best[1].score,label,description:status+" · Frequently used",target:{target_type:"device",target_id:best[0],home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"},prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
+ return [{id:"usage:"+best[0],domain:"device",device_kind,relevance_score:best[1].score,label,description:status+" · Frequently used",target:{target_type:"device",target_id:best[0],home_id:scope.homeId,estate_id:scope.estateId,open_as:"page"},prompt:"Show my frequently used devices",urgency:"review",expires_at:new Date(now+60000).toISOString()}];
 }
