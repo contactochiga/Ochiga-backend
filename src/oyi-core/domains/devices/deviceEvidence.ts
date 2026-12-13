@@ -306,6 +306,7 @@ export async function loadHomeDeviceInventoryFacts(input: CanonicalConversationR
             provider_health: current?.providerHealth || null,
             freshness,
             age_ms: observedAt ? Math.max(0, Date.now() - Date.parse(observedAt)) : null,
+            state_valid_until: current?.freshUntil || null,
           },
           previous_value: null,
           occurred_at: observedAt,
