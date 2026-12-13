@@ -32,6 +32,7 @@ export type DeviceCurrentState = {
   provider: string | null;
   observedAt: string | null;
   receivedAt: string | null;
+  freshUntil?: string | null;
   freshness: FreshnessClassification;
   providerHealth: string | null;
   onlineRaw: boolean | null;
@@ -83,6 +84,9 @@ export function interpretDeviceCurrentState(input: Record<string, unknown>, snap
     const observedAt = snapshot.provider_timestamp || snapshot.runtime_timestamp || snapshot.last_refresh || null;
     const policy = observationPolicyForDevice(device, snapshot as unknown as Record<string, unknown>);
     const freshness = classifyFreshness(policy, observedAt, now);
+    const observedMs = observedAt ? Date.parse(observedAt) : NaN;
+    const finiteLimits = [policy.stale_after_ms, policy.expired_after_ms].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    const freshUntil = freshness === "fresh" && Number.isFinite(observedMs) && finiteLimits.length ? new Date(observedMs + Math.min(...finiteLimits)).toISOString() : null;
     const providerHealth = (state.provider_health as string) || (normalized.provider_health as string) || (recordOf(device.metadata).provider_health as string) || null;
     // Runtime authority wins over devices.online whenever a runtime observation exists --
     // devices.online is provisioning-era mirror, not consulted here (Section 11).
@@ -96,6 +100,7 @@ export function interpretDeviceCurrentState(input: Record<string, unknown>, snap
       provider: String(device.adapter || device.provider || device.vendor || "") || null,
       observedAt: observedAt ? String(observedAt) : null,
       receivedAt: snapshot.runtime_timestamp || null,
+      freshUntil,
       freshness,
       providerHealth,
       onlineRaw,
