@@ -40,6 +40,7 @@ function deviceOperation(text: string): SemanticOperation | null {
 }
 
 function operationFor(text: string, fallback: string): SemanticOperation {
+  if (/\bwallet\b/i.test(text) && /\b(?:balance|how much (?:do i have|is in|left))\b/i.test(text) && !/\b(?:transactions?|history|fund|funding|top up|withdraw|transfer|pay|purchase|buy)\b/i.test(text)) return "inspect";
   const device = deviceOperation(text);
   if (device) return device;
   if (/\b(wallet|transactions?)\b.*\b(history|transactions?|recent)\b|\bshow wallet history\b|\brecent transactions?\b/i.test(text)) return "wallet.history";
