@@ -751,7 +751,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       permissions: ["wallet.read"],
       scopeRequirements: homeScope,
       evidenceRequirements: walletEvidence,
-      supports: (frame) => frame.domain === "wallet" && !frame.mutationIntent && (frame.operation === "wallet.history" || (frame.operation === "list" && /\b(?:transactions?|history|wallet)\b/i.test(frame.normalizedText)) || (!/\b(?:balance|how much (?:do i have|is in|left))\b/i.test(frame.normalizedText) && /\b(?:transactions?|history)\b/i.test(frame.normalizedText))),
+      supports: (frame) => frame.domain === "wallet" && !frame.mutationIntent && (frame.operation === "wallet.history" || (frame.operation === "list" && !/\b(?:balance|how much (?:do i have|is in|left))\b/i.test(frame.normalizedText) && /\b(?:transactions?|history|wallet)\b/i.test(frame.normalizedText)) || (!/\b(?:balance|how much (?:do i have|is in|left))\b/i.test(frame.normalizedText) && /\b(?:transactions?|history)\b/i.test(frame.normalizedText))),
       collect: async (context) => {
         const facts = await loadWalletTransactionFacts(context.input, context.oisContext, requestContract(context));
         // A utility purchase remains a wallet transaction when presented through wallet history.
