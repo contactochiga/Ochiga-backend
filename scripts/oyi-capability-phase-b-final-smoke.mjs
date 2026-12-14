@@ -17,7 +17,8 @@ function clone(value) {
 
 function createFakeSupabase() {
   const db = {
-    wallets: [{ id: "wallet-1", home_id: "home-1", user_id: "resident-1" }],
+    wallets: [{ id: "wallet-1", home_id: "home-1", user_id: "resident-1", balance: 17500, currency: "NGN", is_frozen: false, updated_at: now.toISOString() }],
+    home_memberships: [{id:"membership-1",home_id:"home-1",user_id:"resident-1",status:"active"}],
     wallet_transactions: [
       { id: "tx-1", wallet_id: "wallet-1", home_id: null, user_id: "resident-1", direction: "credit", type: "funding", amount: 10000, reference: "funding_25x7jo92c5", status: "confirmed", metadata: {}, created_at: olderDate, updated_at: olderDate },
       { id: "tx-2", wallet_id: "wallet-1", home_id: null, user_id: "resident-1", direction: "credit", type: "funding", amount: 10000, reference: "funding_9az7jo92c5", status: "confirmed", metadata: {}, created_at: recentDate, updated_at: recentDate },
@@ -223,6 +224,20 @@ await check("wallet history keeps rows and deduplicates resident-facing sources"
   assert.equal(response.sources[0].label, "Wallet transactions");
   assert.notEqual(response.sources[0].label, "Source");
   assert.equal(response.sources[0].evidence_count, 3);
+});
+
+await check("explicit wallet balance supersedes history in the same thread", async () => {
+  const history=await run("Show my recent wallet transactions");
+  assert.equal(history.execution.orchestrator_v2.capability_key,"wallet.transactions.read");
+  assert.ok(history.thread_id);
+  const balance=await run("Show my wallet balance",history.thread_id);
+  assert.equal(balance.execution.orchestrator_v2.capability_key,"wallet.balance.read");
+  assert.equal(balance.thread_id,history.thread_id);
+  assert.match(balance.answer,/17,?500/);
+  assert.doesNotMatch(balance.answer,/transactions? on record/i);
+  const again=await run("Show my recent wallet transactions",history.thread_id);
+  assert.equal(again.execution.orchestrator_v2.capability_key,"wallet.transactions.read");
+  assert.match(again.answer,/3 wallet transactions?/i);
 });
 
 await check("utility spending still uses spending capability", async () => {

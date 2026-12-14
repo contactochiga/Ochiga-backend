@@ -123,6 +123,24 @@ for (const surface of ["facility", "office_internal", "consumer"]) {
   assert.equal(selection.resolution_outcome, "surface_restricted", `${surface}: expected public opportunity capability to be surface-restricted, got ${selection.resolution_outcome}`);
   assert.equal(selection.authority?.allowed, false, `${surface}: public opportunity capability must not be authorised outside public_corporate`);
 }
+// Exercise actual selection, not just existence of a matching predicate.
+for (const [prompt,key] of [
+ ["Show my recent wallet transactions","wallet.transactions.read"],
+ ["Show my wallet balance","wallet.balance.read"],
+ ["What is my wallet balance?","wallet.balance.read"],
+ ["Show wallet history","wallet.transactions.read"],
+ ["List wallet transactions","wallet.transactions.read"],
+ ["Which utilities are active?","utilities.active.read"],
+ ["Show maintenance requests","maintenance.requests.read"],
+ ["Show pending visitors","visitors.pending.read"],
+ ["Show community posts","community.latest.read"],
+]) {
+ const frame=parseSemanticFrame(prompt);
+ const actor={id:"resident-wallet-test",role:"resident",permissions:["wallets.read","services.read","support.read","community.read","visitors.create"],estate_id:"estate-test",home_id:"home-test"};
+ const selection=capabilityService.resolve({actor,oisContext:{actor_id:actor.id,role:actor.role,surface:"consumer",estate_id:actor.estate_id,home_id:actor.home_id},input:{message:prompt,surface:"consumer",estate_id:actor.estate_id,home_id:actor.home_id},resolvedTurn:{request_id:"wallet-intent-test",semantic_frame:frame,target:null}});
+ assert.equal(selection.matched_capability?.key,key,prompt);
+ if(key==="wallet.balance.read") assert.equal(capabilityRegistry.get("wallet.transactions.read").supports(frame),false,prompt);
+}
 if (process.argv.includes("--json")) console.log(JSON.stringify(outcomes, null, 2));
 else console.log(`PASS Wave 11 semantic-to-capability contract: ${outcomes.length} parser classes; explicit matched/declared-disabled outcomes; no DB/provider/action calls`);
 process.exit(0);
