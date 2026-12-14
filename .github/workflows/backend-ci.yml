@@ -121,6 +121,9 @@ jobs:
       - name: Community governed publishing regression
         run: node scripts/community-governed-publishing-regression.mjs
 
+      - name: Wallet read routing regression
+        run: node scripts/wallet-read-routing-regression.mjs
+
       - name: Home operational suggestion regression
         run: node scripts/home-operational-suggestion-regression.mjs
 
