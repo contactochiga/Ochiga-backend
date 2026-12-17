@@ -15,7 +15,7 @@ import { resolveExplicitLightingChannels, readLightingChannelChoices } from "../
 import { nluToAutomation } from "../../utils/ai";
 import { isTechnicalDeviceHiddenFromResidents } from "../../services/deviceInventoryVisibility";
 import { canonicalizeSceneActions, resolveRoomLightingActions } from "../../routes/scenes";
-import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, parseDailyRoomLighting, sameConsumerSchedule, sameAutomationRevision, describeScheduledAutomation } from "../../services/consumerAutomationProposal";
+import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, implicitRecurringRoomLighting, parseDailyRoomLighting, sameConsumerSchedule, sameAutomationRevision, describeScheduledAutomation } from "../../services/consumerAutomationProposal";
 export const automationLifecycleCapabilityKey="automations.lifecycle.confirmed";
 export function parseAutomationLifecycle(message:string){
  const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+(.+?)|(.+?)\s+automation)[.!]?$/i);
@@ -33,13 +33,14 @@ function result(status:DomainResult["status"],answer:string):DomainResult{return
 async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null=null):Promise<DomainResult>{
  const s=scope(context);
  if(!s)return result("permission_restricted","Select an authorized home first.");
+ const message=pending?String(pending.metadata.original_message||""):String(context.input.message||"");
+ const roomLighting=parseDailyRoomLighting(message);
+ if(!roomLighting && implicitRecurringRoomLighting(message))return result("answered","Nothing was saved or switched. For example, say “Switch off the living room lights every night at 10 PM.” If you need a condition or a different repeat pattern, set it up in Automations.");
  let authority;
  try{authority=await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return result("permission_restricted","Current device control permission could not be verified.");}
  const {data:rows,error}=await supabaseAdmin.from("devices").select("*").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(501);
  if(error||!rows?.length||rows.length>500)return result("unavailable","Could not verify the complete device inventory for this home.");
  const data=rows.filter(d=>!isTechnicalDeviceHiddenFromResidents(d));
- const message=pending?String(pending.metadata.original_message||""):String(context.input.message||"");
- const roomLighting=parseDailyRoomLighting(message);
  const suppliedContext=context.input.context as Record<string,unknown>|null|undefined;
  const hint=String(suppliedContext?.timezone||"").trim();
  const explicit=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
@@ -70,7 +71,7 @@ async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null
        if(!choices.length)return result("answered","No verified power channels are available for this device. Nothing was saved.");
        if(!selectedId){
          const next=await workflowService.update(pending,{unresolved_inputs:["channels"],metadata:{...pending.metadata,selected_device_id:selected.id,channel_codes:choices.map(x=>x.code)}});
-         return clarification(next,"Which channels of "+selected.label+" control the living room lights? Choose the exact channel or say All listed channels only if every listed channel controls lighting. Your daily schedule at "+roomLighting.local_time+" ("+zone+") is retained. Available channels: "+choices.map(x=>x.name+" ("+x.code.replace(/^switch_/,"Channel ")+")").join(", ")+".",[...choices.map(x=>x.code+" — "+x.name),"All listed channels"]);
+         return clarification(next,"Which channels of "+selected.label+" control the lights in "+matched[0].name+"? Choose the exact channel or say All listed channels only if every listed channel controls lighting. Your daily schedule at "+roomLighting.local_time+" ("+zone+") is retained. Available channels: "+choices.map(x=>x.name+" ("+x.code.replace(/^switch_/,"Channel ")+")").join(", ")+".",[...choices.map(x=>x.code+" — "+x.name),"All listed channels"]);
        }
        const answer=String(context.input.message||"").trim();
        const offeredCodes=Array.isArray(pending.metadata.channel_codes)?pending.metadata.channel_codes:[];

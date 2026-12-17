@@ -61,3 +61,123 @@ for(const [input,expected] of [["7pm","19:00"],["7 AM","07:00"],["12 AM","00:00"
 for(const input of ["7","19","0 PM","13 PM","7:60 PM","7 PM and turn off the AC"])assert.equal(parseDailyRoomLighting(wholeHour.replace("7 PM",input)),null,input);
 assert.equal(parseDailyRoomLighting(wholeHour.replace("7 PM","7 PM Africa/Lagos")).timezone,"Africa/Lagos");
 console.log("PASS natural whole-hour schedules, ambiguous-time rejection and timezone retention");
+
+const {implicitRecurringRoomLighting}=require("../dist/services/consumerAutomationProposal.js");
+// This fixture exercises the conversation capability, not its background jobs.
+for(const worker of ["intentWorker","intentDlqWorker"]){
+ const workerPath=require.resolve(`../dist/workers/${worker}.js`);
+ require.cache[workerPath]={id:workerPath,filename:workerPath,loaded:true,exports:{}};
+}
+const {buildConsumerAutomationLifecycleCapability}=require("../dist/oyi-core/capabilities/ConsumerAutomationLifecycleCapability.js");
+const {supabaseAdmin}=require("../dist/supabase/supabaseClient.js");
+const natural=[
+ "Make sure the living room lights go off every night at 10 pm",
+ "Switch off the living room lights every night at 10 pm",
+ "Every night at 10 pm, turn off the living room lights",
+ "Could you please turn the living room lights off every night at 10 pm?",
+ "Please turn off the living room lights at 10 pm each night"
+];
+const capability=buildConsumerAutomationLifecycleCapability();
+for(const input of natural){
+ const frame=parseSemanticFrame(input,"consumer");
+ assert.equal(frame.operation,"automation.create",input);
+ assert.equal(frame.mutationIntent,true,input);
+ assert.equal(capability.supports(frame),true,input);
+ assert.deepEqual(parseDailyRoomLighting(input),{room:"living room",desired:false,local_time:"22:00",timezone:null},input);
+}
+assert.equal(parseSemanticFrame(natural[1],"facility").operation,"device.power.off");
+assert.equal(parseSemanticFrame("Switch off the living room light","consumer").operation,"device.power.off");
+assert.equal(implicitRecurringRoomLighting("What time do the living room lights go off each night?"),false);
+const unsafe=[
+ "Switch off the living room lights every night at 10",
+ "Switch off the living room lights every night at 10 pm unless someone is home",
+ "Switch off the living room lights every night at 10 pm and turn on the AC",
+ "Switch off the living room lights every Friday at 10 pm",
+ "Switch off the living room and dining room lights every night at 10 pm",
+ "Switch off the living room lights every night at 11:99 pm",
+];
+let reads=0;
+const realFrom=supabaseAdmin.from;
+supabaseAdmin.from=()=>{reads++;throw Error("Unsupported instructions must not reach storage or dispatch");};
+try{
+ for(const input of unsafe){
+  const frame=parseSemanticFrame(input,"consumer");
+  assert.equal(frame.operation,"automation.create",input);
+  assert.equal(parseDailyRoomLighting(input),null,input);
+  const result=await capability.createDraft({input:{surface:"consumer",message:input},actor:{id:"actor"},oisContext:{actor_id:"actor",home_id:"home",estate_id:"estate"},resolvedTurn:{semantic_frame:frame}});
+  assert.equal(result.status,"answered",input);
+  assert.match(result.answer,/Nothing was saved or switched/,input);
+  assert.equal(result.actions?.length||0,0,input);
+ }
+ assert.equal(reads,0);
+}finally{supabaseAdmin.from=realFrom;}
+console.log("PASS Consumer recurring everyday wording, approval routing and ambiguous instruction no-op");
+
+// Exercise the real creation draft from resident wording through review.
+// All state and providers are fixtures; this path must not dispatch or save a rule.
+const authorityMod=require("../dist/services/consumerAutomationAuthority.js");
+const sceneRoutes=require("../dist/routes/scenes.js");
+const {workflowService,actionService}=require("../dist/oyi-core/workflows/defaultWorkflowActionServices.js");
+const originalAuthority=authorityMod.resolveConsumerAutomationAuthority;
+const originalResolve=sceneRoutes.resolveRoomLightingActions;
+const originalCreateWorkflow=workflowService.create;
+const originalAttach=workflowService.attachAction;
+const originalCreateAction=actionService.create;
+const fixtureDevice={id:"switch-1",name:"Living room wall switch",room_id:"living",category:"switch"};
+let pendingAction=null;
+try{
+ authorityMod.resolveConsumerAutomationAuthority=async scope=>{
+  assert.deepEqual(scope,{created_by:"actor",home_id:"home",estate_id:"estate"});
+  return {req:{}};
+ };
+ sceneRoutes.resolveRoomLightingActions=async (_req,devices,desired)=>{
+  assert.deepEqual(devices,[fixtureDevice]);
+  assert.equal(desired,false);
+  return [{device_id:"switch-1",command:{switch:false}}];
+ };
+ supabaseAdmin.from=table=>{
+  assert.ok(["rooms","devices"].includes(table),table);
+  const scope={};
+  return {
+   select(){return this;},
+   eq(k,v){scope[k]=v;return this;},
+   limit(max){
+    assert.equal(max,501);
+    assert.deepEqual(scope,{home_id:"home",estate_id:"estate"});
+    return Promise.resolve({data:table==="rooms"?[{id:"living",name:"Living Room"}]:[fixtureDevice]});
+   }
+  };
+ };
+ workflowService.create=async (_turn,status)=>{
+  assert.equal(status,"awaiting_approval");
+  return {workflow_id:"fixture-workflow",expires_at:"2030-01-01T00:00:00Z"};
+ };
+ actionService.create=async input=>{
+  pendingAction=input;
+  return {workflow_id:"fixture-workflow",action_id:"fixture-action"};
+ };
+ workflowService.attachAction=async (workflow,id)=>{
+  assert.equal(workflow.workflow_id,"fixture-workflow");
+  assert.equal(id,"fixture-action");
+ };
+ const message=natural[0];
+ const frame=parseSemanticFrame(message,"consumer");
+ const draft=await capability.createDraft({input:{surface:"consumer",message,context:{timezone:"Africa/Lagos"}},actor:{id:"actor"},oisContext:{actor_id:"actor",home_id:"home",estate_id:"estate"},resolvedTurn:{semantic_frame:frame}});
+ assert.equal(draft.status,"awaiting_confirmation");
+ assert.equal(pendingAction.requestedOperation,"automation.create");
+ assert.equal(pendingAction.target.home_id,"home");
+ assert.deepEqual(pendingAction.requestedState.trigger,{type:"schedule",schedule_type:"daily",local_time:"22:00",timezone:"Africa/Lagos"});
+ assert.deepEqual(pendingAction.requestedState.actions,[{device_id:"switch-1",command:{switch:false}}]);
+ assert.deepEqual(draft.actions.map(a=>a.action_type),["approval","cancel"]);
+ assert.match(draft.answer,/Every day at 10:00 PM/);
+ assert.match(draft.answer,/No device will be operated now/);
+ assert.doesNotMatch(draft.answer,/[{}]|fixture-action/);
+}finally{
+ supabaseAdmin.from=realFrom;
+ authorityMod.resolveConsumerAutomationAuthority=originalAuthority;
+ sceneRoutes.resolveRoomLightingActions=originalResolve;
+ workflowService.create=originalCreateWorkflow;
+ workflowService.attachAction=originalAttach;
+ actionService.create=originalCreateAction;
+}
+console.log("PASS recurring resident request builds a truthful approval card without activating any rule");
