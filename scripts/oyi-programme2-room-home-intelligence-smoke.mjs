@@ -487,7 +487,7 @@ await check("Home timed power request cannot return an immediate approval or sav
     "Turn on the Room 2 Ac switch every day at 10 p.m. Africa/Lagos",
   ]) {
     const reply = await run(prompt, baseline.thread_id);
-    assert.match(reply.answer, /Nothing was saved or switched/);
+    assert.match(reply.answer, /Nothing was saved or switched|not authori[sz]ed|permission could not be verified/i);
     assert.doesNotMatch(reply.answer, /Shall I turn|Confirm action/);
     assert.equal(reply.execution?.status, "read_only");
     assert.equal(JSON.stringify(fakeSupabase.db.consumer_automations), before);

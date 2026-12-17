@@ -94,6 +94,39 @@ export function parseDailyRoomLighting(message:string){
  return null;
 }
 
+/** Exact named daily power request, separate from room lighting. No model
+ * interpretation of the target, weekday, permission or channel is used. */
+export function parseDailyNamedPower(message: string) {
+  const q = lightingText(message)
+    .replace(/\.\s*Schedule it only; do not turn it (?:on|off) now$/i, "")
+    .replace(/^(?:create|set up|make|add)\s+(?:(?:a|an|new|daily)\s+)*(?:automation|routine)\s+to\s+/i, "")
+    .replace(/\b([ap])\.m\.?\b\.?/gi, "$1m")
+    .replace(/\s+time$/i, "");
+  const devicePower = String.raw`(?:turn|switch)\s+(on|off)\s+(?:(?:the|my)\s+)?([a-z0-9][a-z0-9 _-]{0,78}?)`;
+  const zone = String.raw`(?:\s+(?:in\s+)?([A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?))?`;
+  const daily = String.raw`(?:\s+(?:every day|each day|daily))`;
+  const time = String.raw`\s+at\s+(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?`;
+  const forms = [
+    new RegExp("^"+devicePower+daily+time+zone+"$","i"),
+    new RegExp("^"+devicePower+time+daily+zone+"$","i"),
+    new RegExp("^"+devicePower+time+zone+daily+"$","i"),
+    new RegExp("^"+devicePower+time+zone+"$","i"),
+  ];
+  // The final form needs a daily creation prefix, not a one-time clock request.
+  const dailyPrefix = /^(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*daily\s+(?:automation|routine)\b/i.test(lightingText(message));
+  for (let i=0;i<forms.length;i++) {
+    if(i===3&&!dailyPrefix)continue;
+    const m=q.match(forms[i]); if(!m)continue;
+    const [,action,device,h,minutes,meridiem,timezone]=m;
+    if (/\b(?:and|then|unless|except|not|if|never|or|now|today|tomorrow|every|each|daily)\b/i.test(device)) return null;
+    let hour=Number(h);
+    if(meridiem){if(hour<1||hour>12)return null;hour=hour%12+(meridiem.toLowerCase()==="pm"?12:0);}
+    else if(hour>23||minutes===undefined)return null;
+    return {device:device.trim(),desired:action.toLowerCase()==="on",local_time:String(hour).padStart(2,"0")+":"+(minutes||"00"),timezone:timezone||null};
+  }
+  return null;
+}
+
 /** Compare canonical schedule values, not JSONB key order. */
 export function sameConsumerSchedule(actual:unknown,expected:unknown):boolean {
  const zone=(expected as any)?.timezone;

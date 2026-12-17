@@ -536,7 +536,7 @@ export async function resolveRoomLightingActions(req:any, devices:any[], desired
   return canonicalizeSceneActions(req,actions);
 }
 
-async function canonicalizeSceneAction(req: any, action: CleanSceneAction, index: number): Promise<CanonicalSceneAction> {
+async function canonicalizeSceneAction(req: any, action: CleanSceneAction, index: number, requireSingleRelay = false): Promise<CanonicalSceneAction> {
   const scope = activeScope(req);
   const [submittedKey, submittedValue] = commandEntries(action.command)[0] || [];
   logger.info("scene_action_validation_started", {
@@ -602,6 +602,12 @@ async function canonicalizeSceneAction(req: any, action: CleanSceneAction, index
     return error;
   };
 
+  if (requireSingleRelay && (family !== "switch" || channels.length !== 1 ||
+    !/^switch(?:_[1-9][0-9]*)?$/.test(channels[0].code) ||
+    !capabilityCodes.has(channels[0].code.toLowerCase()) || typeof rawValue !== "boolean")) {
+    throw fail(sceneActionError("This device has no verified single controllable switch channel.", 422, "scheduled_single_relay_unavailable", errorContext));
+  }
+
   if (family === "lock") throw fail(sceneActionError("Lock actions are unavailable in scenes for safety.", 422, "lock_scene_action_blocked", errorContext));
   if (family === "ir") throw fail(sceneActionError("TV and IR remote actions are not enabled for scenes in this phase.", 422, "ir_scene_action_blocked", errorContext));
 
@@ -663,6 +669,10 @@ async function canonicalizeSceneAction(req: any, action: CleanSceneAction, index
   }
 
   throw fail(sceneActionError("This device is not supported by scenes yet.", 422, "unsupported_scene_device", errorContext));
+}
+
+export async function resolveNamedScheduledRelay(req: any, deviceId: string, desired: boolean): Promise<CanonicalSceneAction> {
+  return canonicalizeSceneAction(req, {device_id: deviceId, command: {switch: desired}}, 0, true);
 }
 
 export async function canonicalizeSceneActions(req: any, actions: CleanSceneAction[]) {
