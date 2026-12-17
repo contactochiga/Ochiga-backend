@@ -1025,7 +1025,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
           return { status: "unavailable", answer: "Community updates are unavailable right now. I did not treat that as no announcements.", presentation_policy: resultPresentation("text") };
         }
         const prompt=context.input.message || "";
-        const presentation=buildCommunityPostPresentation(facts,prompt);
+        const presentation=buildCommunityPostPresentation(facts,prompt,{naturalExcerpt:context.input.surface==="consumer"});
         if(presentation.blocks.length){
           const resultSet=buildResultSetContext({domain:"community",capabilityKey:"community.latest.read",operation:presentation.facts.length===1?"inspect":"list",facts:presentation.facts,contract:{conversation_request_id:context.resolvedTurn.request_id,thread_id:context.input.thread_id || null,temporal_scope:requestContract(context).temporal_scope},message:prompt});
           return {status:"answered",answer:presentation.answer || "Community updates",blocks:presentation.blocks,presentation_policy:{...resultPresentation("list"),allowed_supporting_blocks:["text","list","community_post"]},metadata:{result_set:resultSet}};

@@ -155,7 +155,14 @@ export async function loadMaintenanceRequestFacts(
     const { data, error } = await query;
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];
-    const assigneeIds = [...new Set(rows.map((row: any) => text(row.assigned_to)).filter(Boolean))];
+    // Old Consumer rows may contain a display label instead of a user UUID.
+    // One such row must not invalidate the lookup for every other assignment.
+    const assigneeKey = (value: unknown) => {
+      const stored = text(value);
+      if (input.surface !== "consumer") return stored;
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stored) ? stored.toLowerCase() : "";
+    };
+    const assigneeIds = [...new Set(rows.map((row: any) => assigneeKey(row.assigned_to)).filter(Boolean))];
     const verified = new Map<string, Record<string, unknown>>();
     let professionalEvidenceUnavailable = false;
     try {
@@ -177,7 +184,14 @@ export async function loadMaintenanceRequestFacts(
       verified.clear();
       logger.warn("conversation_maintenance_professional_evidence_load_failed", { ...diagnosticBase, error });
     }
-    const facts = rows.map((row: any) => maintenanceFromRow({ ...row, assigned_professional: verified.get(text(row.assigned_to)) || null, assigned_professional_evidence_unavailable: Boolean(text(row.assigned_to)) && professionalEvidenceUnavailable }, scope));
+    const facts = rows.map((row: any) => {
+      const key = assigneeKey(row.assigned_to);
+      return maintenanceFromRow({
+        ...row,
+        assigned_professional: verified.get(key) || null,
+        assigned_professional_evidence_unavailable: Boolean(text(row.assigned_to)) && (!key || professionalEvidenceUnavailable),
+      }, scope);
+    });
     logger.info("oyi_maintenance_request_evidence_loaded", {
       ...diagnosticBase,
       query_row_count: rows.length,

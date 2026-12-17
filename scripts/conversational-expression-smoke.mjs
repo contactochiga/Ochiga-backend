@@ -294,4 +294,11 @@ assert.deepEqual(buildCommunityPostPresentation([imageOnly,videoOnly],"Show comm
 const datedNotices=[{...namedNotice,occurred_at:"2026-06-01T00:00:00Z"},{...post("New official notice",true),occurred_at:"2026-12-01T00:00:00Z"},{...posts[1],occurred_at:"2026-12-02T00:00:00Z"}];
 assert.equal(buildCommunityPostPresentation(datedNotices,"Summarize the latest community announcement").facts[0].object.canonical_id,"New official notice");
 assert.equal(buildCommunityPostPresentation(datedNotices,"Summarize the latest community announcement").facts.length,1);
+const welcomeBody = "Welcome to the Oyi Community! This is a space to meet your neighbours, share updates, and get involved.";
+const clipped = {...post("welcome",false), value:{...post("welcome",false).value,title:welcomeBody.slice(0,75),body:welcomeBody}};
+const welcome = buildCommunityPostPresentation([clipped], "Show the latest community post", {naturalExcerpt:true});
+assert.equal(welcome.answer, "Community post: Welcome to the Oyi Community!");
+assert.equal(welcome.blocks[0].title,clipped.value.title);
+assert.equal(welcome.blocks[0].body,welcomeBody);
+assert.equal(buildCommunityPostPresentation([namedNotice],"Show announcements",{naturalExcerpt:true}).answer,"Official update: Water shutdown notice.");
 console.log("Community media and latest official summary regressions passed");

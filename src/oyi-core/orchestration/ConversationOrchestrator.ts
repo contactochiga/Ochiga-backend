@@ -12,6 +12,7 @@ import type { CanonicalTruth, ConversationBuilderKey } from "../contracts/canoni
 import type { DomainResult } from "../contracts/domainResult";
 import type { ResolvedTurn } from "../contracts/resolvedTurn";
 import { parseSemanticFrame } from "../interpretation/SemanticFrameParser";
+import { applyConsumerStatusQuestion } from "../interpretation/consumerStatusQuestions";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import type { CanonicalIntent, IntelligenceRequestContract, OperationClass, ScopeMode } from "../interpretation/conversationIntentRouting";
 import { ConversationTracer } from "../observability/ConversationTracer";
@@ -3649,7 +3650,7 @@ export class ConversationOrchestrator {
   private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     context = await assembleGovernedContext(context);
     ensureRegistered();
-    const parsedFrame = parseSemanticFrame(context.input.message);
+    const parsedFrame = applyConsumerStatusQuestion(context.input, parseSemanticFrame(context.input.message));
     const planReview = context.input.surface === "office_internal" && normalizePlanReviewContext((context.input.context as any)?.plan_review_context);
     const automationSuggestion = Boolean((context.input.context as any)?.automation_suggestion_context);
     // Explicit read-only host request; still passes the normal capability

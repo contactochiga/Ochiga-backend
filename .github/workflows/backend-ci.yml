@@ -93,6 +93,11 @@ jobs:
       - name: Run Oyi runtime smoke
         run: npm run smoke:oyi-runtime
 
+      - name: Check Consumer answer quality
+        run: |
+          node scripts/oyi-programme2-room-home-intelligence-smoke.mjs
+          node scripts/conversational-expression-smoke.mjs
+
       - name: Build isolated regression runtime
         run: npm run build
 
