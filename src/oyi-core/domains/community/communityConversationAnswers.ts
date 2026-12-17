@@ -146,8 +146,24 @@ export function buildCommunitySelectedAnswer(facts: IntelligenceFact[], prompt: 
  return (v.is_official?"Management update":"Community post")+" — "+title+": "+(body||"No further written details were provided.")+" I can only confirm what the post states.";
 }
 
+// A resident post can use an automatically cut prefix of the body as its
+// stored title. Use an original sentence or a whole-word excerpt in speech;
+// retain the original title and body in the rich card.
+function spokenCommunityTitle(title: string, body: string, useExcerpt: boolean): string {
+  const cleanedTitle = title.replace(/\s+/g, " ").trim();
+  const source = communityBody(body).replace(/\s+/g, " ").trim();
+  if (!useExcerpt || !source || (cleanedTitle !== "Community update" && cleanedTitle && !source.startsWith(cleanedTitle))) {
+    return cleanedTitle || "Community update";
+  }
+  const sentence = source.match(/^.{1,140}?[.!?](?=\s|$)/)?.[0];
+  if (sentence && !/https?:/i.test(sentence)) return sentence;
+  const excerpt = source.slice(0, 140).replace(/https?:\/\/\S*/gi, "").trim();
+  if (source.length <= 140) return excerpt || "Community update";
+  return (excerpt.replace(/\s+\S*$/, "").trim() || "Community update") + "…";
+}
+
 /** A bounded, original-content presentation. References, not media URLs. */
-export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt: string) {
+export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt: string, options: { naturalExcerpt?: boolean } = {}) {
   const confirmed=facts.filter(f=>f.truth_state==="confirmed"&&f.fact_type==="community_post");
   const officialOnly=/\b(?:announcements?|notices?|official (?:updates?|posts?)|management (?:updates?|posts?)|facility (?:updates?|posts?))\b/i.test(prompt);
   const mediaOnly=/\b(?:photos?|pictures?|images?|videos?|media)\b/i.test(prompt);
@@ -166,11 +182,12 @@ export function buildCommunityPostPresentation(facts: IntelligenceFact[], prompt
   });
   // Keep the spoken/text fallback meaningful even when rich cards are not rendered.
   // Only name the displayed records; do not duplicate their body or media.
-  const titles=blocks.map(block=>block.title||"Community update").join("; ");
+  const titles=blocks.map(block=>spokenCommunityTitle(block.title,block.body,options.naturalExcerpt===true)).join("; ");
+  const stop = options.naturalExcerpt && /[.!?…]$/.test(titles) ? "" : ".";
   const answer=blocks.length===1
-    ? (blocks[0].official?"Official update: ":"Community post: ")+titles+"."
+    ? (blocks[0].official?"Official update: ":"Community post: ")+titles+stop
     : blocks.length>1
-      ? "Here are "+blocks.length+" "+(officialOnly?"official updates":"community posts")+(eligible.length>blocks.length?" from "+eligible.length+" matching records":"")+": "+titles+"."
+      ? "Here are "+blocks.length+" "+(officialOnly?"official updates":"community posts")+(eligible.length>blocks.length?" from "+eligible.length+" matching records":"")+": "+titles+stop
       : null;
   return {facts:shown,blocks,answer};
 }

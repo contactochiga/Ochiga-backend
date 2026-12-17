@@ -1,3 +1,4 @@
+import { isActiveDeviceQuestion, isContextStatusQuestion } from "../interpretation/consumerStatusQuestions";
 import { explicitDeviceStatusQuestion } from "../interpretation/SemanticFrameParser";
 import { resolveMaintenanceCandidate } from "../domains/maintenance/maintenanceTargetResolver";
 import type {
@@ -244,6 +245,33 @@ export function buildCommandOutcomeAnswer(command: Record<string, unknown> | nul
   }
 }
 
+function buildActiveDeviceSnapshot(facts: IntelligenceFact[]): string {
+  const fresh = facts.filter(fact => fact.truth_state === "confirmed");
+  const online = fresh.filter(fact => recordOf(fact.value).availability === "online");
+  const offline = fresh.filter(fact => recordOf(fact.value).availability === "offline");
+  const switchedOn = fresh.filter(fact => recordOf(fact.value).operating_state === true);
+  const switchKnown = fresh.filter(fact => typeof recordOf(fact.value).operating_state === "boolean").length;
+  const availabilityUnknown = facts.length - online.length - offline.length;
+  const switchUnknown = facts.length - switchKnown;
+  const names = (rows: IntelligenceFact[]) => {
+    const listed = rows.slice(0, 4).map(fact => fact.object?.label || "Unnamed device").join(", ");
+    return rows.length ? `: ${listed}${rows.length > 4 ? ` and ${rows.length - 4} more` : ""}` : "";
+  };
+  const lines = [
+    `Switched on (${switchedOn.length})${names(switchedOn)}.`,
+    `Online (${online.length})${names(online)}.`,
+  ];
+  if (offline.length) lines.push(`Offline (${offline.length})${names(offline)}.`);
+  if (availabilityUnknown) lines.push(`I can’t confirm connectivity for ${availabilityUnknown} ${availabilityUnknown === 1 ? "device" : "devices"}.`);
+  if (switchUnknown) lines.push(`Switch state isn’t confirmed for ${switchUnknown} ${switchUnknown === 1 ? "device" : "devices"}.`);
+  lines.push("Online means connected, not necessarily switched on. A switch reading doesn’t confirm that the appliance itself is running.");
+  return lines.join("\n");
+}
+
+function wantsConsumerDeviceSnapshot(contract: IntelligenceRequestContract | undefined, message: string) {
+  return contract?.surface === "consumer" && (isActiveDeviceQuestion(message) || isContextStatusQuestion(message));
+}
+
 export function requestedSwitchState(message: string): boolean | null {
   const m = text(message);
   if (/\b(?:online|offline)\b/i.test(m)) return null;
@@ -261,6 +289,7 @@ export function buildDeviceAvailabilityInventoryAnswer(facts: IntelligenceFact[]
       ? "No devices were returned for this room in the authorised inventory."
       : "No devices were returned for this home in the authorised inventory.";
   }
+  if (wantsConsumerDeviceSnapshot(contract, message)) return buildActiveDeviceSnapshot(availabilityFacts);
   const named = explicitDeviceStatusQuestion(message);
   if (named) {
     const norm = (v: unknown) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -563,7 +592,7 @@ export function tableBlockForContract(contract: IntelligenceRequestContract, fac
     target: contract.target.label || contract.target.canonical_id || null,
   };
   if (contract.intent === "device_availability_inventory") {
-    if (requestedSwitchState(message) !== null) return null;
+    if (requestedSwitchState(message) !== null || wantsConsumerDeviceSnapshot(contract, message)) return null;
     const rows = deviceAvailabilityRows(facts)
       .filter((row) => /\bonline\b/i.test(message) && !/\boffline\b/i.test(message) ? row.status === "online" : contract.scope_mode === "room_scope" || row.status !== "online")
       .slice(0, 20);

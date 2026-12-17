@@ -43,15 +43,45 @@ export function buildPausedConsumerAutomationProposal(input:unknown, devices:Rea
   return {name,surface:"consumer" as const,enabled:false,trigger,condition:{},actions:[{device_id:action.device_id,command:{[entries[0][0]]:entries[0][1]}}]};
 }
 
-/** Strict deterministic parser for daily lighting requests. Unsupported language
- * is left to clarification; never silently discard conditions or other actions. */
+const courtesy=/^(?:oyi[,:]?\s*)?(?:(?:please\s+)|(?:(?:can|could|would) you\s+)){0,2}/i;
+const roomLights=String.raw`(?:all\s+)?(?:my\s+|the\s+)?([a-z][a-z0-9 -]{0,60}?)\s+lights?`;
+const repeat=String.raw`(?:every (?:day|night|morning|evening)|each (?:day|night|morning|evening)|daily|nightly)`;
+const clock=String.raw`(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?(?:\s+(?:in\s+)?([A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?))?`;
+const verbFirst=new RegExp(String.raw`^(?:turn|switch)\s+(on|off)\s+`+roomLights+"$","i");
+const targetFirst=new RegExp(String.raw`^(?:turn|switch|make sure)\s+`+roomLights+String.raw`\s+(?:go(?:es)?\s+)?(on|off)$`,"i");
+
+function lightingText(message:string) { return message.trim().replace(courtesy,"").replace(/[.!?]$/,"").trim(); }
+
+/** A recurring lighting instruction is never an immediate device command, even
+ * when its time/conditions cannot be safely converted into a daily schedule. */
+export function implicitRecurringRoomLighting(message:string):boolean{
+ const q=lightingText(message);
+ return /^(?:(?:every|each)\s+[^,]{1,45},?\s+|(?:daily|nightly)[,\s]+)?(?:turn\s|switch\s|make sure\s)/i.test(q) &&
+  /\blights?\b/i.test(q) &&
+  /\b(?:every|each)\s+(?:day|night|morning|evening|week|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b|\b(?:daily|nightly|weekly|weekdays|weekends)\b/i.test(q);
+}
+
+/** Supported daily room-light instructions produce a proposal, never an action.
+ * Extra conditions/commands are not discarded or passed to the model fallback. */
 export function parseDailyRoomLighting(message:string){
- const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*(?:automation|routine)\s+to\s+(?:turn|switch)\s+(on|off)\s+(?:all\s+)?(?:my\s+|the\s+)?([a-z][a-z0-9 -]{0,60}?)\s+lights?\s+(?:every day|daily)\s+at\s+(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?(?:\s+(?:in\s+)?([A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?))?[.!]?$/i);
- if(!m)return null;
- let hour=Number(m[3]);const meridiem=m[5]?.toLowerCase();
- if(meridiem){if(hour<1||hour>12)return null;hour=hour%12+(meridiem==="pm"?12:0);}
- else if(hour>23||m[4]===undefined)return null;
- return {room:m[2].trim(),desired:m[1].toLowerCase()==="on",local_time:String(hour).padStart(2,"0")+":"+(m[4]||"00"),timezone:m[6]||null};
+ const q=lightingText(message).replace(/^(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*(?:automation|routine)\s+to\s+/i,"");
+ const forms=[
+  {pattern:new RegExp(String.raw`^(.+?)\s+`+repeat+String.raw`\s+at\s+`+clock+"$","i"), action:1, hours:2},
+  {pattern:new RegExp(String.raw`^(.+?)\s+at\s+`+clock+String.raw`\s+`+repeat+"$","i"), action:1,hours:2},
+  {pattern:new RegExp("^"+repeat+String.raw`\s+at\s+`+clock+String.raw`\s*,?\s+(.+)$`,"i"), action:5,hours:1},
+ ];
+ for(const {pattern,action,hours} of forms){
+  const m=q.match(pattern);if(!m) continue;
+  const v=m[action].match(verbFirst),t=m[action].match(targetFirst);
+  if(!v&&!t)continue;
+  const room=(v?.[2]||t![1]).trim(),desired=(v?.[1]||t![2]).toLowerCase()==="on";
+  if(/\b(?:and|then|unless|except|not|if|never)\b/i.test(room))return null;
+  let hour=Number(m[hours]);const meridiem=m[hours+2]?.toLowerCase();
+  if(meridiem){if(hour<1||hour>12)return null;hour=hour%12+(meridiem==="pm"?12:0);}
+  else if(hour>23||m[hours+1]===undefined)return null;
+  return {room,desired,local_time:String(hour).padStart(2,"0")+":"+(m[hours+1]||"00"),timezone:m[hours+3]||null};
+ }
+ return null;
 }
 
 /** Compare canonical schedule values, not JSONB key order. */
