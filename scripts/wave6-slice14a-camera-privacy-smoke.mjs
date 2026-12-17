@@ -6,11 +6,11 @@ process.env.APP_JWT_SECRET = 'slice14a-local-fixture-secret';
 process.env.SUPABASE_URL = 'http://127.0.0.1:1';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-only';
 const stub = (file, exports) => { const id = require.resolve(file); require.cache[id] = { id, filename: id, loaded: true, exports }; };
-let db, queries, writes, deliveries, fetches;
+let db, queries, writes, deliveries, fetches, notificationPolicy;
 const A='aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', B='bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb', C='cccccccc-cccc-4ccc-cccc-cccccccccccc', X='dddddddd-dddd-4ddd-dddd-dddddddddddd';
 const now='2026-09-24T10:00:00.000Z';
 function reset() {
-  queries=[]; writes=[]; deliveries=[]; fetches=[];
+  queries=[]; writes=[]; deliveries=[]; fetches=[]; notificationPolicy=null;
   db={
     facility_cameras:[
       {id:A,estate_id:'estate-a',home_id:'home-a',privacy_scope:'home',metadata:{home_id:'home-b',privacy_scope:'home',frame_freshness_at:now,office_allowed_user_ids:['b']},edge_node_id:'edge-a',updated_at:now,status:'online',name:'Private A',edge_hls_url:'https://edge.example/api/stream.m3u8?src=A'},
@@ -56,7 +56,7 @@ stub('../dist/core/foundation/audit.js',{emitAuditEvent:async()=>{}});
 stub('../dist/intelligence-core/index.js',{normalizeIntelligenceEvent:x=>x,publishIntelligenceEvent:async()=>({ok:true}),publishSourceIntelligenceEvent:async()=>({ok:true})});
 stub('../dist/oyi-core/service.js',{oyiCoreRuntime:{decorateRealtimePayload:()=>({})}});
 stub('../dist/oyi-core/ingress/canonicalSignalIngress.js',{submitCanonicalSignal:async()=>({})});
-stub('../dist/services/notificationPolicyService.js',{decideNotification:async()=>null,recordNotificationDecision:async()=>{}});
+stub('../dist/services/notificationPolicyService.js',{decideNotification:async()=>notificationPolicy,recordNotificationDecision:async()=>{}});
 stub('../dist/services/PushNotificationService.js',{PushNotificationService:{sendToUsers:async(ids)=>deliveries.push(...ids)}});
 const policy=require('../dist/modules/cameras/cameraAccess.policy.js');
 const playback=require('../dist/modules/cameras/cameraPlayback.service.js');
@@ -160,11 +160,23 @@ await test('realtime never broadcasts camera payload to estate; only eligible so
   await emitSignal({type:'camera.event',metadata:{camera_id:'orphan'}});assert.equal(received.length,0);
 });
 await test('notification fan-out filters before insertion/push; common operational audience preserved',async()=>{
+  notificationPolicy={key:'camera.fixture',category:'security',decision:'critical_push',reason:'fixture_explicit_push'};
   await NotificationService.sendToEstate('estate-a',{type:'security',title:'Camera',message:'Protected',payload:{camera_id:A}});
   assert.deepEqual(db.notifications.map(n=>n.user_id).sort(),['a','admin']);assert.deepEqual(deliveries.sort(),['a','admin']);
   db.notifications=[];deliveries=[];
   await NotificationService.sendToEstate('estate-a',{type:'security',title:'Common',message:'Common',payload:{cameraId:C}});
   assert.deepEqual(db.notifications.map(n=>n.user_id).sort(),['admin','fm','security']);
+  assert.deepEqual(deliveries.sort(),['admin','fm','security']);
+});
+await test('unavailable notification policy preserves scoped in-app alerts and withholds push',async()=>{
+  await NotificationService.sendToEstate('estate-a',{type:'security',title:'Camera',message:'Protected',payload:{camera_id:A}});
+  assert.deepEqual(db.notifications.map(n=>n.user_id).sort(),['a','admin']);
+  for (const row of db.notifications) {
+    assert.equal(row.payload.delivery_channel,'in_app');
+    assert.equal(row.payload.notification_reason,'policy_unavailable');
+    assert.equal(row.payload.push_ready,false);
+  }
+  assert.deepEqual(deliveries,[]);
 });
 await test('10/50/100 camera notification batches use four scope queries, no per-camera lookup',async()=>{
   for(const n of [10,50,100]){queries=[];db.facility_cameras=Array.from({length:n},(_,i)=>({...db.facility_cameras[0],id:'batch-'+i}));const rows=db.facility_cameras.flatMap(c=>[{user_id:'a',payload:{camera_id:c.id}},{user_id:'b',payload:{camera_id:c.id}}]);const filtered=await audience.filterCameraNotificationRows(rows);assert.equal(filtered.length,n);assert.equal(queries.length,4);}

@@ -72,6 +72,16 @@ function recordOfValue(fact: IntelligenceFact) {
   return recordOf(fact.value);
 }
 
+export function buildElectricityAccountAnswer(facts: IntelligenceFact[], bills: boolean) {
+  const account = facts.find((fact) => fact.truth_state === "confirmed" && recordOfValue(fact).service_key === "utility_token");
+  const value = account ? recordOfValue(account) : null;
+  const accountText = !value ? "I do not see a registered electricity account for this home." : value.active ?
+    "The electricity account is active and linked." : !value.enabled ? "Electricity service is not enabled for this home." : !value.linked ?
+    "Electricity service is enabled, but I could not verify a linked account." : "The electricity account is linked, but I could not confirm it is active.";
+  if (bills) return accountText + " I can’t verify a current electricity bill or amount due from account status. Check Wallet → Bills & Dues or confirm with Facility.";
+  return accountText + " This does not confirm live meter readings or remaining credit.";
+}
+
 export function buildUtilityActiveAnswer(facts: IntelligenceFact[]) {
   if (!facts.length) return "I do not see any registered utility accounts for this scope.";
   const active = facts.filter((fact) => Boolean(recordOfValue(fact).active));

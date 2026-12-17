@@ -3,6 +3,7 @@ export type ProviderErrorClassification =
   | "device_not_linked"
   | "integration_expired"
   | "provider_unavailable"
+  | "quota_exhausted"
   | "rate_limited"
   | "authentication_failed"
   | "unknown_provider_error";
@@ -105,7 +106,10 @@ export function classifyProviderError(error: unknown, context: ProviderErrorCont
   const operation = text(context.operation || details.operation) || null;
   let classification: ProviderErrorClassification = "unknown_provider_error";
 
-  if (code === "1106" || /permission\s*deny|not authorized to access.*device/.test(message)) {
+  // Tuya documented cloud-plan and per-API quota responses, not device/credential failures.
+  if (provider.toLowerCase() === "tuya" && (code === "28841004" || code === "28841104")) {
+    classification = "quota_exhausted";
+  } else if (code === "1106" || /permission\s*deny|not authorized to access.*device/.test(message)) {
     classification = deviceLooksUnlinked(context.device) ? "device_not_linked" : "permission_denied";
   } else if (/not linked|device.*not.*linked|not associated|not belong/.test(message)) {
     classification = "device_not_linked";
@@ -126,8 +130,10 @@ export function classifyProviderError(error: unknown, context: ProviderErrorCont
       ? "The Tuya connection has expired and needs to be linked again."
       : classification === "authentication_failed"
         ? "The Tuya connection could not be authenticated."
-        : classification === "rate_limited"
-          ? "The connected device provider is busy. Oyi will retry shortly."
+        : classification === "quota_exhausted"
+          ? "Tuya has reached its cloud usage limit. Oyi cannot confirm live device state or send commands until access is restored."
+          : classification === "rate_limited"
+            ? "The connected device provider is busy. Oyi will retry shortly."
           : classification === "provider_unavailable"
             ? "The connected device provider is temporarily unavailable."
             : "The connected device provider could not complete this request.";
@@ -137,9 +143,11 @@ export function classifyProviderError(error: unknown, context: ProviderErrorCont
       ? "Refresh the Smart Life connection for the integration owner."
       : classification === "authentication_failed"
         ? "Verify the Tuya project credentials, region, and linked account."
-        : classification === "rate_limited" || classification === "provider_unavailable"
-          ? "Wait for the provider retry window and try again."
-          : "Review the provider diagnostic trace.";
+        : classification === "quota_exhausted"
+          ? "Check usage and the quota reset time in the Tuya cloud project."
+          : classification === "rate_limited" || classification === "provider_unavailable"
+            ? "Wait for the provider retry window and try again."
+            : "Review the provider diagnostic trace.";
 
   return {
     provider,
@@ -153,7 +161,7 @@ export function classifyProviderError(error: unknown, context: ProviderErrorCont
         ? "authorization_required"
         : "unknown",
     suggested_remediation: suggestedRemediation,
-    retryable: classification !== "authentication_failed",
+    retryable: classification !== "authentication_failed" && classification !== "quota_exhausted",
     occurred_at: context.occurredAt || new Date().toISOString(),
     operation,
   };

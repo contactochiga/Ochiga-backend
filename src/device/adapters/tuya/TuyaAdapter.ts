@@ -636,7 +636,7 @@ export class TuyaAdapter implements DeviceAdapter {
           });
           continue;
         }
-        if (["permission_denied", "device_not_linked", "integration_expired", "authentication_failed", "rate_limited"].includes(classified.classification)) {
+        if (["permission_denied", "device_not_linked", "integration_expired", "authentication_failed", "rate_limited", "quota_exhausted"].includes(classified.classification)) {
           throw error;
         }
         logger.warn("ir_provider_rejected", {
@@ -1731,7 +1731,7 @@ export class TuyaAdapter implements DeviceAdapter {
     const providerCode = cleanStr(classified.provider_code || input.error?.code || input.error?.provider_code);
     let classification: string = classified.classification;
     let fallbackPermitted = false;
-    if (["permission_denied", "authentication_failed", "integration_expired", "rate_limited", "device_not_linked"].includes(classification)) {
+    if (["permission_denied", "authentication_failed", "integration_expired", "rate_limited", "device_not_linked", "quota_exhausted"].includes(classification)) {
       fallbackPermitted = false;
     } else if (providerCode === "20001") {
       classification = "endpoint_incompatible";

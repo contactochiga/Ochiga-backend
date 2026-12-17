@@ -43,6 +43,14 @@ export function visitorAccessStatus(value: unknown) {
   return raw || "unknown";
 }
 
+export function requestsPendingVisitorAccess(message: string | null | undefined): boolean {
+  const prompt = text(message);
+  return /\bpending\s+(?:(?:visitor|guest)\s+)?(?:visitors?|guests?|access(?:\s+(?:requests?|passes?))?|visitor\s+requests?)\b/i.test(prompt) ||
+    /\b(?:visitors?|guests?|visitor\s+(?:requests?|passes?))\b.{0,35}\b(?:still pending|are pending|awaiting approval|waiting for approval)\b/i.test(prompt);
+}
+
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export function redactAccessCredentialForConversation(value: unknown) {
   const raw = text(value);
   if (!raw) return null;
@@ -130,6 +138,7 @@ export async function loadVisitorAccessFacts(
   input: CanonicalConversationRequest,
   oisContext: OisContext | null | undefined,
   contract: IntelligenceRequestContract,
+  options?: { pendingConsumerOnly?: boolean },
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
   // Wave 6 Slice 1B -- surface alone must never widen a home-scoped read to
@@ -143,6 +152,11 @@ export async function loadVisitorAccessFacts(
     home_id: scope.home_id,
     temporal_mode: contract.temporal_scope.mode,
   };
+  const pending = options?.pendingConsumerOnly === true && input.surface === "consumer";
+  const actorId = oisContext?.actor_id || "";
+  if (pending && (!oisContext?.home_id || !oisContext.estate_id || !uuidPattern.test(actorId))) {
+    return [unavailableVisitorFact({ scope, reason: "visitor_pending_scope_unavailable", contract })];
+  }
   try {
     let query = supabaseAdmin
       .from("visitor_access")
@@ -153,6 +167,14 @@ export async function loadVisitorAccessFacts(
       .order("created_at", { ascending: false })
       .limit(50);
     query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("home_id", scope.home_id);
+    if (pending) {
+      // Match the Consumer Visitors page: the resident's own pending passes,
+      // excluding expired passes (a missing expiry does not imply expiry).
+      // Filter in the database before the history limit is applied.
+      const now = new Date().toISOString();
+      query = query.eq("estate_id", scope.estate_id).ilike("status", "pending")
+        .or(`and(or(created_by.eq.${actorId},resident_id.eq.${actorId}),or(expires_at.is.null,expires_at.gt.${now}))`);
+    }
     const { data, error } = await query;
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];

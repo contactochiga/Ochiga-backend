@@ -122,6 +122,7 @@ const CRITICAL_REFRESH_INTERVAL_MS = 45_000;
 const MAX_CACHE_ENTRIES = 50_000;
 const AUTHORIZATION_BACKOFF_INITIAL_MS = 5 * 60_000;
 const AUTHORIZATION_BACKOFF_MAX_MS = 60 * 60_000;
+const QUOTA_REFRESH_BACKOFF_MS = 30 * 60_000;
 const DEFAULT_DEVICE_SELECT = "id,name,estate_id,home_id,room_id,parent_device_id,is_virtual,category,type,external_id,provider,vendor,adapter,online,status,capabilities,metadata,last_seen_at,updated_at";
 
 function validTimestamp(value: unknown) {
@@ -1236,10 +1237,11 @@ export class DeviceRuntimeStateService {
       occurredAt: nowIso,
     });
     const authorizationFailure = ["permission_denied", "device_not_linked", "integration_expired", "authentication_failed"].includes(classified.classification);
+    const quotaExhausted = classified.classification === "quota_exhausted";
     const failureCount = Number(previousError?.failure_count || 0) + 1;
     const backoffMs = authorizationFailure
       ? Math.min(AUTHORIZATION_BACKOFF_MAX_MS, AUTHORIZATION_BACKOFF_INITIAL_MS * (2 ** Math.max(0, failureCount - 1)))
-      : 0;
+      : quotaExhausted ? QUOTA_REFRESH_BACKOFF_MS : 0;
     const nextRetryAt = backoffMs ? new Date(this.now() + backoffMs).toISOString() : null;
     const providerError: CanonicalProviderError = {
       ...classified,
@@ -1263,7 +1265,7 @@ export class DeviceRuntimeStateService {
         runtimeTimestamp: nowIso,
         lastRefresh: nowIso,
         providerLatencyMs,
-        dirty: !authorizationFailure,
+        dirty: !authorizationFailure && !quotaExhausted,
       });
     }
 
@@ -1292,7 +1294,7 @@ export class DeviceRuntimeStateService {
     entry.authorization_state = classified.authorization_state;
     entry.provider_warning = classified.safe_message;
     entry.retry_after = nextRetryAt;
-    entry.dirty = !authorizationFailure;
+    entry.dirty = !authorizationFailure && !quotaExhausted;
     entry.summary = summarizeDeviceFrontendContract(device, {
       status: entry.state,
       last_seen: entry.last_refresh,

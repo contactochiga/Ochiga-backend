@@ -138,10 +138,10 @@ export function domainLabel(domain: string): string {
 }
 
 export function coverageGapClause(contributors: ContributorSummary[]): string | null {
-  const gaps = contributors.filter((c) => c.status === "unavailable" || c.status === "permission_restricted" || c.status === "unsupported" || c.status === "stale");
-  if (!gaps.length) return null;
-  const names = gaps.map((c) => domainLabel(c.domain)).join(", ");
-  return gaps.length === 1
-    ? `I could not confirm current ${names} data.`
-    : `I could not confirm current ${names} data.`;
+  const missing = contributors.filter((c) => c.status === "unavailable" || c.status === "permission_restricted" || c.status === "unsupported");
+  const stale = contributors.filter((c) => c.status === "stale");
+  const parts: string[] = [];
+  if (missing.length) parts.push(`I could not confirm current ${missing.map((c) => domainLabel(c.domain)).join(", ")} data.`);
+  if (stale.length) parts.push(`Some ${stale.map((c) => domainLabel(c.domain)).join(", ")} information is from older records and may have changed.`);
+  return parts.join(" ") || null;
 }

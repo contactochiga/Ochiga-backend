@@ -1,3 +1,4 @@
+import { consumerElectricityRead, isMaintenanceOpenSelectionQuestion } from "../interpretation/consumerStatusQuestions";
 import { facilityContactIds } from "../../controllers/messagesController";
 import { namedConversationRead } from "../interpretation/SemanticFrameParser";
 import { buildResultSetContext } from "../context/resultSetContext";
@@ -15,10 +16,10 @@ import { buildDeviceAvailabilityInventoryAnswer, buildRecentChangesAnswer, build
 import { buildDeviceFailureHistoryAnswer, buildDeviceDiagnosisAnswer, buildDeviceRelationshipsAnswer } from "../domains/devices/deviceConversationAnswers";
 import { loadWalletTransactionFacts, loadWalletBalanceFacts } from "../domains/wallet/walletEvidence";
 import { loadUtilitySpendingFacts, loadServiceAccountFacts, loadUtilityTariffFacts, loadUtilityPurchaseFacts, UTILITY_SERVICE_KEYS } from "../domains/utilities/utilityEvidence";
-import { buildUtilitySpendingAnswer, buildUtilityActiveAnswer, buildUtilityTariffAnswer, buildUtilityPurchasesAnswer } from "../domains/utilities/utilityConversationAnswers";
+import { buildUtilitySpendingAnswer, buildUtilityActiveAnswer, buildElectricityAccountAnswer, buildUtilityTariffAnswer, buildUtilityPurchasesAnswer } from "../domains/utilities/utilityConversationAnswers";
 import { loadMaintenanceRequestFacts } from "../domains/maintenance/maintenanceEvidence";
-import { loadVisitorAccessFacts } from "../domains/visitors/visitorEvidence";
-import { selectMaintenanceDetailFact, buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
+import { loadVisitorAccessFacts, requestsPendingVisitorAccess } from "../domains/visitors/visitorEvidence";
+import { selectMaintenanceDetailFact, buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildOpenMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
 import { loadSecurityIncidentFacts } from "../domains/security/securityEvidence";
 import { buildSecurityIncidentsAnswer } from "../domains/security/securityConversationAnswers";
 import { loadServicesActiveFacts } from "../domains/services/serviceEvidence";
@@ -835,7 +836,8 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       evidenceRequirements: [readRequirement("utilities", "service_account")],
       supports: (frame) => frame.domain === "utilities" && (frame.operation === "utilities.active" || /\bwhich utilit(?:y|ies)|utilit(?:y|ies)\b.*\bactive|enabled|connected\b/i.test(frame.normalizedText)),
       collect: async (context) => {
-        const facts = await loadServiceAccountFacts(context.input, context.oisContext, requestContract(context), { onlyServiceKeys: UTILITY_SERVICE_KEYS, domain: "utilities" });
+        const specific = context.input.surface === "consumer" ? consumerElectricityRead(context.input.message || "") : null;
+        const facts = await loadServiceAccountFacts(context.input, context.oisContext, requestContract(context), { onlyServiceKeys: specific ? ["utility_token"] : UTILITY_SERVICE_KEYS, domain: "utilities" });
         return facts.map(evidenceFromFact);
       },
       answer: (context, evidence) => {
@@ -843,7 +845,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
         if (facts.some((fact) => fact.truth_state === "unavailable")) {
           return { status: "unavailable", answer: "Utility account evidence is unavailable right now.", presentation_policy: resultPresentation("text") };
         }
-        return { status: facts.length ? "answered" : "empty", answer: buildUtilityActiveAnswer(facts), presentation_policy: resultPresentation("list") };
+        return { status: facts.length ? "answered" : "empty", answer: context.input.surface === "consumer" && consumerElectricityRead(context.input.message || "") ? buildElectricityAccountAnswer(facts, consumerElectricityRead(context.input.message || "") === "bills") : buildUtilityActiveAnswer(facts), presentation_policy: resultPresentation("list") };
       },
       primary: "list",
     }),
@@ -928,6 +930,11 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
             presentation_policy: resultPresentation("text"),
           };
         }
+        if (context.input.surface === "consumer" && isMaintenanceOpenSelectionQuestion(context.input.message || "")) {
+          const open = buildOpenMaintenanceRequestsAnswer(facts);
+          const resultSet = open.facts.length ? buildResultSetContext({domain:"maintenance",capabilityKey:"maintenance.requests.read",operation:"inspect",facts:open.facts,contract:{conversation_request_id:context.resolvedTurn.request_id,thread_id:context.input.thread_id || null,temporal_scope:requestContract(context).temporal_scope},message:context.input.message || ""}) : null;
+          return { status: open.facts.length ? "answered" : "empty", answer: open.answer, presentation_policy: resultPresentation("text"), ...(resultSet ? {metadata:{result_set:resultSet}} : {}) };
+        }
         const target = targetRecord(context);
         const detail = target.objectType === "maintenance_request" || isMaintenanceLifecycleFollowUp(context.input.message || "") || /\b(technician|electrician|plumber|appointment|visit|assigned|assignee|when|who|status of|reschedul\w*)\b/i.test(context.input.message || "");
         const selected = detail ? selectMaintenanceDetailFact(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : null;
@@ -946,7 +953,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       evidenceRequirements: [readRequirement("visitors", "visitor_access")],
       supports: (frame) => frame.domain === "visitors" && (frame.operation === "list" || frame.operation === "inspect" || /\bvisitors?|visited|visiting|guest|access code|pending arrival\b/i.test(frame.normalizedText)),
       collect: async (context) => {
-        const facts = await loadVisitorAccessFacts(context.input, context.oisContext, requestContract(context));
+        const facts = await loadVisitorAccessFacts(context.input, context.oisContext, requestContract(context), { pendingConsumerOnly: requestsPendingVisitorAccess(context.input.message) });
         return facts.map(evidenceFromFact);
       },
       answer: (context, evidence) => {
@@ -957,6 +964,13 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
             answer: "Visitor access evidence is unavailable right now. I did not treat that as no visitors on file.",
             presentation_policy: resultPresentation("text"),
           };
+        }
+        if (context.input.surface === "consumer" && requestsPendingVisitorAccess(context.input.message)) {
+          const count = facts.length;
+          const answer = count === 0 ? "You have no pending visitor requests for this home." : count === 1
+            ? "You have 1 pending visitor request for this home."
+            : `You have ${count === 50 ? "at least " : ""}${count} pending visitor requests for this home.`;
+          return { status: count ? "answered" : "empty", answer, presentation_policy: resultPresentation("list") };
         }
         return { status: facts.length ? "answered" : "empty", answer: buildVisitorAccessAnswer(facts), presentation_policy: resultPresentation("list") };
       },
