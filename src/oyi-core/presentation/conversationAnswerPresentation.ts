@@ -552,6 +552,22 @@ export function buildMaintenanceDetailAnswer(facts: IntelligenceFact[], message:
   return title + ": " + status + ". " + identity + " " + appointment;
 }
 
+export function buildOpenMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
+  const seen = new Set<string>();
+  const open = facts.filter((fact) => {
+    if (fact.fact_type !== "maintenance_request" || fact.truth_state !== "confirmed") return false;
+    const status = cleanLabel(recordOf(fact.value).status, "unknown").trim();
+    if (/^(closed|resolved|completed|verified|cancelled|canceled|rejected|unknown)$/i.test(status)) return false;
+    const id = fact.object?.canonical_id || fact.source_id;
+    if (id && seen.has(id)) return false;
+    if (id) seen.add(id);
+    return true;
+  });
+  const labels = maintenanceRequestRows(open.slice(0, 6)).map((row) => `${row.title} (${row.status.replace(/_/g, " ")})`);
+  const answer = open.length ? `${open.length === 1 ? "The unresolved maintenance request is" : `${open.length} maintenance requests are unresolved:`} ${labels.join("; ")}${open.length > labels.length ? "; see Maintenance for the rest" : ""}.` : "I found no unresolved maintenance requests in the available records.";
+  return { answer, facts: open.slice(0, 6) };
+}
+
 export function buildMaintenanceRequestsAnswer(facts: IntelligenceFact[]) {
   if (facts.some(fact => fact.fact_type === "maintenance_request" && fact.truth_state === "unavailable")) return "I could not retrieve the complete maintenance records right now.";
   const seen = new Set<string>();

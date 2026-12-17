@@ -264,6 +264,43 @@ await check("plain-language home and Devices status use different read-only answ
   }
 });
 
+await check("DT3 audit questions use grounded Home, maintenance and electricity reads", async () => {
+  const { db } = fakeSupabase;
+  const requests = db.maintenance_requests;
+  const runs = db.consumer_automation_runs;
+  try {
+    db.maintenance_requests = [
+      {...requests[0], title:"Electrical issues", category:"electricity", created_at:daysAgo(13), updated_at:daysAgo(13)},
+      {...requests[0], id:"mr-closed", title:"Closed fixture", status:"closed"},
+    ];
+    db.consumer_automation_runs = [{...runs[0], started_at:daysAgo(2), completed_at:daysAgo(2), created_at:daysAgo(2)}];
+    const page = {route:"/ai",module:"ai"};
+    const checks = [
+      ["What's happening here?", "home.summary.read", /Electrical issues/i],
+      ["Which maintenance request is still open in this home?", "maintenance.requests.read", /Electrical issues \(open\)/i],
+      ["What is the status of the electrical issue?", "maintenance.requests.read", /Electrical issues: open/i],
+      ["Show me the electricity account status for this home", "utilities.active.read", /electricity account is active and linked/i],
+      ["Show my electricity bills and dues.", "utilities.active.read", /can’t verify a current electricity bill or amount due/i],
+    ];
+    let lastThread = null;
+    for (const [prompt,capability,expected] of checks) {
+      const reply = await run(prompt, lastThread, page);
+      lastThread = reply.thread_id;
+      assert.equal(reply.execution.orchestrator_v2.capability_key, capability, prompt);
+      assert.match(reply.answer, expected, prompt);
+      assert.doesNotMatch(reply.answer, /Closed fixture|confirmed offline from fresh evidence/i, prompt);
+      assert.equal(reply.requiresConfirmation, false);
+      if (capability === "home.summary.read") {
+        assert.match(reply.answer, /older records and may have changed/i);
+        assert.doesNotMatch(reply.answer, /could not confirm current [^.]*\b(?:maintenance|automation)\b/i);
+      }
+    }
+  } finally {
+    db.maintenance_requests = requests;
+    db.consumer_automation_runs = runs;
+  }
+});
+
 await check("active devices distinguish fresh switch readings and connectivity, not stale or physical state", async () => {
   const { buildDeviceAvailabilityInventoryAnswer, tableBlockForContract } = await import("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
   const { applyConsumerStatusQuestion } = await import("../dist/oyi-core/interpretation/consumerStatusQuestions.js");
