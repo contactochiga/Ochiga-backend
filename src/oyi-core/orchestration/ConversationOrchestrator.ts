@@ -3649,7 +3649,7 @@ export class ConversationOrchestrator {
   private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     context = await assembleGovernedContext(context);
     ensureRegistered();
-    const parsedFrame = parseSemanticFrame(context.input.message);
+    const parsedFrame = parseSemanticFrame(context.input.message, context.input.surface);
     const planReview = context.input.surface === "office_internal" && normalizePlanReviewContext((context.input.context as any)?.plan_review_context);
     const automationSuggestion = Boolean((context.input.context as any)?.automation_suggestion_context);
     // Explicit read-only host request; still passes the normal capability
