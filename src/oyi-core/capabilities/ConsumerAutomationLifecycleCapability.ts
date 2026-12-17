@@ -14,8 +14,8 @@ import { findRoomDeviceCandidates, selectRoomDeviceCandidate } from "../runtime/
 import { resolveExplicitLightingChannels, readLightingChannelChoices } from "../../routes/scenes";
 import { nluToAutomation } from "../../utils/ai";
 import { isTechnicalDeviceHiddenFromResidents } from "../../services/deviceInventoryVisibility";
-import { canonicalizeSceneActions, resolveRoomLightingActions } from "../../routes/scenes";
-import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, implicitRecurringRoomLighting, parseDailyRoomLighting, sameConsumerSchedule, sameAutomationRevision, describeScheduledAutomation } from "../../services/consumerAutomationProposal";
+import { canonicalizeSceneActions, resolveNamedScheduledRelay, resolveRoomLightingActions } from "../../routes/scenes";
+import { buildPausedConsumerAutomationProposal, canonicalConsumerSchedule, implicitRecurringRoomLighting, parseDailyNamedPower, parseDailyRoomLighting, sameConsumerSchedule, sameAutomationRevision, describeScheduledAutomation } from "../../services/consumerAutomationProposal";
 export const automationLifecycleCapabilityKey="automations.lifecycle.confirmed";
 export function parseAutomationLifecycle(message:string){
  const m=message.trim().match(/^(?:oyi[,:]?\s*)?(?:please\s+)?(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+(.+?)|(.+?)\s+automation)[.!]?$/i);
@@ -35,7 +35,8 @@ async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null
  if(!s)return result("permission_restricted","Select an authorized home first.");
  const message=pending?String(pending.metadata.original_message||""):String(context.input.message||"");
  const roomLighting=parseDailyRoomLighting(message);
- if(!roomLighting && implicitRecurringRoomLighting(message))return result("answered","Nothing was saved or switched. For example, say “Switch off the living room lights every night at 10 PM.” If you need a condition or a different repeat pattern, set it up in Automations.");
+ const namedPower=!roomLighting&&!pending?parseDailyNamedPower(message):null;
+ if(!roomLighting && !namedPower && implicitRecurringRoomLighting(message))return result("answered","Nothing was saved or switched. For example, say “Switch off the living room lights every night at 10 PM.” If you need a condition or a different repeat pattern, set it up in Automations.");
  let authority;
  try{authority=await resolveConsumerAutomationAuthority({created_by:s.actorId,home_id:s.homeId,estate_id:s.estateId});}catch{return result("permission_restricted","Current device control permission could not be verified.");}
  const {data:rows,error}=await supabaseAdmin.from("devices").select("*").eq("home_id",s.homeId).eq("estate_id",s.estateId).limit(501);
@@ -44,7 +45,7 @@ async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null
  const suppliedContext=context.input.context as Record<string,unknown>|null|undefined;
  const hint=String(suppliedContext?.timezone||"").trim();
  const explicit=message.match(/\b(?:Africa|Europe|Asia|America|Australia|Pacific|Indian)\/[A-Za-z_]+(?:\/[A-Za-z_]+)?\b/)?.[0];
- const zone=explicit||roomLighting?.timezone||(pending?String(pending.metadata.timezone||""):hint);
+ const zone=explicit||roomLighting?.timezone||namedPower?.timezone||(pending?String(pending.metadata.timezone||""):hint);
  if(zone){try{Intl.DateTimeFormat("en-US",{timeZone:zone}).format(new Date());}catch{return result("answered","The timezone is invalid. Nothing was saved.");}}
  if(!zone)return result("answered","What timezone should I use for this automation? For example, Africa/Lagos. Include it with the original schedule and device request. Nothing has been saved.");
  let proposal;
@@ -90,6 +91,17 @@ async function creationDraft(context:CapabilityContext, pending:OyiWorkflow|null
        }
      }
      proposal={name:(String(matched[0].name)+" lights "+(roomLighting.desired?"on":"off")+" "+roomLighting.local_time).slice(0,80),surface:"consumer" as const,enabled:false,trigger,condition:{},actions:canonical.map(a=>({device_id:a.device_id,command:a.command}))};
+   }else if(namedPower){
+     const label=(v:unknown)=>String(v||"").trim().toLowerCase().replace(/\s+/g," ");
+     const matches=data.filter(d=>label(d.name)===label(namedPower.device));
+     if(matches.length!==1)return result("answered","I couldn't match the exact device name in this home. Nothing was saved or switched.");
+     const device=matches[0];
+     const trigger=canonicalConsumerSchedule({type:"schedule",schedule_type:"daily",local_time:namedPower.local_time,timezone:zone},zone);
+     if(!trigger)return result("answered","The schedule or timezone is invalid. Nothing was saved or switched.");
+     let canonical;
+     try { canonical=await resolveNamedScheduledRelay(authority.req,String(device.id),namedPower.desired); }
+     catch { return result("answered","I couldn't verify a single switch channel for scheduled control of that device. Nothing was saved or switched."); }
+     proposal={name:(String(device.name)+" "+(namedPower.desired?"on":"off")+" "+namedPower.local_time).slice(0,80),surface:"consumer" as const,enabled:false,trigger,condition:{},actions:[{device_id:canonical.device_id,command:canonical.command}]};
    }else{
    const parsed=await nluToAutomation(message,{devices:data.map(d=>({id:d.id,name:d.name})),homes:[{id:s.homeId}],estates:[{id:s.estateId}]});
    proposal=buildPausedConsumerAutomationProposal(parsed,data,zone);

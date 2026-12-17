@@ -12,7 +12,7 @@ import type { CanonicalTruth, ConversationBuilderKey } from "../contracts/canoni
 import type { DomainResult } from "../contracts/domainResult";
 import type { ResolvedTurn } from "../contracts/resolvedTurn";
 import { parseSemanticFrame } from "../interpretation/SemanticFrameParser";
-import { consumerTimedPowerRequest, parseDailyRoomLighting } from "../../services/consumerAutomationProposal";
+import { consumerTimedPowerRequest, parseDailyNamedPower, parseDailyRoomLighting } from "../../services/consumerAutomationProposal";
 import { applyConsumerStatusQuestion } from "../interpretation/consumerStatusQuestions";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import type { CanonicalIntent, IntelligenceRequestContract, OperationClass, ScopeMode } from "../interpretation/conversationIntentRouting";
@@ -3651,13 +3651,14 @@ export class ConversationOrchestrator {
   private async runTurn(context: CanonicalConversationRequestContext, traceHolder: { tracer: ConversationTracer | null }, onProgress?: (event: ConversationProgressEvent) => void): Promise<ConversationRunResult> {
     context = await assembleGovernedContext(context);
     ensureRegistered();
+    const namedSchedule = context.input.surface === "consumer" && Boolean(parseDailyNamedPower(context.input.message));
     const parsedFrame = applyConsumerStatusQuestion(context.input, parseSemanticFrame(context.input.message, context.input.surface));
     const planReview = context.input.surface === "office_internal" && normalizePlanReviewContext((context.input.context as any)?.plan_review_context);
     const automationSuggestion = Boolean((context.input.context as any)?.automation_suggestion_context);
     // Explicit read-only host request; still passes the normal capability
     // permission/evidence gate. It cannot turn into a device/action request.
     const memoryRecall = context.input.surface === "consumer" && isMemoryRecallRequest(context.input.message);
-    const frame = planReview ? { ...parsedFrame, domain: "office_development" as const, operation: "plan.review" as const, mutationIntent: false, references: [], primaryEntity: null }
+    const frame = namedSchedule ? { ...parsedFrame, domain: "automations" as const, operation: "automation.create" as const, mutationIntent: true, references: [], primaryEntity: null } : planReview ? { ...parsedFrame, domain: "office_development" as const, operation: "plan.review" as const, mutationIntent: false, references: [], primaryEntity: null }
       : automationSuggestion ? { ...parsedFrame, domain: "automations" as const, operation: "automation.suggest" as any, mutationIntent: false, references: [], primaryEntity: null }
       : memoryRecall ? { ...parsedFrame, domain: "global" as const, operation: "memory.recall" as const, mutationIntent: false, references: [], primaryEntity: null } : parsedFrame;
     const tracer = new ConversationTracer({
@@ -3726,7 +3727,7 @@ export class ConversationOrchestrator {
       oisContext: context.oisContext,
       request: context.input,
       frame,
-      activeWorkflowId: activeWorkflow?.workflow_id || null,
+      activeWorkflowId: namedSchedule ? null : activeWorkflow?.workflow_id || null,
       requestId: tracer.requestId,
       correlationId: tracer.correlationId,
       runtimeId: tracer.runtimeId,
@@ -3767,7 +3768,7 @@ export class ConversationOrchestrator {
     });
     // Timed power requests must not continue an immediate device workflow,
     // reach a device fallback, or approximate an unsupported schedule.
-    if (context.input.surface === "consumer" && consumerTimedPowerRequest(context.input.message) && !parseDailyRoomLighting(context.input.message)) {
+    if (context.input.surface === "consumer" && consumerTimedPowerRequest(context.input.message) && !namedSchedule && !parseDailyRoomLighting(context.input.message)) {
       const capability = syntheticOfficeActionCapability("consumer.automation.schedule_guard", "automations");
       const result: DomainResult = {
         status: "answered",
@@ -3778,7 +3779,7 @@ export class ConversationOrchestrator {
       tracer.finish({ thread_id: guardedResponse.thread_id || null, response_state: guardedResponse.persistence_saved === false ? "unsaved" : "returned" });
       return guardedResponse;
     }
-    if (activeWorkflow) {
+    if (activeWorkflow && !namedSchedule) {
       const workflowCapability = capabilityRegistry.get(activeWorkflow.capability_key);
       if (workflowCapability) {
         let continuation: DomainResult | null = null;
@@ -4019,7 +4020,7 @@ export class ConversationOrchestrator {
     // an ordinal/pronoun/temporal follow-up against the previous turn's
     // result set is tried next, before falling through to fresh semantic
     // routing. Returns null (never throws) when there's nothing to resolve.
-    const followUpResponse = await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
+    const followUpResponse = namedSchedule ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
       logger.warn("oyi_followup_resolution_failed", {
         request_id: tracer.requestId,
         correlation_id: tracer.correlationId,

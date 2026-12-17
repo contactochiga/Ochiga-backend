@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require=createRequire(import.meta.url);
 const {parseSemanticFrame}=require("../dist/oyi-core/interpretation/SemanticFrameParser.js");
-const {parseDailyRoomLighting,canonicalConsumerSchedule}=require("../dist/services/consumerAutomationProposal.js");
+const {parseDailyNamedPower,parseDailyRoomLighting,canonicalConsumerSchedule}=require("../dist/services/consumerAutomationProposal.js");
 const {nextAutomationRunAt}=require("../dist/services/automationScheduleService.js");
 const message="Create an automation to turn off my living room lights every day at 9:30 PM";
 const frame=parseSemanticFrame(message);
@@ -142,12 +142,17 @@ const originalResolve=sceneRoutes.resolveRoomLightingActions;
 const originalCreateWorkflow=workflowService.create;
 const originalAttach=workflowService.attachAction;
 const originalCreateAction=actionService.create;
+const runtimeLookup=require("../dist/services/deviceRuntimeService.js");
+const {deviceRuntimeStateService}=require("../dist/services/deviceRuntimeStateService.js");
+const originalLookup=runtimeLookup.resolveVisibleDevice;
+const originalRuntime=deviceRuntimeStateService.getOrHydrate;
+const fixtureAc={id:"ac-switch",name:"Room 2 Ac switch",room_id:"bedroom",category:"switch"};
 const fixtureDevice={id:"switch-1",name:"Living room wall switch",room_id:"living",category:"switch"};
 let pendingAction=null;
 try{
  authorityMod.resolveConsumerAutomationAuthority=async scope=>{
   assert.deepEqual(scope,{created_by:"actor",home_id:"home",estate_id:"estate"});
-  return {req:{}};
+  return {req:{user:{id:"actor",home_id:"home",estate_id:"estate"}}};
  };
  sceneRoutes.resolveRoomLightingActions=async (_req,devices,desired)=>{
   assert.deepEqual(devices,[fixtureDevice]);
@@ -163,7 +168,7 @@ try{
    limit(max){
     assert.equal(max,501);
     assert.deepEqual(scope,{home_id:"home",estate_id:"estate"});
-    return Promise.resolve({data:table==="rooms"?[{id:"living",name:"Living Room"}]:[fixtureDevice]});
+    return Promise.resolve({data:table==="rooms"?[{id:"living",name:"Living Room"}]:[fixtureDevice,fixtureAc]});
    }
   };
  };
@@ -191,10 +196,40 @@ try{
  assert.match(draft.answer,/Every day at 10:00 PM/);
  assert.match(draft.answer,/No device will be operated now/);
  assert.doesNotMatch(draft.answer,/[{}]|fixture-action/);
+ const off=timedDevicePrompts[0],on="Turn on the Room 2 Ac switch at 10 p.m. every day Africa/Lagos";
+ assert.deepEqual(parseDailyNamedPower(off),{device:"Room 2 Ac switch",desired:false,local_time:"06:30",timezone:"Africa/Lagos"});
+ assert.deepEqual(parseDailyNamedPower(on),{device:"Room 2 Ac switch",desired:true,local_time:"22:00",timezone:"Africa/Lagos"});
+ for(const bad of [off.replace("6:30 a.m.","6"),on+" unless the window is open",on.replace("every day","every Tuesday"),on.replace("every day",""),on+" and switch off the lights"])assert.equal(parseDailyNamedPower(bad),null,bad);
+ let validDevice=fixtureAc, channelCodes=["switch_1"];
+ runtimeLookup.resolveVisibleDevice=async(_actor,id,scope)=>{
+  assert.equal(id,fixtureAc.id);
+  assert.deepEqual(scope,{estateId:"estate",homeId:"home"});
+  return validDevice;
+ };
+ deviceRuntimeStateService.getOrHydrate=async()=>({freshness:"fresh",summary:{device_family:validDevice.category,control_profile:validDevice.category,capability_codes:channelCodes,channel_definitions:channelCodes.map(code=>({code,controllable:true,name:"Channel 1"}))}});
+ const draftFor=async(message)=>capability.createDraft({input:{surface:"consumer",message},actor:{id:"actor"},oisContext:{actor_id:"actor",home_id:"home",estate_id:"estate"},resolvedTurn:{semantic_frame:parseSemanticFrame(message,"consumer")}});
+ for(const [prompt,local_time,desired] of [[off,"06:30",false],[on,"22:00",true]]){
+  const powerDraft=await draftFor(prompt);
+  assert.equal(powerDraft.status,"awaiting_confirmation",powerDraft.answer);
+  assert.deepEqual(pendingAction.requestedState.trigger,{type:"schedule",schedule_type:"daily",local_time,timezone:"Africa/Lagos"});
+  assert.deepEqual(pendingAction.requestedState.actions,[{device_id:"ac-switch",command:{switch_1:desired}}]);
+  assert.deepEqual(powerDraft.actions.map(a=>a.action_type),["approval","cancel"]);
+  assert.match(powerDraft.answer,/No device will be operated now/);
+ }
+ for(const [category,codes] of [["switch",[]],["switch",["switch_1","switch_2"]],["ir_remote",["switch_1"]],["lock",["switch_1"]]]){
+  validDevice={...fixtureAc,category};channelCodes=codes;pendingAction=null;
+  const blocked=await draftFor(off);
+  assert.match(blocked.answer,/Nothing was saved or switched/);
+  assert.equal(pendingAction,null,"Unsupported devices must not produce an approval");
+ }
+ console.log("PASS named single-relay scheduling proposes exact AC times; multi-channel, unknown, IR and lock devices rejected");
+
 }finally{
  supabaseAdmin.from=realFrom;
  authorityMod.resolveConsumerAutomationAuthority=originalAuthority;
  sceneRoutes.resolveRoomLightingActions=originalResolve;
+ runtimeLookup.resolveVisibleDevice=originalLookup;
+ deviceRuntimeStateService.getOrHydrate=originalRuntime;
  workflowService.create=originalCreateWorkflow;
  workflowService.attachAction=originalAttach;
  actionService.create=originalCreateAction;
