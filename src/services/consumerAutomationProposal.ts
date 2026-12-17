@@ -61,6 +61,16 @@ export function implicitRecurringRoomLighting(message:string):boolean{
   /\b(?:every|each)\s+(?:day|night|morning|evening|week|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b|\b(?:daily|nightly|weekly|weekdays|weekends)\b/i.test(q);
 }
 
+/** A timed device request must not become an immediate power proposal. This
+ * recognizer protects routing only: it never determines a device or schedule. */
+export function consumerTimedPowerRequest(message: string): boolean {
+  const q = lightingText(message);
+  if (/^(?:what|which|why|when|how|show|list|did|does|is|are)\b/i.test(q)) return false;
+  const power = /\b(?:turn|switch|power)\s+(?:(?:it\s+)?(?:on|off)\b|[^.!?]{1,100}\b(?:on|off)\b)|\bmake sure\b[^.!?]{1,100}\b(?:on|off)\b/i.test(q);
+  if (!power) return false;
+  return /\b(?:automation|routine|schedule|scheduled|daily|nightly|weekly|weekdays|weekends|midnight|noon|tomorrow|tonight|later)\b|\b(?:every|each)\s+\w+|\bat\s+\d{1,2}\b|\bin\s+\d+\s*(?:seconds?|minutes?|hours?|days?|secs?|mins?|hrs?)\b|\b(?:when|after|before|until)\s+(?:i|we|sunrise|sunset)\b/i.test(q);
+}
+
 /** Supported daily room-light instructions produce a proposal, never an action.
  * Extra conditions/commands are not discarded or passed to the model fallback. */
 export function parseDailyRoomLighting(message:string){

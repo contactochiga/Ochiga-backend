@@ -1,5 +1,5 @@
 import { consumerElectricityRead, isMaintenanceIssueStatusQuestion, isMaintenanceOpenSelectionQuestion } from "./consumerStatusQuestions";
-import { implicitRecurringRoomLighting } from "../../services/consumerAutomationProposal";
+import { consumerTimedPowerRequest, implicitRecurringRoomLighting } from "../../services/consumerAutomationProposal";
 import { communityPublishIntent, parseCommunityInteraction } from "./communityMutation";
 import { utilityTelemetryIntent } from "./utilityTelemetryIntent";
 import { visitorCreateIntent, parseVisitorDecision } from "./visitorMutation";
@@ -131,7 +131,7 @@ export function parseSemanticFrame(rawText: unknown, surface?: string): Semantic
   const maintenance = !isBusinessDomain(normalized.domain) && (maintenanceDetail || isExplicitMaintenanceTurn(normalized.normalized_text));
   const appointmentInstruction = maintenance ? maintenanceAppointmentInstruction(normalized.raw_text) : null;
   const automationRequest = normalized.raw_text.trim().replace(/^(?:oyi[,:]?\s*)?(?:please\s+)?(?:(?:can|could|would) you\s+)?/i, "");
-  const createAutomation = !isBusinessDomain(normalized.domain) && ((surface === "consumer" && implicitRecurringRoomLighting(normalized.raw_text)) || /^(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*(?:automation|routine)\b/i.test(automationRequest));
+  const createAutomation = !isBusinessDomain(normalized.domain) && ((surface === "consumer" && (consumerTimedPowerRequest(normalized.raw_text) || implicitRecurringRoomLighting(normalized.raw_text))) || /^(?:create|set up|make|add)\s+(?:(?:a|an|new)\s+)*(?:automation|routine)\b/i.test(automationRequest));
   const editAutomation = !isBusinessDomain(normalized.domain) && /^(?:edit|change|reschedule)\s+[^.!?]*\b(?:automation|routine)\b/i.test(automationRequest);
   const lifecycle = !isBusinessDomain(normalized.domain) ? automationRequest.match(/^(pause|disable|resume|enable|activate|test|delete|remove)\s+(?:my\s+|the\s+)?(?:automation\s+.+?|.+?\s+automation)[.!]?$/i) : null;
   const automationOperation: SemanticOperation | null = createAutomation ? "automation.create" : editAutomation ? "automation.edit" : lifecycle ? (/^test$/i.test(lifecycle[1]) ? "automation.test" : /^(delete|remove)$/i.test(lifecycle[1]) ? "automation.delete" : /^(pause|disable)$/i.test(lifecycle[1]) ? "automation.pause" : "automation.resume") : null;

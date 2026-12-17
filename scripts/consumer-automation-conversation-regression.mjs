@@ -62,7 +62,7 @@ for(const input of ["7","19","0 PM","13 PM","7:60 PM","7 PM and turn off the AC"
 assert.equal(parseDailyRoomLighting(wholeHour.replace("7 PM","7 PM Africa/Lagos")).timezone,"Africa/Lagos");
 console.log("PASS natural whole-hour schedules, ambiguous-time rejection and timezone retention");
 
-const {implicitRecurringRoomLighting}=require("../dist/services/consumerAutomationProposal.js");
+const {consumerTimedPowerRequest,implicitRecurringRoomLighting}=require("../dist/services/consumerAutomationProposal.js");
 // This fixture exercises the conversation capability, not its background jobs.
 for(const worker of ["intentWorker","intentDlqWorker"]){
  const workerPath=require.resolve(`../dist/workers/${worker}.js`);
@@ -88,6 +88,25 @@ for(const input of natural){
 assert.equal(parseSemanticFrame(natural[1],"facility").operation,"device.power.off");
 assert.equal(parseSemanticFrame("Switch off the living room light","consumer").operation,"device.power.off");
 assert.equal(implicitRecurringRoomLighting("What time do the living room lights go off each night?"),false);
+const timedDevicePrompts = [
+ "Create a daily automation to turn off the Room 2 Ac switch at 6:30 a.m. Africa/Lagos time. Schedule it only; do not turn it off now.",
+ "Create an automation named Room 2 AC off 06:30 to turn OFF only the device named Room 2 Ac switch at 6:30 a.m. every day in Africa/Lagos. This is a schedule only; do not switch the device now.",
+ "Turn my AC on every day at 10 p.m.",
+ "Turn on the TV at 7:30",
+ "In 30 minutes, turn off the bedroom switch",
+ "Switch off the AC when I leave",
+ "Turn the AC off tomorrow"
+];
+for (const prompt of timedDevicePrompts) {
+ assert.equal(consumerTimedPowerRequest(prompt),true,prompt);
+ assert.equal(parseSemanticFrame(prompt,"consumer").operation,"automation.create",prompt);
+ assert.equal(parseDailyRoomLighting(prompt),null,prompt);
+}
+assert.equal(consumerTimedPowerRequest("Turn off the AC now"),false);
+assert.equal(parseSemanticFrame("Turn off the AC now","consumer").operation,"device.power.off");
+assert.equal(consumerTimedPowerRequest("What time do the living room lights turn off every day?"),false);
+assert.equal(consumerTimedPowerRequest(natural[1]),true);
+assert.ok(parseDailyRoomLighting(natural[1]));
 const unsafe=[
  "Switch off the living room lights every night at 10",
  "Switch off the living room lights every night at 10 pm unless someone is home",
