@@ -12,6 +12,7 @@ import type { CanonicalTruth, ConversationBuilderKey } from "../contracts/canoni
 import type { DomainResult } from "../contracts/domainResult";
 import type { ResolvedTurn } from "../contracts/resolvedTurn";
 import { parseSemanticFrame } from "../interpretation/SemanticFrameParser";
+import { consumerTimedPowerRequest, parseDailyRoomLighting } from "../../services/consumerAutomationProposal";
 import { applyConsumerStatusQuestion } from "../interpretation/consumerStatusQuestions";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import type { CanonicalIntent, IntelligenceRequestContract, OperationClass, ScopeMode } from "../interpretation/conversationIntentRouting";
@@ -3764,6 +3765,19 @@ export class ConversationOrchestrator {
       authority_result: resolvedTurn.authority.allowed ? "allowed" : "denied",
       tier: resolvedTurn.authority.tier,
     });
+    // Timed power requests must not continue an immediate device workflow,
+    // reach a device fallback, or approximate an unsupported schedule.
+    if (context.input.surface === "consumer" && consumerTimedPowerRequest(context.input.message) && !parseDailyRoomLighting(context.input.message)) {
+      const capability = syntheticOfficeActionCapability("consumer.automation.schedule_guard", "automations");
+      const result: DomainResult = {
+        status: "answered",
+        answer: "I couldn't validate a schedule for that request. If the device is available in Automations, you can set it up there. Nothing was saved or switched.",
+        presentation_policy: resultPresentation("text"),
+      };
+      const guardedResponse = await respondFromOfficeActionResult(context, resolvedTurn, capability, result);
+      tracer.finish({ thread_id: guardedResponse.thread_id || null, response_state: guardedResponse.persistence_saved === false ? "unsaved" : "returned" });
+      return guardedResponse;
+    }
     if (activeWorkflow) {
       const workflowCapability = capabilityRegistry.get(activeWorkflow.capability_key);
       if (workflowCapability) {
