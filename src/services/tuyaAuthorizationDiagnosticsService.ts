@@ -45,6 +45,7 @@ function suggestedRemediation(input: {
   if (input.classification === "device_not_linked") return "Reconnect Smart Life for the integration owner, then run a Tuya registry sync.";
   if (input.classification === "permission_denied" || input.classification === "integration_expired") return "Refresh the Smart Life connection for the integration owner.";
   if (input.classification === "authentication_failed") return "Verify the Tuya project credentials and EU region binding.";
+  if (input.classification === "quota_exhausted") return "Check usage and the quota reset time in the Tuya cloud project.";
   if (input.classification === "provider_unavailable" || input.classification === "rate_limited") return "Wait for provider recovery and retry the diagnostic.";
   if (input.virtual) return "No action is required; this virtual appliance reads through its parent IR hub.";
   if (input.classification === "authorized") return "No action required.";

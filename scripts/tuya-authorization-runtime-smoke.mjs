@@ -146,6 +146,38 @@ check(classifyProviderError({ response: { status: 429 }, message: "too many requ
 check(classifyProviderError(new ProviderRequestError({ provider: "tuya", providerCode: 1004, providerMessage: "sign invalid" }), { provider: "tuya" }).classification === "authentication_failed", "credential failures are classified");
 check(classifyProviderError(new Error("unexpected provider response"), { provider: "tuya" }).classification === "unknown_provider_error", "unknown provider failures remain explicit");
 
+const quotaError = new ProviderRequestError({
+  provider: "tuya",
+  providerCode: 28841004,
+  providerMessage: "Please upgrade to the official version: Your quota of Trial Edition is used up.",
+  operation: "getLiveState",
+});
+const quotaAction = classifyProviderError(quotaError);
+check(quotaAction.classification === "quota_exhausted" && !quotaAction.retryable, "Trial Edition quota is not a generic or immediately retryable command failure");
+check(quotaAction.authorization_state === "unknown" && /cloud usage limit/.test(quotaAction.safe_message), "Quota does not masquerade as disconnected hardware or expired credentials");
+check(classifyProviderError({provider: "tuya", code: 28841104}).classification === "quota_exhausted", "Per-API quota receives the same bounded classification");
+check(classifyProviderError({provider: "other", code: 28841004}).classification === "unknown_provider_error", "Tuya quota codes do not contaminate other providers");
+let quotaReads = 0;
+let quotaBlocked = true;
+const quotaSignals = [];
+const quotaRuntime = new DeviceRuntimeStateService({
+  now: () => now,
+  readProviderState: async () => { quotaReads += 1; if (quotaBlocked) throw quotaError; return state; },
+  persistSnapshot: async () => {},
+  broadcast: () => {},
+  emitSignal: async (signal) => { quotaSignals.push(signal); },
+});
+quotaRuntime.set(device, state);
+const quotaFailure = await quotaRuntime.refresh(device, "normal", "background");
+check(quotaFailure?.state?.primary_state === state.primary_state && quotaFailure?.summary?.health_status !== "offline", "Quota failure preserves the last observed physical state");
+check(quotaFailure?.provider_error?.classification === "quota_exhausted" && quotaRuntime.isRefreshSuppressed(device.id), "Quota failure suppresses background refresh rather than repeating it every tick");
+await quotaRuntime.refresh(device, "high", "screen_reopen");
+check(quotaReads === 1 && !quotaSignals.some(signal => signal.eventType === "device.provider.authorization_required"), "Refresh suppression emits no false account relink notification");
+now = new Date(quotaFailure.retry_after).getTime() + 1;
+quotaBlocked = false;
+const quotaRecovery = await quotaRuntime.refresh(device, "normal", "background");
+check(quotaReads === 2 && !quotaRuntime.isRefreshSuppressed(device.id) && quotaRecovery?.provider_error === null, "A later successful provider probe clears the quota cooldown");
+
 for (const [passed, label] of checks) console.log(`${passed ? "PASS" : "FAIL"} ${label}`);
 if (checks.some(([passed]) => !passed)) process.exit(1);
 
