@@ -187,11 +187,11 @@ for (const capability of readModules.buildPhaseBReadCapabilities()) registryModu
 const resident = { id: "resident-1", role: "resident", estate_id: "estate-1", home_id: "home-1", permissions: ["devices.read", "maintenance.read", "visitors.read", "security.read", "utilities.read", "wallet.read", "services.read", "community.read", "automations.read", "scenes.read", "homes.read"] };
 const context = { actor_id: "resident-1", surface: "consumer", role: "resident", permissions: resident.permissions, estate_id: "estate-1", home_id: "home-1", module: "home", resolved_at: now.toISOString() };
 
-async function run(prompt, threadId = null) {
+async function run(prompt, threadId = null, page = null) {
   return orchestratorModule.conversationOrchestrator.run({
     actor: resident,
     oisContext: context,
-    input: { message: prompt, surface: "consumer", estate_id: "estate-1", home_id: "home-1", thread_id: threadId || undefined, context },
+    input: { message: prompt, surface: "consumer", estate_id: "estate-1", home_id: "home-1", thread_id: threadId || undefined, context: page ? {...context,...page} : context },
   });
 }
 
@@ -242,6 +242,78 @@ await check("home summary: attention item surfaced, not a device inventory dump,
   assert.match(response.answer, /AC not cooling|maintenance/i, "the open high-priority maintenance request must be the headline finding");
   assert.doesNotMatch(response.answer, /15,000|NGN 15/i, "must not state the wallet balance unnecessarily in a broad Home summary — §45");
   assert.equal(response.persistence_saved, true);
+});
+
+await check("plain-language home and Devices status use different read-only answers", async () => {
+  for (const [prompt, page] of [
+    ["What's happening here?", { route: "/ai", module: "ai" }],
+    ["What’s happening in my home?", { route: "/devices", module: "ai" }],
+  ]) {
+    const reply = await run(prompt, null, page);
+    assert.equal(reply.execution.orchestrator_v2.capability_key, "home.summary.read");
+    assert.match(reply.answer, /AC not cooling|maintenance/i);
+    assert.equal(reply.requiresConfirmation, false);
+  }
+  for (const prompt of ["What's happening here?", "Which devices are active?", "What devices are active"]) {
+    const reply = await run(prompt, null, { route: "/devices", module: "ai" });
+    assert.equal(reply.execution.orchestrator_v2.capability_key, "devices.availability.read");
+    assert.match(reply.answer, /Switched on \(/);
+    assert.match(reply.answer, /Online \(/);
+    assert.doesNotMatch(reply.answer, /no enabled|confirmed offline from fresh evidence/i);
+    assert.equal(reply.requiresConfirmation, false);
+  }
+});
+
+await check("active devices distinguish fresh switch readings and connectivity, not stale or physical state", async () => {
+  const { buildDeviceAvailabilityInventoryAnswer, tableBlockForContract } = await import("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
+  const { applyConsumerStatusQuestion } = await import("../dist/oyi-core/interpretation/consumerStatusQuestions.js");
+  const { parseSemanticFrame } = await import("../dist/oyi-core/interpretation/SemanticFrameParser.js");
+  const prompt = "Which devices are active?";
+  const testFact = (label, truth_state, availability, operating_state) => ({fact_type:"device_availability", object:{label}, truth_state, value:{availability,operating_state}});
+  const facts = [testFact("Desk lamp","confirmed","online",true),testFact("Hall outlet","confirmed","online",false),testFact("Stale pump","observed","online",true),testFact("Unknown AC","unavailable","unknown",null)];
+  const contract = {surface:"consumer",intent:"device_availability_inventory",scope_mode:"home_scope",temporal_scope:{},target:{},evidence_requirements:{}};
+  const answer = buildDeviceAvailabilityInventoryAnswer(facts, contract, prompt);
+  assert.match(answer, /Switched on \(1\): Desk lamp/);
+  assert.match(answer, /Online \(2\): Desk lamp, Hall outlet/);
+  assert.match(answer, /can’t confirm connectivity for 2 devices/);
+  assert.doesNotMatch(answer, /Stale pump|Unknown AC/);
+  assert.match(answer, /doesn’t confirm that the appliance itself is running/);
+  assert.equal(tableBlockForContract(contract, facts, {}, prompt), null);
+  assert.match(buildDeviceAvailabilityInventoryAnswer([{fact_type:"device_inventory_unavailable"}],contract,prompt),/could not retrieve/i);
+  const contextual = "What’s happening here?";
+  assert.equal(applyConsumerStatusQuestion({message:contextual,surface:"consumer",context:{route:"/devices",device_id:"selected"}},parseSemanticFrame(contextual)).operation,parseSemanticFrame(contextual).operation);
+  assert.equal(applyConsumerStatusQuestion({message:contextual,surface:"facility",context:{route:"/devices"}},parseSemanticFrame(contextual)).operation,parseSemanticFrame(contextual).operation);
+  const compound = "Which devices are active, then turn the fan off";
+  assert.equal(applyConsumerStatusQuestion({message:compound,surface:"consumer",context:{route:"/devices"}},parseSemanticFrame(compound)).mutationIntent,true);
+});
+
+await check("legacy maintenance assignee labels do not poison verified names or reveal stored text", async () => {
+  const { loadMaintenanceRequestFacts } = await import("../dist/oyi-core/domains/maintenance/maintenanceEvidence.js");
+  const { buildMaintenanceDetailAnswer } = await import("../dist/oyi-core/presentation/conversationAnswerPresentation.js");
+  const operatorId = "3e473a9f-f13d-4ebe-b99f-9b070b1c6713";
+  const db = fakeSupabase.db;
+  const originalRequests = db.maintenance_requests, originalUsers = db.users, originalMembers = db.estate_memberships;
+  try {
+    db.maintenance_requests = [
+      {...originalRequests[0], id: "legacy-assignee", title: "Legacy fan repair", assigned_to: "Unverified text label"},
+      {...originalRequests[0], id: "verified-assignee", title: "Verified fan repair", assigned_to: operatorId},
+    ];
+    db.estate_memberships = [{estate_id:"estate-1",user_id:operatorId,status:"active",role:"maintenance_operator"}];
+    db.users = [{id:operatorId,full_name:"Fixture Technician",account_status:"active"}];
+    const contract={conversation_request_id:"legacy-assignee-test",temporal_scope:{mode:"current"},target:{}};
+    const facts=await loadMaintenanceRequestFacts({surface:"consumer",message:"Maintenance status"}, context, contract);
+    const legacy=facts.find(f=>f.object.canonical_id==="legacy-assignee");
+    const verified=facts.find(f=>f.object.canonical_id==="verified-assignee");
+    assert.equal(legacy.value.assigned_to,true);
+    assert.equal(legacy.value.assigned_professional,null);
+    assert.equal(legacy.value.assigned_professional_evidence_unavailable,true);
+    assert.equal(verified.value.assigned_professional.display_name,"Fixture Technician");
+    assert.doesNotMatch(JSON.stringify(facts),/Unverified text label/);
+    assert.match(buildMaintenanceDetailAnswer([legacy],"Who is assigned?", "legacy-assignee"),/identity could not be verified/);
+    assert.match(buildMaintenanceDetailAnswer([verified],"Who is assigned?", "verified-assignee"),/Fixture Technician/);
+  } finally {
+    db.maintenance_requests=originalRequests;db.users=originalUsers;db.estate_memberships=originalMembers;
+  }
 });
 
 await check("home attention: explicit attention-only phrasing routes to home.attention.read", async () => {

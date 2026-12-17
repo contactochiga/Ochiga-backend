@@ -27,6 +27,8 @@ import { buildContributorSummary } from "../contributorSummary";
 import { capabilityService } from "../../capabilities/CapabilityService";
 import { buildResultSetContext, type ResultSetContext } from "../../context/resultSetContext";
 
+import { isContextStatusQuestion, isExplicitHomeStatusQuestion } from "../../interpretation/consumerStatusQuestions";
+
 function text(value: unknown) {
   return String(value ?? "").trim();
 }
@@ -346,7 +348,7 @@ function roomsInventoryCapability(): CapabilityModule {
 
 export function buildRoomHomeCapabilities(): CapabilityModule[] {
   return [
-    homeCapability("home.summary.read", "summary", "inventory", (frame) => HOME_BROAD_QUESTION.test(frame.normalizedText) && !/\b(attention|overnight|today|happened)\b/i.test(frame.normalizedText) && !roomPhraseForIntelligence(frame.normalizedText)),
+    homeCapability("home.summary.read", "summary", "inventory", (frame) => (frame.domain === "home" && (isContextStatusQuestion(frame.rawText) || isExplicitHomeStatusQuestion(frame.rawText))) || (HOME_BROAD_QUESTION.test(frame.normalizedText) && !/\b(attention|overnight|today|happened)\b/i.test(frame.normalizedText) && !roomPhraseForIntelligence(frame.normalizedText))),
     homeCapability("home.attention.read", "attention", "inventory", (frame) => /\bneeds? (my )?attention\b|\banything (i should know|wrong)\b|\bis everything (ok|okay|fine)\b/i.test(frame.normalizedText) && !roomPhraseForIntelligence(frame.normalizedText)),
     homeCapability("home.activity.read", "activity", "recent", (frame) => /\bwhat happened\b|\bwhat changed\b|\bovernight\b|\bwhile i was away\b/i.test(frame.normalizedText) && /\bhome|house\b/i.test(frame.normalizedText) && !roomPhraseForIntelligence(frame.normalizedText)),
     roomCapability("room.status.read", "status", (frame) => isRoomBroadQuestion(frame.normalizedText) && !/\bwrong|attention|changed|happened\b/i.test(frame.normalizedText)),
