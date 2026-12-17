@@ -479,6 +479,20 @@ await check("maintenance named subject switches across records with fresh scoped
     assert.equal(home.execution.orchestrator_v2.capability_key,"room.status.read");
   }finally{fakeSupabase.db.maintenance_requests=fakeSupabase.db.maintenance_requests.filter(r=>!["mr-light","mr-fan","mr-other"].includes(r.id));}
 });
+await check("Home timed power request cannot return an immediate approval or save a rule", async () => {
+  const before = JSON.stringify(fakeSupabase.db.consumer_automations);
+  const baseline = await run("How is my home?");
+  for (const prompt of [
+    "Create a daily automation to turn off the Room 2 Ac switch at 6:30 a.m. Africa/Lagos time. Schedule it only; do not turn it off now.",
+    "Turn on the Room 2 Ac switch every day at 10 p.m. Africa/Lagos",
+  ]) {
+    const reply = await run(prompt, baseline.thread_id);
+    assert.match(reply.answer, /Nothing was saved or switched/);
+    assert.doesNotMatch(reply.answer, /Shall I turn|Confirm action/);
+    assert.equal(reply.execution?.status, "read_only");
+    assert.equal(JSON.stringify(fakeSupabase.db.consumer_automations), before);
+  }
+});
 console.log("oyi-programme2-room-home-intelligence-smoke passed");
 
 // Current-state coverage cannot silently treat stale evidence as verified.
