@@ -17,7 +17,7 @@ import { loadWalletTransactionFacts, loadWalletBalanceFacts } from "../domains/w
 import { loadUtilitySpendingFacts, loadServiceAccountFacts, loadUtilityTariffFacts, loadUtilityPurchaseFacts, UTILITY_SERVICE_KEYS } from "../domains/utilities/utilityEvidence";
 import { buildUtilitySpendingAnswer, buildUtilityActiveAnswer, buildUtilityTariffAnswer, buildUtilityPurchasesAnswer } from "../domains/utilities/utilityConversationAnswers";
 import { loadMaintenanceRequestFacts } from "../domains/maintenance/maintenanceEvidence";
-import { loadVisitorAccessFacts } from "../domains/visitors/visitorEvidence";
+import { loadVisitorAccessFacts, requestsPendingVisitorAccess } from "../domains/visitors/visitorEvidence";
 import { selectMaintenanceDetailFact, buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
 import { loadSecurityIncidentFacts } from "../domains/security/securityEvidence";
 import { buildSecurityIncidentsAnswer } from "../domains/security/securityConversationAnswers";
@@ -946,7 +946,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       evidenceRequirements: [readRequirement("visitors", "visitor_access")],
       supports: (frame) => frame.domain === "visitors" && (frame.operation === "list" || frame.operation === "inspect" || /\bvisitors?|visited|visiting|guest|access code|pending arrival\b/i.test(frame.normalizedText)),
       collect: async (context) => {
-        const facts = await loadVisitorAccessFacts(context.input, context.oisContext, requestContract(context));
+        const facts = await loadVisitorAccessFacts(context.input, context.oisContext, requestContract(context), { pendingConsumerOnly: requestsPendingVisitorAccess(context.input.message) });
         return facts.map(evidenceFromFact);
       },
       answer: (context, evidence) => {
@@ -957,6 +957,13 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
             answer: "Visitor access evidence is unavailable right now. I did not treat that as no visitors on file.",
             presentation_policy: resultPresentation("text"),
           };
+        }
+        if (context.input.surface === "consumer" && requestsPendingVisitorAccess(context.input.message)) {
+          const count = facts.length;
+          const answer = count === 0 ? "You have no pending visitor requests for this home." : count === 1
+            ? "You have 1 pending visitor request for this home."
+            : `You have ${count === 50 ? "at least " : ""}${count} pending visitor requests for this home.`;
+          return { status: count ? "answered" : "empty", answer, presentation_policy: resultPresentation("list") };
         }
         return { status: facts.length ? "answered" : "empty", answer: buildVisitorAccessAnswer(facts), presentation_policy: resultPresentation("list") };
       },
