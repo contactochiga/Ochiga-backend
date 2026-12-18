@@ -12,9 +12,11 @@ export async function persistStandardVoiceHistory(grant: VerifiedThreadVoice, en
     peerId: fromFacility ? pair.residentActorId : pair.facilityActorId,
     surface: fromFacility ? "facility" : "consumer",
   }, process.env)) return false;
-  const {data,error}=await supabaseAdmin.rpc("append_verified_thread_voice_history_v1",{
+  const recordDuration = entry.durationSeconds !== undefined;
+  const {data,error}=await supabaseAdmin.rpc(recordDuration ? "append_verified_thread_voice_history_v2" : "append_verified_thread_voice_history_v1",{
     p_id:entry.callId,p_thread:grant.threadId,p_estate:pair.estateId,p_home:pair.homeId,
     p_operator:pair.facilityActorId,p_resident:pair.residentActorId,p_caller:entry.callerId,p_outcome:entry.outcome,p_ended_at:entry.endedAt,
+    ...(recordDuration ? { p_duration_seconds: entry.durationSeconds } : {}),
   });
   // No implicit replay/duplicate notification; distinct SQL function verifies
   // authorization atomically and returns false if already durably written.

@@ -2,7 +2,7 @@ import type { CommunicationRtcConfig } from "../communications/communicationCont
 import { InternalCallPilot, type CallHistoryEntry } from "./internalCallPilot";
 import { threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
 
-type Event = "start" | "accept" | "decline" | "hangup" | "signal";
+type Event = "start" | "accept" | "decline" | "hangup" | "signal" | "media";
 type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number };
 type Seat = { cell: Cell; key: symbol; expiresAt: number };
 type Cell = { grant: VerifiedThreadVoice; engine: InternalCallPilot; claim?: Seat; expiresAt: number };
@@ -93,7 +93,7 @@ export class ThreadVoiceRuntime {
     if (prior) return sameGrant(prior.grant, grant) ? prior : null;
     if (this.cells.size >= MAX_CELLS) return null;
     const cell: Cell = { grant, expiresAt: Date.now()+IDLE_MS, engine: new InternalCallPilot({
-      pair: grant.pair, retryMs: 0,
+      pair: grant.pair, retryMs: 0, measureDuration: true,
       eligible: async () => this.stillAuthorized(grant),
       verifyThread: async (_, threadId) => threadId === grant.threadId && await this.stillAuthorized(grant),
       iceConfig: () => this.ports.iceConfig(),
