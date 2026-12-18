@@ -506,12 +506,15 @@ export async function listInbox(req: Request, res: Response) {
         .eq("is_hidden", false)
         .neq("sender_id", user.id);
       if (lastReadAt) q = q.gt("created_at", lastReadAt);
-      const { count } = await q;
+      const { count, error: countError } = await q;
+      if (countError) throw countError;
       unread_count = Number(count || 0);
 
       return {
         id: threadId,
         kind: t.kind,
+        estate_id: clean(t.estate_id),
+        home_id: clean(t.home_id) || null,
         peer: peer
           ? {
               id: String(peer.id),
@@ -536,7 +539,8 @@ export async function listInbox(req: Request, res: Response) {
         last_message_at: t.last_message_at || null,
       };
     })
-  );
+  ).catch(() => null);
+  if (!threadsOut) return res.status(503).json({ error: "Unread conversation counts unavailable" });
 
   return res.json({ threads: threadsOut });
 }
@@ -782,13 +786,25 @@ export async function markThreadRead(req: Request, res: Response) {
     return res.status(error?.statusCode || 403).json({ error: error?.message || "Thread is outside the selected context" });
   }
 
-  const { error } = await supabaseAdmin
-    .from("dm_thread_members")
-    .update({ last_read_at: new Date().toISOString() } as any)
-    .eq("thread_id", threadId)
-    .eq("user_id", user.id)
-    .eq("is_active", true);
-
+  const hasCursor = req.body?.through_message_id !== undefined;
+  let cutoff = new Date().toISOString();
+  if (hasCursor) {
+    const id = clean(req.body.through_message_id);
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return res.status(400).json({ error: "Invalid message cursor" });
+    let cursorQuery = supabaseAdmin.from("dm_messages").select("created_at").eq("id", id)
+      .eq("thread_id", threadId).eq("estate_id", thread.estate_id).eq("is_hidden", false);
+    cursorQuery = thread.home_id ? cursorQuery.eq("home_id", thread.home_id) : cursorQuery.is("home_id", null);
+    const { data: cursor, error: cursorError } = await cursorQuery.maybeSingle();
+    if (cursorError) return res.status(503).json({ error: "Read cursor unavailable" });
+    if (!cursor?.created_at) return res.status(404).json({ error: "Message cursor unavailable" });
+    cutoff = new Date(cursor.created_at).toISOString();
+  }
+  let scope = supabaseAdmin.from("dm_thread_members")
+    .update({ last_read_at: cutoff } as any)
+    .eq("thread_id", threadId).eq("user_id", user.id).eq("estate_id", thread.estate_id).eq("is_active", true)
+    .or(`last_read_at.is.null,last_read_at.lt.${cutoff}`);
+  scope = thread.home_id ? scope.eq("home_id", thread.home_id) : scope.is("home_id", null);
+  const { error } = await scope;
   if (error) return res.status(500).json({ error: error.message });
   return res.json({ ok: true });
 }
