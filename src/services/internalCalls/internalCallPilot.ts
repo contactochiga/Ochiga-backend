@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { CommunicationRtcConfig } from "../communications/communicationContracts";
+import { pilotThreadId } from "./internalCallThreadScope";
 
 export type PilotPair = { estateId: string; homeId: string; facilityActorId: string; residentActorId: string };
 type Surface = "facility" | "consumer";
 type Event = "register" | "unregister" | "start" | "accept" | "decline" | "hangup" | "signal";
 type SignalKind = "offer" | "answer" | "ice";
-type Call = { id: string; caller: string; callee: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; timer: ReturnType<typeof setTimeout> };
-type Ack = { ok: true; callId?: string; expiresAt?: string } | { ok: false; error: string };
+type Call = { id: string; threadId: string | null; caller: string; callee: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; timer: ReturnType<typeof setTimeout> };
+type Ack = { ok: true; callId?: string; expiresAt?: string; threadId?: string } | { ok: false; error: string };
 type Json = Record<string, unknown>;
 type PilotOptions = {
   pair: PilotPair;
   eligible: (pair: PilotPair) => Promise<boolean>;
+  verifyThread?: (pair: PilotPair, threadId: string) => Promise<boolean>;
   iceConfig: () => Promise<CommunicationRtcConfig>;
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
   ringMs?: number;
@@ -94,7 +96,7 @@ export class InternalCallPilot {
 
   private notify(call: Call, body: Json) {
     for (const target of [call.caller, call.callee]) {
-      this.options.publish(target, "internal-call:state", { callId: call.id, homeId: this.options.pair.homeId, ...body });
+      this.options.publish(target, "internal-call:state", { callId: call.id, homeId: this.options.pair.homeId, ...(call.threadId ? { threadId: call.threadId } : {}), ...body });
     }
   }
 
@@ -143,6 +145,10 @@ export class InternalCallPilot {
       if (this.call) return fail("call_in_progress");
       if (Date.now() - this.lastStart < (this.options.retryMs ?? 8000)) return fail("retry_later");
       if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.sockets.get(surface) !== socketId) return fail("not_available");
+      const threadId = pilotThreadId(body.threadId);
+      // An explicit thread context never falls back to Buildings authority.
+      if (body.threadId !== undefined && (!threadId || !await this.options.verifyThread?.(this.options.pair, threadId))) return fail("thread_not_available");
+      if (!isConnected() || this.expired() || this.sockets.get(surface) !== socketId) return fail("not_available");
       const callee = this.sockets.get("consumer");
       if (!callee) return fail("resident_not_ready");
       if (this.call) return fail("call_in_progress");
@@ -152,10 +158,10 @@ export class InternalCallPilot {
       const now = Date.now();
       this.lastStart = now;
       const expires = now + ms;
-      this.call = { id, caller: socketId, callee, expires, phase: "ringing", offer: false, answer: false, signalCount: 0, timer: this.setTimer(id, ms, "unanswered") };
+      this.call = { id, threadId, caller: socketId, callee, expires, phase: "ringing", offer: false, answer: false, signalCount: 0, timer: this.setTimer(id, ms, "unanswered") };
       const expiresAt = new Date(expires).toISOString();
-      this.options.publish(callee, "internal-call:incoming", { callId: id, homeId: this.options.pair.homeId, expiresAt });
-      return { ok: true, callId: id, expiresAt };
+      this.options.publish(callee, "internal-call:incoming", { callId: id, homeId: this.options.pair.homeId, expiresAt, ...(threadId ? { threadId } : {}) });
+      return { ok: true, callId: id, expiresAt, ...(threadId ? { threadId } : {}) };
     }
     const call = this.call;
     if (!call || body.callId !== call.id || ![call.caller, call.callee].includes(socketId)) return fail("call_unavailable");
@@ -178,11 +184,19 @@ export class InternalCallPilot {
         if (this.call === call) this.finish("no_longer_authorized");
         return fail("not_available");
       }
+      if (call.threadId && !await this.options.verifyThread?.(this.options.pair, call.threadId)) {
+        if (this.call === call) this.finish("thread_not_available");
+        return fail("thread_not_available");
+      }
       let ice: CommunicationRtcConfig;
       try { ice = await this.options.iceConfig(); }
       catch {
         if (this.call === call) this.finish("rtc_unavailable");
         return fail("rtc_unavailable");
+      }
+      if (call.threadId && !await this.options.verifyThread?.(this.options.pair, call.threadId)) {
+        if (this.call === call) this.finish("thread_not_available");
+        return fail("thread_not_available");
       }
       if (this.call !== call || call.phase !== "ringing" || call.expires <= Date.now() || !isConnected()) return fail("call_unavailable");
       clearTimeout(call.timer);
@@ -213,7 +227,7 @@ export class InternalCallPilot {
       else call.answer = true;
     }
     call.signalCount++;
-    this.options.publish(socketId === call.caller ? call.callee : call.caller, "internal-call:signal", { callId: call.id, kind, data });
+    this.options.publish(socketId === call.caller ? call.callee : call.caller, "internal-call:signal", { callId: call.id, ...(call.threadId ? { threadId: call.threadId } : {}), kind, data });
     return good();
   }
 }
