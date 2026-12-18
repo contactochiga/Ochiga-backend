@@ -110,3 +110,13 @@ test("socket that disconnects while checking membership cannot reserve a role", 
   assert.equal((await closing).error, "not_available");
   await f.ready();
 });
+
+test("consumer can disarm while authorization is still pending", async () => {
+  const f = fixture();
+  const pending = f.phone("register", { surface:"consumer", homeId:pair.homeId });
+  assert.equal((await f.phone("unregister")).ok, true);
+  assert.equal((await pending).error, "not_available");
+  await f.desk("register", { surface:"facility" });
+  assert.equal((await f.desk("start", req)).error, "resident_not_ready");
+  await f.ready();
+});

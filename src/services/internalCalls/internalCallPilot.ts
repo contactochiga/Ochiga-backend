@@ -60,6 +60,7 @@ function audioSignal(kind: SignalKind, value: unknown): Json | null {
  */
 export class InternalCallPilot {
   private readonly sockets = new Map<Surface, string>();
+  private readonly registering = new Map<string, symbol>();
   private call: Call | null = null;
   private lastStart = 0;
 
@@ -96,6 +97,7 @@ export class InternalCallPilot {
   disconnect(socketId: string) {
     // Also cancels an in-flight registration if the socket closes during its
     // async authority check; an ephemeral socket must not reserve a seat.
+    this.registering.delete(socketId);
     for (const [surface, id] of this.sockets) if (id === socketId) this.sockets.delete(surface);
     if (this.call?.caller === socketId || this.call?.callee === socketId) this.finish("disconnected");
   }
@@ -106,17 +108,23 @@ export class InternalCallPilot {
     const body = record(payload);
     if (event === "register") {
       if (body.surface !== surface || (surface === "consumer" && body.homeId !== this.options.pair.homeId)) return fail("not_available");
-      if (!await this.options.eligible(this.options.pair) || !isConnected()) return fail("not_available");
-      const existing = this.sockets.get(surface);
-      if (existing && existing !== socketId) return fail("test_session_already_enabled");
-      this.sockets.set(surface, socketId);
-      return good();
+      const attempt = Symbol("pilot-registration");
+      this.registering.set(socketId, attempt);
+      try {
+        if (!await this.options.eligible(this.options.pair) || !isConnected() || this.registering.get(socketId) !== attempt) return fail("not_available");
+        const existing = this.sockets.get(surface);
+        if (existing && existing !== socketId) return fail("test_session_already_enabled");
+        this.sockets.set(surface, socketId);
+        return good();
+      } finally {
+        if (this.registering.get(socketId) === attempt) this.registering.delete(socketId);
+      }
     }
-    if (this.sockets.get(surface) !== socketId) return fail("not_registered");
     if (event === "unregister") {
       this.disconnect(socketId);
       return good();
     }
+    if (this.sockets.get(surface) !== socketId) return fail("not_registered");
     if (event === "start") {
       if (surface !== "facility" || body.homeId !== this.options.pair.homeId || body.residentId !== this.options.pair.residentActorId) return fail("not_available");
       if (this.call) return fail("call_in_progress");

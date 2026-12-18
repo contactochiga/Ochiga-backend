@@ -36,7 +36,10 @@ export function createInternalCallSocketRegistrar(io: Server) {
     iceConfig: getCommunicationRtcConfig,
     publish: (id, event, body) => io.sockets.sockets.get(id)?.emit(event, body),
   }) : null;
-  return (socket: Socket) => {
+  return (socket: Socket) => attachInternalCallPilotSocket(socket, pilot);
+}
+
+export function attachInternalCallPilotSocket(socket: Socket, pilot: InternalCallPilot | null) {
     for (const event of ["register", "unregister", "start", "accept", "decline", "hangup", "signal"] as const) {
       socket.on(`internal-call:${event}`, (payload: unknown, ack?: (result: unknown) => void) => {
         if (typeof ack !== "function") return;
@@ -47,5 +50,4 @@ export function createInternalCallSocketRegistrar(io: Server) {
       });
     }
     socket.on("disconnect", () => pilot?.disconnect(socket.id));
-  };
 }
