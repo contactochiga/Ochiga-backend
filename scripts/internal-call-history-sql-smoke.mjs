@@ -53,5 +53,26 @@ assert.equal(notice.payload.push_ready, false);
 assert.equal(notice.delivery_channel, "in_app");
 assert.equal((await db.query("select count(*)::int count from notifications")).rows[0].count, 1);
 assert.equal((await db.query("select extract(year from last_message_at)::int as last_year from dm_threads")).rows[0].last_year, 2030);
+await db.exec("reset role");
+await db.exec(readFileSync(new URL("../supabase/migrations/20261218164500_bidirectional_call_thread_history.sql", import.meta.url), "utf8"));
+await db.exec("update dm_threads set is_archived = false");
+const appendV2 = async (call, caller, outcome) => (await db.query(
+  "select append_internal_call_thread_history_v2($1,$2,$3,$4,$5,$6,$7,$8,$9) as saved",
+  [id(call), id(10), id(1), id(2), id(3), id(4), id(caller), outcome, "2026-12-18T16:30:00Z"]
+)).rows[0].saved;
+await db.exec("set role authenticated");
+await assert.rejects(() => appendV2(110, 4, "missed"), /permission denied/);
+await db.exec("set role service_role");
+assert.equal(await appendV2(110, 6, "missed"), false);
+assert.equal(await appendV2(110, 4, "missed"), true);
+assert.equal(await appendV2(110, 4, "missed"), false);
+assert.equal(await appendV2(111, 4, "cancelled"), true);
+assert.equal(await appendV2(112, 3, "missed"), true);
+const directional = (await db.query("select user_id,home_id,payload from notifications")).rows.filter(row => [id(110), id(112)].includes(row.payload.messageId));
+assert.deepEqual(directional.map(row => [row.payload.messageId, row.user_id]).sort(), [[id(110),id(3)],[id(112),id(4)]]);
+assert.ok(directional.every(row => !row.payload.push_ready && row.payload.thread_id === id(10) && row.payload.home_id === id(2)));
+assert.equal(directional.find(row=>row.user_id===id(3)).home_id,null);
+assert.equal(directional.find(row=>row.user_id===id(4)).home_id,id(2));
+assert.equal((await db.query("select metadata from dm_messages where id=$1",[id(110)])).rows[0].metadata.call.callerId,id(4));
 await db.close();
 console.log("Internal call history SQL authorization, idempotency and in-app routing passed.");
