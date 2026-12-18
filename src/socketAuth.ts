@@ -54,7 +54,7 @@ export async function authenticateSocket(socket: Socket, next: (err?: Error) => 
       return next(new Error("unauthorized"));
     }
 
-    const decoded = jwt.verify(token, APP_JWT_SECRET) as SocketUser;
+    const decoded = jwt.verify(token, APP_JWT_SECRET) as SocketUser & { exp?: number };
     if (!decoded?.id || !decoded?.role) throw new Error("invalid_token_payload");
 
     const { data } = await supabaseAdmin
@@ -80,6 +80,7 @@ export async function authenticateSocket(socket: Socket, next: (err?: Error) => 
     };
 
     socket.data.user = user;
+    socket.data.authenticatedTokenExpiresAt = typeof decoded.exp === "number" && Number.isFinite(decoded.exp) ? decoded.exp * 1_000 : null;
     return next();
   } catch (error: any) {
     void emitAuditEvent({

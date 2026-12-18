@@ -18,3 +18,22 @@ export async function authorizeThreadVoiceFromStore(scope: ThreadVoiceScope) {
   if (thread.error || home.error || estates.error || household.error || direct.error) return null;
   return verifyThreadVoiceEvidence(scope, { thread: thread.data, home: home.data, estates: estates.data || [], household: household.data || [], direct: direct.data || [] });
 }
+
+// Existing inbox already restricts the thread to the active reader. This
+// separate lookup freshly verifies the pair and exact role for every option.
+export async function standardThreadVoiceInboxCapability(input: {
+  actorId: string; estateId: string; homeId: string | null; surface: unknown;
+  thread: { id: string; estate_id: string; home_id?: string | null; user_a_id: string; user_b_id: string; kind: string; is_archived: boolean };
+}) {
+  const { integratedThreadVoiceEnabled } = await import("./threadVoiceAuthority");
+  if (!integratedThreadVoiceEnabled(process.env) || (input.surface !== "facility" && input.surface !== "consumer")) return null;
+  const { thread } = input;
+  if (thread.kind !== "direct" || thread.is_archived !== false || thread.estate_id !== input.estateId ||
+    !thread.home_id || (input.surface === "consumer" ? input.homeId !== thread.home_id : input.homeId && input.homeId !== thread.home_id)) return null;
+  const peerId = thread.user_a_id === input.actorId ? thread.user_b_id : thread.user_b_id === input.actorId ? thread.user_a_id : "";
+  const scope: ThreadVoiceScope = {
+    actorId:input.actorId, peerId, estateId:input.estateId, homeId:thread.home_id, threadId:thread.id, surface:input.surface,
+  };
+  const { makeThreadVoiceCapability } = await import("./threadVoiceV1");
+  return makeThreadVoiceCapability(scope,await authorizeThreadVoiceFromStore(scope).catch(()=>null));
+}

@@ -5,7 +5,7 @@ export const VOICE_V1 = "thread-voice:v1:";
 const CAPABILITY_TTL_MS = 30_000;
 const EVENTS = ["start", "accept", "decline", "hangup", "signal"] as const;
 type SocketPort = { id: string; connected: boolean; on: (event:string, handler:(payload?:unknown, ack?:(result:unknown)=>void)=>void)=>void };
-type VerifiedSocketContext = { actorId: string; estateId: string; homeId?: string | null; surface: ThreadVoiceScope["surface"] };
+type VerifiedSocketContext = { actorId: string; estateId?: string | null; homeId?: string | null; surface: ThreadVoiceScope["surface"] };
 const read = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const fail = {ok:false,error:"not_available"};
 const literal = (field: unknown) => typeof field === "string" && field.length <= 36 ? field : "";
@@ -36,8 +36,8 @@ export function attachThreadVoiceV1(socket:SocketPort, runtime:ThreadVoiceRuntim
   let generation=0;
   const current = (scope:ThreadVoiceScope) => {
     const c=context();
-    return socket.connected && c?.actorId===scope.actorId && c?.surface===scope.surface && c?.estateId===scope.estateId &&
-      (scope.surface==="facility" ? (!c.homeId || c.homeId===scope.homeId) : c.homeId===scope.homeId);
+    return socket.connected && c?.actorId===scope.actorId && c?.surface===scope.surface &&
+      (!c.estateId || c.estateId===scope.estateId) && (!c.homeId || c.homeId===scope.homeId);
   };
   function reset(){
     generation++;
@@ -70,4 +70,8 @@ export function attachThreadVoiceV1(socket:SocketPort, runtime:ThreadVoiceRuntim
     void runtime.dispatch(socket.id,event,payload).then(result=>ack(result)).catch(()=>ack(fail));
   });
   socket.on("disconnect",reset);
+  return {
+    scopeChanged: (force = false) => { if (binding && (force || !current(binding))) reset(); },
+    close: reset,
+  };
 }

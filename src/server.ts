@@ -1,3 +1,4 @@
+import { createThreadVoiceSocketRegistrar } from "./services/internalCalls/threadVoiceSocketRegistrar";
 import { createInternalCallSocketRegistrar } from "./services/internalCalls/internalCallSocketHandlers";
 // src/server.ts
 import http from "http";
@@ -114,6 +115,7 @@ async function canHostCommunityPostSocketResource(user: any, postId: string) {
 
 io.use(authenticateSocket);
 const registerInternalCallSocketHandlers = createInternalCallSocketRegistrar(io);
+const standardThreadVoice = createThreadVoiceSocketRegistrar(io);
 
 // A Socket.IO/EventEmitter listener's return value is never awaited or
 // caught by the emitter itself -- an async listener that rejects (e.g. an
@@ -133,6 +135,7 @@ function safeSocketHandler<Args extends unknown[]>(event: string, handler: (...a
 // SOCKET.IO CONNECTIONS
 // ---------------------------
 io.on("connection", (socket) => {
+  const standardVoiceBinding = standardThreadVoice.attach(socket);
   operationalMetrics.increment("oyi_socket_events_total", { event: "connection" });
   runtimeHealthRegistry.markSocketConnected(io.of("/").sockets.size);
   logger.info("socket_connected", {
@@ -197,7 +200,10 @@ io.on("connection", (socket) => {
     }
     if (estateId) socket.join(`estate:${estateId}`);
     if (homeId) socket.join(`home:${homeId}`);
+    const previousScope = socket.data.active_scope as { estate_id: string | null; home_id: string | null } | undefined;
     socket.data.active_scope = { estate_id: estateId || null, home_id: homeId || null };
+    standardVoiceBinding?.scopeChanged(Boolean(previousScope &&
+      (previousScope.estate_id !== socket.data.active_scope.estate_id || previousScope.home_id !== socket.data.active_scope.home_id)));
     socket.emit("scope:active", socket.data.active_scope);
   }));
 
@@ -306,6 +312,7 @@ async function gracefulShutdown(signal: NodeJS.Signals) {
     stopAutomationRuntimeV2Scheduler();
     stopGoalRuntimeScheduler();
     stopCommunityPublicationScheduler();
+    standardThreadVoice.close();
     io.close();
     await shutdownMqttBridge().catch((error) => logger.warn("mqtt_bridge_shutdown_failed", { error }));
     if (redis.isOpen) await redis.quit().catch((error) => logger.warn("redis_shutdown_failed", { error }));

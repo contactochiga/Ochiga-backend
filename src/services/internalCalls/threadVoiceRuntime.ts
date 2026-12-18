@@ -6,7 +6,7 @@ type Event = "start" | "accept" | "decline" | "hangup" | "signal";
 type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number };
 type Seat = { cell: Cell; key: symbol; expiresAt: number };
 type Cell = { grant: VerifiedThreadVoice; engine: InternalCallPilot; claim?: Seat; expiresAt: number };
-type Ports = {
+export type ThreadVoiceRuntimePorts = {
   authorize: (scope: ThreadVoiceScope) => Promise<VerifiedThreadVoice | null>;
   iceConfig: () => Promise<CommunicationRtcConfig>;
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
@@ -52,7 +52,7 @@ export class ThreadVoiceRuntime {
   private closed = false;
   private readonly enabled: boolean;
 
-  constructor(private readonly ports: Ports, env: NodeJS.ProcessEnv = process.env) {
+  constructor(private readonly ports: ThreadVoiceRuntimePorts, env: NodeJS.ProcessEnv = process.env) {
     this.enabled = threadVoiceEnabled(env);
     this.timer = setInterval(() => { void this.sweep(); }, 5_000);
     this.timer.unref?.();
@@ -101,7 +101,7 @@ export class ThreadVoiceRuntime {
         if (event === "internal-call:state" && body.state === "ended" && cell.claim) this.release(cell.claim);
         const binding = this.sockets.get(socketId);
         if (binding?.cell === cell && this.live(binding)) {
-          try { this.ports.publish(socketId, event, body); } catch { /* malformed transport cannot keep a seat or crash the process */ }
+          try { this.ports.publish(socketId, event, {...body,threadId:grant.threadId,homeId:grant.pair.homeId}); } catch { /* malformed transport cannot keep a seat or crash the process */ }
         }
       },
       persistHistory: async (_, entry) => {
