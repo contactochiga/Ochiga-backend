@@ -130,3 +130,75 @@ test("live pilot requires a UTC end time within four hours and will not arm afte
   const expired = fixture({ deadline: Date.now() - 1 });
   assert.equal((await expired.desk("register",{surface:"facility"})).error,"not_available");
 });
+
+test("shared direct-thread matching rejects archive, global and cross-home or estate scope", async () => {
+  const { matchingPilotThread, matchingPilotThreadMembers, pilotThreadId } = await import("../dist/services/internalCalls/internalCallThreadScope.js");
+  const row = { id: id(10), estate_id: pair.estateId, home_id: pair.homeId, user_a_id: pair.residentActorId, user_b_id: pair.facilityActorId, kind: "direct", is_archived: false };
+  assert.equal(matchingPilotThread(row, pair), true);
+  for (const invalid of [
+    { home_id: null }, { home_id: id(11) }, { estate_id: id(12) }, { user_a_id: id(13) }, { user_b_id: pair.residentActorId },
+    { kind: "group" }, { is_archived: true }, { is_archived: null }, { id: "not-a-uuid" },
+  ]) assert.equal(matchingPilotThread({ ...row, ...invalid }, pair), false);
+  const members = [pair.residentActorId, pair.facilityActorId].map(user_id => ({ user_id }));
+  assert.equal(matchingPilotThreadMembers(members, pair), true);
+  assert.equal(matchingPilotThreadMembers(members.slice(0, 1), pair), false);
+  assert.equal(matchingPilotThreadMembers([...members, { user_id: id(14) }], pair), false);
+  assert.equal(matchingPilotThreadMembers([{ user_id: pair.residentActorId }, { user_id: pair.residentActorId }], pair), false);
+  assert.equal(pilotThreadId(id(10).toUpperCase()), id(10));
+});
+
+test("an explicit call thread fails closed and its verified id is shared only with the two pilot sockets", async () => {
+  const threadId = id(20);
+  const checked = [];
+  const f = fixture({ verifyThread: async (verifiedPair, thread) => {
+    assert.deepEqual(verifiedPair, pair);
+    checked.push(thread);
+    return thread === threadId;
+  } });
+  await f.ready();
+  assert.equal((await f.desk("start", { ...req, threadId: id(21) })).error, "thread_not_available");
+  assert.equal((await f.desk("start", { ...req, threadId: null })).error, "thread_not_available");
+  assert.equal((await f.desk("start", { ...req, threadId: "wrong" })).error, "thread_not_available");
+  assert.deepEqual(f.events, []);
+  const started = await f.desk("start", { ...req, threadId: threadId.toUpperCase() });
+  assert.equal(started.threadId, threadId);
+  assert.deepEqual(f.events.map(({socket, event, body}) => [socket,event,body.threadId]), [
+    ["phone", "internal-call:incoming", threadId],
+  ]);
+  assert.equal((await f.phone("accept", { callId: started.callId })).ok, true);
+  assert.deepEqual(checked, [id(21), threadId, threadId, threadId]);
+  assert.ok(f.events.every(({socket,body}) => ["phone","desk"].includes(socket) && body.threadId === threadId));
+  await f.desk("signal", { callId: started.callId, kind: "offer", data: offer });
+  assert.deepEqual(f.events.at(-1), { socket: "phone", event: "internal-call:signal", body: { callId: started.callId, threadId, kind: "offer", data: offer } });
+  await f.desk("hangup", { callId: started.callId });
+  assert.ok(f.events.slice(-2).every(({body}) => body.threadId === threadId && body.state === "ended"));
+});
+
+test("Facility Buildings origin without a thread stays unbound; no guessed or unsolicited history association", async () => {
+  const f = fixture({ verifyThread: () => { throw new Error("must not guess a thread"); } });
+  await f.ready();
+  const started = await f.desk("start", req);
+  assert.ok(started.callId);
+  assert.equal("threadId" in started, false);
+  assert.equal("threadId" in f.events[0].body, false);
+  await f.desk("hangup", { callId: started.callId });
+  assert.ok(f.events.every(({body}) => !("threadId" in body)));
+});
+
+test("a thread revoked while ringing or while ICE is fetched cannot be accepted", async () => {
+  for (const revokeDuringIce of [false,true]) {
+    let valid = true;
+    let iceCalls = 0;
+    const f = fixture({
+      verifyThread: async () => valid,
+      iceConfig: async () => { iceCalls += 1; if (revokeDuringIce) valid = false; return ice; },
+    });
+    await f.ready();
+    const started = await f.desk("start", { ...req, threadId: id(30) });
+    if (!revokeDuringIce) valid = false;
+    assert.equal((await f.phone("accept", { callId: started.callId })).error, "thread_not_available");
+    assert.equal(iceCalls, revokeDuringIce ? 1 : 0);
+    assert.ok(!f.events.some(({body}) => body.state === "accepted" || "ice" in body));
+    assert.ok(f.events.slice(-2).every(({body}) => body.state === "ended" && body.reason === "thread_not_available"));
+  }
+});
