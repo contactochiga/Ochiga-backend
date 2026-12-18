@@ -37,9 +37,12 @@ await db.exec("update dm_thread_members set is_active = false where user_id = '"
 assert.equal(await append(103, "missed"), false);
 await db.exec("update dm_thread_members set is_active = true; update dm_threads set is_archived = true");
 assert.equal(await append(103, "missed"), false);
-const history = (await db.query("select id, body, message_type, sender_id from dm_messages order by id")).rows;
+const history = (await db.query("select id, body, message_type, sender_id, metadata from dm_messages order by id")).rows;
 assert.deepEqual(history.map(x => [x.body, x.message_type, x.sender_id]), [
   ["Missed voice call", "system_call", null], ["Voice call cancelled", "system_call", null], ["Voice call answered", "system_call", null],
+]);
+assert.deepEqual(history.map(x => [x.metadata.call.kind, x.metadata.call.callerId, x.metadata.call.outcome]), [
+  ['voice', id(3), 'missed'], ['voice', id(3), 'cancelled'], ['voice', id(3), 'accepted'],
 ]);
 const [notice] = (await db.query("select * from notifications")).rows;
 assert.equal(notice.user_id, id(4));

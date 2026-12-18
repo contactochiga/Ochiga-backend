@@ -40,7 +40,8 @@ begin
 
   insert into public.dm_messages (id, thread_id, estate_id, home_id, sender_id, body, message_type, metadata, created_at, updated_at)
   values (p_id, p_thread, p_estate, p_home, null, label, 'system_call',
-    pg_catalog.jsonb_build_object('call', pg_catalog.jsonb_build_object('outcome', p_outcome, 'endedAt', p_ended_at)),
+    pg_catalog.jsonb_build_object('call', pg_catalog.jsonb_build_object(
+      'kind', 'voice', 'callerId', p_operator, 'outcome', p_outcome, 'endedAt', p_ended_at)),
     p_ended_at, p_ended_at)
   on conflict (id) do nothing returning id into inserted;
   if inserted is null then return false; end if;
