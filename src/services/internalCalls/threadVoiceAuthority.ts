@@ -1,0 +1,64 @@
+import { canonicalRole, permissionsForRole } from "../../core/foundation/permissions";
+import type { PilotPair } from "./internalCallPilot";
+
+type Surface = "facility" | "consumer";
+type Member = { user_id: string; status: string; role: string; permissions?: unknown };
+export type ThreadVoiceScope = { actorId: string; peerId: string; estateId: string; homeId: string; threadId: string; surface: Surface };
+export type ThreadVoiceEvidence = {
+  thread: { id: string; estate_id: string; home_id?: string | null; user_a_id: string; user_b_id: string; kind: string; is_archived: boolean } | null;
+  home: { id: string; estate_id: string } | null;
+  estates: Array<Member & { estate_id: string }>;
+  household: Array<Member & { home_id: string }>;
+  direct: Array<{ user_id: string; thread_id: string; estate_id: string; home_id?: string | null; is_active: boolean }>;
+};
+export type VerifiedThreadVoice = { threadId: string; pair: PilotPair };
+const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const CONTACT_ROLES = new Set(["estate_admin", "facility_manager"]);
+const HOME_ROLES = new Set(["owner", "admin", "resident", "member"]);
+
+export function threadVoiceEnabled(env: NodeJS.ProcessEnv): boolean {
+  return env.OYI_VERIFIED_THREAD_VOICE_ENABLED === "true";
+}
+
+export function validThreadVoiceScope(scope: ThreadVoiceScope): boolean {
+  return ["facility", "consumer"].includes(scope.surface) && scope.actorId !== scope.peerId
+    && [scope.actorId, scope.peerId, scope.estateId, scope.homeId, scope.threadId].every(id => ID.test(id));
+}
+
+function permissionsAllow(member: Member | undefined): boolean {
+  if (!member || member.status !== "active") return false;
+  const p = member.permissions && typeof member.permissions === "object" ? member.permissions as Record<string, unknown> : {};
+  return p["community.read"] !== false && p["community.write"] !== false;
+}
+
+export function verifyThreadVoiceEvidence(scope: ThreadVoiceScope, evidence: ThreadVoiceEvidence): VerifiedThreadVoice | null {
+  if (!validThreadVoiceScope(scope)) return null;
+  const { thread, home } = evidence;
+  if (!home || home.id !== scope.homeId || home.estate_id !== scope.estateId ||
+    !thread || thread.id !== scope.threadId || thread.estate_id !== scope.estateId || thread.home_id !== scope.homeId ||
+    thread.is_archived !== false || thread.kind !== "direct") return null;
+  const pair = [scope.actorId, scope.peerId].sort();
+  if ([thread.user_a_id, thread.user_b_id].sort().join("/") !== pair.join("/")) return null;
+  const rows = evidence.direct;
+  if (rows.length !== 2 || rows.some(m => m.is_active !== true || m.home_id !== scope.homeId ||
+    m.estate_id !== scope.estateId || m.thread_id !== scope.threadId) ||
+    rows.map(m => m.user_id).sort().join("/") !== pair.join("/")) return null;
+
+  const facilityActorId = scope.surface === "facility" ? scope.actorId : scope.peerId;
+  const residentActorId = scope.surface === "consumer" ? scope.actorId : scope.peerId;
+  const estate = (actorId: string) => evidence.estates.filter(row => row.estate_id === scope.estateId && row.user_id === actorId);
+  const facilityEstate = estate(facilityActorId), residentEstate = estate(residentActorId);
+  if (facilityEstate.length !== 1 || residentEstate.length !== 1 ||
+    !permissionsAllow(facilityEstate[0]) || !permissionsAllow(residentEstate[0])) return null;
+  const facilityRole = canonicalRole(facilityEstate[0].role);
+  if (!CONTACT_ROLES.has(facilityRole) || !permissionsForRole(facilityRole).includes("community.write")) return null;
+
+  const household = (actorId: string) => evidence.household.filter(row => row.home_id === scope.homeId && row.user_id === actorId);
+  const residentHome = household(residentActorId);
+  // A dual Facility+household match is ambiguous here; don't union roles or
+  // let a suspended resident identity route around its household restriction.
+  if (household(facilityActorId).length || residentHome.length !== 1 || !permissionsAllow(residentHome[0]) ||
+    !HOME_ROLES.has(residentHome[0].role.toLowerCase())) return null;
+
+  return { threadId: scope.threadId, pair: { estateId: scope.estateId, homeId: scope.homeId, facilityActorId, residentActorId } };
+}
