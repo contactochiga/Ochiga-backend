@@ -6,7 +6,7 @@ export type PilotPair = { estateId: string; homeId: string; facilityActorId: str
 type Surface = "facility" | "consumer";
 type Event = "register" | "unregister" | "start" | "accept" | "decline" | "hangup" | "signal" | "media";
 type SignalKind = "offer" | "answer" | "ice";
-type Call = { id: string; threadId: string | null; caller: string; callee: string; callerId: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; media?: { connected: Set<string>; since?: number; total: number; observed: boolean }; timer: ReturnType<typeof setTimeout> };
+type Call = { id: string; threadId: string | null; caller: string; callee: string; callerId: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; nativePending?: boolean; media?: { connected: Set<string>; since?: number; total: number; observed: boolean }; timer: ReturnType<typeof setTimeout> };
 type Ack = { ok: true; callId?: string; expiresAt?: string; threadId?: string } | { ok: false; error: string };
 export type CallHistoryOutcome = "missed" | "cancelled" | "declined" | "accepted" | "interrupted";
 export type CallHistoryEntry = { callId: string; threadId: string; callerId: string; endedAt: string; outcome: CallHistoryOutcome; durationSeconds?: number };
@@ -20,6 +20,7 @@ type PilotOptions = {
   iceConfig: () => Promise<CommunicationRtcConfig>;
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
   measureDuration?: boolean;
+  allowNativePendingSeat?: boolean;
   ringMs?: number;
   durationMs?: number;
   retryMs?: number;
@@ -113,7 +114,7 @@ export class InternalCallPilot {
     clearTimeout(call.timer);
     this.notify(call, { state: "ended", reason });
     if (call.threadId && this.options.persistHistory) {
-      const outcome = reason === "unanswered" ? "missed" : reason === "cancelled" ? "cancelled"
+      const outcome = reason === "unanswered" && !call.nativePending ? "missed" : reason === "cancelled" ? "cancelled"
         : reason === "declined" ? "declined" : call.phase === "accepted" && reason === "hangup" ? "accepted" : "interrupted";
       const entry: CallHistoryEntry = { callId: call.id, threadId: call.threadId, callerId: call.callerId, endedAt: new Date().toISOString(), outcome };
       if (call.media?.observed && (outcome === "accepted" || outcome === "interrupted")) {
@@ -136,6 +137,53 @@ export class InternalCallPilot {
       if (surface === "facility") this.facilityReceiveThread = null;
     }
     if (this.call?.caller === socketId || this.call?.callee === socketId) this.finish("disconnected");
+  }
+
+  // Internal-only seam for the standard runtime. The caller must already own
+  // the shared two-actor process lease; no socket event exposes this method.
+  async stageNativeRingingSeat(facilitySocketId:string, threadId:string, deadline:number,
+    stillOwnsLease:()=>boolean):Promise<Ack> {
+    const current=()=>!this.expired() && stillOwnsLease() && !this.call &&
+      this.sockets.get("facility")===facilitySocketId && this.facilityReceiveThread===threadId &&
+      !this.sockets.has("consumer");
+    if(!this.options.allowNativePendingSeat || !pilotThreadId(threadId) || !Number.isFinite(deadline) || !current())return fail("not_available");
+    if(!await this.options.eligible(this.options.pair) || !await this.options.verifyThread?.(this.options.pair,threadId) ||
+      !current())return fail("not_available");
+    const now=Date.now(),ms=Math.min(this.options.ringMs??30_000,deadline-now,(this.options.deadline??Infinity)-now);
+    if(ms<=0 || now-this.lastStart<(this.options.retryMs??8000))return fail("not_available");
+    const id=randomUUID(), expires=now+ms;
+    this.lastStart=now;
+    this.call={id,threadId,caller:facilitySocketId,callee:`native-pending:${id}`,callerId:this.options.pair.facilityActorId,
+      phase:"ringing",expires,offer:false,answer:false,signalCount:0,nativePending:true,timer:this.setTimer(id,ms,"unanswered")};
+    // No generic publish to a device/user room, no SDP and no local fake.
+    return {ok:true,callId:id,threadId,expiresAt:new Date(expires).toISOString()};
+  }
+
+  // Final synchronous check + transfer in the SAME call object. The runtime
+  // proves current authorized scope and installation, owns both busy seats,
+  // and must pair this with its exact native socket-map update in this turn.
+  bindNativeRingingSeat(scope:{
+    callId:string; threadId:string; estateId:string; homeId:string;
+    callerActorId:string; calleeActorId:string; expires:number;
+  }, consumerSocketId:string, stillOwnsVerifiedLease:()=>boolean) {
+    const call=this.call, pair=this.options.pair;
+    if(!this.options.allowNativePendingSeat || this.expired() || !call?.nativePending || call.phase!=="ringing" ||
+      !stillOwnsVerifiedLease() || Date.now()>=call.expires || !consumerSocketId || consumerSocketId===call.caller ||
+      consumerSocketId.startsWith("native-pending:") || this.sockets.has("consumer") ||
+      this.sockets.get("facility")!==call.caller || this.facilityReceiveThread!==call.threadId ||
+      scope.callId!==call.id || scope.threadId!==call.threadId || scope.expires!==call.expires ||
+      scope.estateId!==pair.estateId || scope.homeId!==pair.homeId ||
+      scope.callerActorId!==pair.facilityActorId || scope.calleeActorId!==pair.residentActorId) return false;
+    call.callee=consumerSocketId;
+    call.nativePending=false;
+    this.sockets.set("consumer",consumerSocketId);
+    return true;
+  }
+
+  cancelNativeRingingSeat(callId:string) {
+    if(!this.options.allowNativePendingSeat || this.call?.id!==callId || !this.call.nativePending) return false;
+    this.finish("native_wake_unavailable");
+    return true;
   }
 
   async dispatch(actorId: string, socketId: string, event: Event, payload: unknown, isConnected = () => true): Promise<Ack> {
