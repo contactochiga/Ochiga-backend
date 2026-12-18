@@ -57,5 +57,18 @@ try {
     [id(5),id(2),id(2),id(3),false],[id(14),null,id(12),id(13),false],
   ]);
   assert.ok(notifications.every(row=>row.notification_key.startsWith("thread-voice:v1:")));
+  const countMissed = async ({n=0,home=n+2,peer=n+4,through=null}={}) => (await db.query(`
+    select count(*)::int count from dm_messages
+    where thread_id=$1 and estate_id=$2 and home_id=$3 and sender_id is null and message_type='system_call'
+      and metadata->'call'->>'kind'='voice' and metadata->'call'->>'mode'='standard' and metadata->'call'->>'outcome'='missed'
+      and metadata->'call'->>'callerId'=$4 and ($5::timestamptz is null or created_at > $5)
+    `,[id(n+3),id(n+1),id(home),id(peer),through])).rows[0].count;
+  assert.equal(await countMissed(),1);
+  assert.equal(await countMissed({peer:5}),0);
+  assert.equal(await countMissed({home:12}),0);
+  assert.equal(await countMissed({n:10,peer:15}),1);
+  assert.equal(await countMissed({n:10,peer:14}),0);
+  const viewed=(await db.query("select created_at::text from dm_messages where id=$1",[id(100)])).rows[0].created_at;
+  assert.equal(await countMissed({through:viewed}),0);
   console.log("Standard voice SQL: scoped lockers, role revocation, service-only ACL, caller direction, idempotency and exact in-app route passed.");
 } finally {await db.close();}
