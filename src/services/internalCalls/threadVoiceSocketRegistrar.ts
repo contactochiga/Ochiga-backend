@@ -1,5 +1,6 @@
 import type { Server, Socket } from "socket.io";
 import { CONSUMER_APP_URL, FACILITY_APP_URL } from "../../config/publicUrls";
+import { requireStandardVoiceRelay } from "./standardVoiceRelay";
 import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
 import { integratedThreadVoiceEnabled } from "./threadVoiceAuthority";
 import { authorizeThreadVoiceFromStore } from "./threadVoiceAuthorityStore";
@@ -31,7 +32,7 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
     close: () => {},
   };
   const runtime=new ThreadVoiceRuntime({
-    ...(options.testPorts || {authorize:authorizeThreadVoiceFromStore, iceConfig:getCommunicationRtcConfig, persist:persistStandardVoiceHistory}),
+    ...(options.testPorts || {authorize:authorizeThreadVoiceFromStore, iceConfig:async () => requireStandardVoiceRelay(await getCommunicationRtcConfig()), persist:persistStandardVoiceHistory}),
     publish:(socketId,event,body)=>{
       if(typeof body.threadId!=="string" || typeof body.homeId!=="string") return;
       const packet=standardThreadVoicePacket(event,{threadId:body.threadId,homeId:body.homeId},body);
