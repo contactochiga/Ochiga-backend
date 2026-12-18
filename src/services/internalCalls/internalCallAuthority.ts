@@ -1,6 +1,6 @@
 import { canonicalRole } from "../../core/foundation";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
-import type { PilotPair } from "./internalCallPilot";
+import type { CallHistoryEntry, PilotPair } from "./internalCallPilot";
 import { matchingPilotThread, matchingPilotThreadMembers, PILOT_THREAD_FIELDS } from "./internalCallThreadScope";
 
 const operator = (role: unknown) => ["estate_admin", "facility_manager"].includes(canonicalRole(String(role || "")));
@@ -35,4 +35,27 @@ export async function verifyInternalCallThread(pair: PilotPair, threadId: string
   ]);
   return !thread.error && !members.error && thread.data?.id === threadId
     && matchingPilotThread(thread.data, pair) && matchingPilotThreadMembers(members.data, pair);
+}
+
+
+export async function resolveExistingInternalCallThread(pair: PilotPair): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.from("dm_threads").select(PILOT_THREAD_FIELDS)
+    .eq("estate_id", pair.estateId).eq("home_id", pair.homeId).eq("is_archived", false).eq("kind", "direct")
+    .in("user_a_id", [pair.facilityActorId, pair.residentActorId])
+    .in("user_b_id", [pair.facilityActorId, pair.residentActorId]).limit(2);
+  const exact = data?.filter(row => matchingPilotThread(row, pair)) || [];
+  if (error || exact.length !== 1) return null;
+  const id = exact[0].id;
+  return await verifyInternalCallThread(pair, id) ? id : null;
+}
+
+export async function persistInternalCallHistory(pair: PilotPair, entry: CallHistoryEntry): Promise<boolean> {
+  if (!await qualifiesInternalCallPair(pair)) return false;
+  const { data, error } = await supabaseAdmin.rpc("append_internal_call_thread_history", {
+    p_id: entry.callId, p_thread: entry.threadId, p_estate: pair.estateId, p_home: pair.homeId,
+    p_operator: pair.facilityActorId, p_resident: pair.residentActorId,
+    p_outcome: entry.outcome, p_ended_at: entry.endedAt,
+  });
+  if (error) { console.warn("internal_call_history_write_failed", { code: error.code }); return false; }
+  return data === true;
 }

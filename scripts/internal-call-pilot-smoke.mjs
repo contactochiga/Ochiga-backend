@@ -202,3 +202,55 @@ test("a thread revoked while ringing or while ICE is fetched cannot be accepted"
     assert.ok(f.events.slice(-2).every(({body}) => body.state === "ended" && body.reason === "thread_not_available"));
   }
 });
+
+test("missed history from a uniquely resolved shortcut; terminal writes are exact and one-shot", async () => {
+  const records = [];
+  const f = fixture({
+    ringMs: 16,
+    resolveThread: async () => id(50),
+    persistHistory: async (scope, row) => { records.push({ scope, row }); return true; },
+  });
+  await f.ready();
+  const started = await f.desk("start", req);
+  assert.equal(started.threadId, id(50));
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(records.length, 1);
+  assert.deepEqual(records[0].scope, pair);
+  assert.deepEqual(records[0].row, { callId: started.callId, threadId: id(50), outcome: "missed", endedAt: records[0].row.endedAt });
+  assert.ok(Number.isFinite(Date.parse(records[0].row.endedAt)));
+  assert.deepEqual(f.events.filter(x => x.event === "internal-call:history").map(x => x.socket).sort(), ["desk", "phone"]);
+  assert.equal((await f.desk("hangup", { callId: started.callId })).ok, false);
+  assert.equal(records.length, 1);
+});
+
+test("cancelled, declined, accepted and interrupted are distinct; a rejected history write is not broadcast", async () => {
+  for (const [outcome, finish] of [
+    ["cancelled", (f, callId) => f.desk("hangup", { callId })],
+    ["declined", (f, callId) => f.phone("decline", { callId })],
+    ["accepted", async (f, callId) => { await f.phone("accept", { callId }); await f.desk("hangup", { callId }); }],
+    ["interrupted", f => f.service.disconnect("phone")],
+  ]) {
+    const rows = [];
+    const f = fixture({ verifyThread: async () => true, persistHistory: async (_, row) => {
+      rows.push(row);
+      if (outcome === "interrupted") throw new Error("offline store");
+      return false;
+    } });
+    await f.ready();
+    const { callId } = await f.desk("start", { ...req, threadId: id(50) });
+    await finish(f, callId);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].outcome, outcome);
+    assert.equal(f.events.filter(x => x.event === "internal-call:history").length, 0);
+  }
+});
+
+test("no missed history without an armed resident, and no guessed history without canonical thread", async () => {
+  const f = fixture({ resolveThread: async () => null, persistHistory: async () => { assert.fail("no canonical history"); } });
+  await f.desk("register", { surface: "facility" });
+  assert.equal((await f.desk("start", req)).error, "resident_not_ready");
+  await f.phone("register", { surface: "consumer", homeId: pair.homeId });
+  const result = await f.desk("start", req);
+  assert.equal(result.threadId, undefined);
+  assert.equal((await f.desk("hangup", { callId: result.callId })).ok, true);
+});
