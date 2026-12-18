@@ -47,7 +47,7 @@ test("no ring if phone unarmed, wrong home/recipient, or reverse initiation", as
   await f.phone("register", { surface: "consumer", homeId: pair.homeId });
   assert.equal((await f.desk("start", { ...req, residentId: id(9) })).error, "not_available");
   assert.equal((await f.desk("start", { ...req, homeId: id(9) })).error, "not_available");
-  assert.equal((await f.phone("start", req)).error, "not_available");
+  assert.equal((await f.phone("start", req)).error, "thread_not_available");
   assert.deepEqual(f.events, []);
 });
 test("ring only to armed phone; only that phone accepts; audio negotiation is private and ordered", async () => {
@@ -216,7 +216,7 @@ test("missed history from a uniquely resolved shortcut; terminal writes are exac
   await new Promise(resolve => setTimeout(resolve, 80));
   assert.equal(records.length, 1);
   assert.deepEqual(records[0].scope, pair);
-  assert.deepEqual(records[0].row, { callId: started.callId, threadId: id(50), outcome: "missed", endedAt: records[0].row.endedAt });
+  assert.deepEqual(records[0].row, { callId: started.callId, threadId: id(50), callerId: pair.facilityActorId, outcome: "missed", endedAt: records[0].row.endedAt });
   assert.ok(Number.isFinite(Date.parse(records[0].row.endedAt)));
   assert.deepEqual(f.events.filter(x => x.event === "internal-call:history").map(x => x.socket).sort(), ["desk", "phone"]);
   assert.equal((await f.desk("hangup", { callId: started.callId })).ok, false);
@@ -253,4 +253,39 @@ test("no missed history without an armed resident, and no guessed history withou
   const result = await f.desk("start", req);
   assert.equal(result.threadId, undefined);
   assert.equal((await f.desk("hangup", { callId: result.callId })).ok, true);
+});
+
+test("resident can only ring the Facility socket armed in the same exact thread; reverse SDP is role-ordered", async () => {
+  const threadId = id(50), history = [];
+  const f = fixture({ verifyThread: async (_, id) => id === threadId, persistHistory: async (_, row) => { history.push(row); return true; } });
+  await f.ready();
+  assert.equal((await f.phone("start", {...req, threadId: id(90)})).error, "thread_not_available");
+  assert.equal((await f.phone("start", {...req, threadId})).error, "facility_not_ready");
+  assert.equal((await f.desk("register", {surface:"facility", homeId:id(90), threadId})).error, "thread_not_available");
+  assert.equal((await f.desk("register", {surface:"facility", homeId:pair.homeId, threadId})).ok, true);
+  const {callId} = await f.phone("start", {...req, threadId});
+  assert.deepEqual(f.events.map(x=>[x.socket,x.event,x.body.callerId]), [["desk","internal-call:incoming",pair.residentActorId]]);
+  assert.equal((await f.phone("accept", {callId})).error, "call_unavailable");
+  assert.equal((await f.desk("start", {...req, threadId})).error, "call_in_progress");
+  assert.equal((await f.desk("accept", {callId})).ok, true);
+  assert.equal((await f.desk("signal", {callId,kind:"offer",data:offer})).error, "invalid_signal_order");
+  assert.equal((await f.phone("signal", {callId,kind:"offer",data:offer})).ok, true);
+  assert.equal((await f.phone("signal", {callId,kind:"answer",data:answer})).error, "invalid_signal_order");
+  assert.equal((await f.desk("signal", {callId,kind:"answer",data:answer})).ok, true);
+  assert.equal((await f.desk("hangup", {callId})).ok, true);
+  assert.equal(history.length,1);
+  assert.deepEqual([history[0].callerId,history[0].threadId,history[0].outcome], [pair.residentActorId,threadId,"accepted"]);
+});
+
+test("reverse ring timeout and cancel preserve actual caller and do not broaden recipients", async () => {
+  const threadId = id(50), history = [];
+  const f = fixture({ringMs:16, verifyThread: async (_, id) => id === threadId, persistHistory: async (_, row) => { history.push(row); return true; }});
+  await f.desk("register", {surface:"facility",homeId:pair.homeId,threadId});
+  await f.phone("register", {surface:"consumer",homeId:pair.homeId});
+  await f.phone("start", {...req,threadId});
+  await new Promise(resolve=>setTimeout(resolve,75));
+  const {callId} = await f.phone("start", {...req,threadId});
+  await f.phone("hangup", {callId});
+  assert.deepEqual(history.map(row=>[row.callerId,row.outcome]), [[pair.residentActorId,"missed"],[pair.residentActorId,"cancelled"]]);
+  assert.ok(f.events.every(x=>["desk","phone"].includes(x.socket)));
 });

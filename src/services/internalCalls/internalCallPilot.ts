@@ -6,10 +6,10 @@ export type PilotPair = { estateId: string; homeId: string; facilityActorId: str
 type Surface = "facility" | "consumer";
 type Event = "register" | "unregister" | "start" | "accept" | "decline" | "hangup" | "signal";
 type SignalKind = "offer" | "answer" | "ice";
-type Call = { id: string; threadId: string | null; caller: string; callee: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; timer: ReturnType<typeof setTimeout> };
+type Call = { id: string; threadId: string | null; caller: string; callee: string; callerId: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; timer: ReturnType<typeof setTimeout> };
 type Ack = { ok: true; callId?: string; expiresAt?: string; threadId?: string } | { ok: false; error: string };
 export type CallHistoryOutcome = "missed" | "cancelled" | "declined" | "accepted" | "interrupted";
-export type CallHistoryEntry = { callId: string; threadId: string; endedAt: string; outcome: CallHistoryOutcome };
+export type CallHistoryEntry = { callId: string; threadId: string; callerId: string; endedAt: string; outcome: CallHistoryOutcome };
 type Json = Record<string, unknown>;
 type PilotOptions = {
   pair: PilotPair;
@@ -74,6 +74,7 @@ function audioSignal(kind: SignalKind, value: unknown): Json | null {
  */
 export class InternalCallPilot {
   private readonly sockets = new Map<Surface, string>();
+  private facilityReceiveThread: string | null = null;
   private readonly registering = new Map<string, symbol>();
   private call: Call | null = null;
   private lastStart = 0;
@@ -113,7 +114,7 @@ export class InternalCallPilot {
     if (call.threadId && this.options.persistHistory) {
       const outcome = reason === "unanswered" ? "missed" : reason === "cancelled" ? "cancelled"
         : reason === "declined" ? "declined" : call.phase === "accepted" && reason === "hangup" ? "accepted" : "interrupted";
-      const entry: CallHistoryEntry = { callId: call.id, threadId: call.threadId, endedAt: new Date().toISOString(), outcome };
+      const entry: CallHistoryEntry = { callId: call.id, threadId: call.threadId, callerId: call.callerId, endedAt: new Date().toISOString(), outcome };
       void this.options.persistHistory(this.options.pair, entry).then(stored => {
         if (stored) for (const target of [call.caller, call.callee]) this.options.publish(target, "internal-call:history", { callId: entry.callId, threadId: entry.threadId });
       }).catch(() => { /* durable write failure never invents a history item */ });
@@ -124,7 +125,10 @@ export class InternalCallPilot {
     // Also cancels an in-flight registration if the socket closes during its
     // async authority check; an ephemeral socket must not reserve a seat.
     this.registering.delete(socketId);
-    for (const [surface, id] of this.sockets) if (id === socketId) this.sockets.delete(surface);
+    for (const [surface, id] of this.sockets) if (id === socketId) {
+      this.sockets.delete(surface);
+      if (surface === "facility") this.facilityReceiveThread = null;
+    }
     if (this.call?.caller === socketId || this.call?.callee === socketId) this.finish("disconnected");
   }
 
@@ -139,9 +143,15 @@ export class InternalCallPilot {
       this.registering.set(socketId, attempt);
       try {
         if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.registering.get(socketId) !== attempt) return fail("not_available");
+        const facilityThread = surface === "facility" ? pilotThreadId(body.threadId) : null;
+        if (surface === "facility" && body.threadId !== undefined &&
+          (!facilityThread || body.homeId !== this.options.pair.homeId ||
+            !await this.options.verifyThread?.(this.options.pair, facilityThread))) return fail("thread_not_available");
+        if (!isConnected() || this.expired() || this.registering.get(socketId) !== attempt) return fail("not_available");
         const existing = this.sockets.get(surface);
         if (existing && existing !== socketId) return fail("test_session_already_enabled");
         this.sockets.set(surface, socketId);
+        if (surface === "facility") this.facilityReceiveThread = facilityThread;
         return good();
       } finally {
         if (this.registering.get(socketId) === attempt) this.registering.delete(socketId);
@@ -153,17 +163,19 @@ export class InternalCallPilot {
     }
     if (this.sockets.get(surface) !== socketId) return fail("not_registered");
     if (event === "start") {
-      if (surface !== "facility" || body.homeId !== this.options.pair.homeId || body.residentId !== this.options.pair.residentActorId) return fail("not_available");
+      if (body.homeId !== this.options.pair.homeId || body.residentId !== this.options.pair.residentActorId) return fail("not_available");
       if (this.call) return fail("call_in_progress");
       if (Date.now() - this.lastStart < (this.options.retryMs ?? 8000)) return fail("retry_later");
       if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.sockets.get(surface) !== socketId) return fail("not_available");
       let threadId = pilotThreadId(body.threadId);
       // An explicit thread context never falls back to Buildings authority.
-      if (body.threadId !== undefined && (!threadId || !await this.options.verifyThread?.(this.options.pair, threadId))) return fail("thread_not_available");
-      if (body.threadId === undefined && this.options.resolveThread) threadId = await this.options.resolveThread(this.options.pair);
+      if ((surface === "consumer" || body.threadId !== undefined) && (!threadId || !await this.options.verifyThread?.(this.options.pair, threadId))) return fail("thread_not_available");
+      if (surface === "facility" && body.threadId === undefined && this.options.resolveThread) threadId = await this.options.resolveThread(this.options.pair);
       if (!isConnected() || this.expired() || this.sockets.get(surface) !== socketId) return fail("not_available");
-      const callee = this.sockets.get("consumer");
-      if (!callee) return fail("resident_not_ready");
+      const callee = this.sockets.get(surface === "consumer" ? "facility" : "consumer");
+      if (!callee || (surface === "consumer" && this.facilityReceiveThread !== threadId)) {
+        return fail(surface === "consumer" ? "facility_not_ready" : "resident_not_ready");
+      }
       if (this.call) return fail("call_in_progress");
       const id = randomUUID();
       const ms = Math.min(this.options.ringMs ?? 30000, (this.options.deadline ?? Infinity) - Date.now());
@@ -171,9 +183,9 @@ export class InternalCallPilot {
       const now = Date.now();
       this.lastStart = now;
       const expires = now + ms;
-      this.call = { id, threadId, caller: socketId, callee, expires, phase: "ringing", offer: false, answer: false, signalCount: 0, timer: this.setTimer(id, ms, "unanswered") };
+      this.call = { id, threadId, caller: socketId, callee, callerId: actorId, expires, phase: "ringing", offer: false, answer: false, signalCount: 0, timer: this.setTimer(id, ms, "unanswered") };
       const expiresAt = new Date(expires).toISOString();
-      this.options.publish(callee, "internal-call:incoming", { callId: id, homeId: this.options.pair.homeId, expiresAt, ...(threadId ? { threadId } : {}) });
+      this.options.publish(callee, "internal-call:incoming", { callId: id, callerId: actorId, homeId: this.options.pair.homeId, expiresAt, ...(threadId ? { threadId } : {}) });
       return { ok: true, callId: id, expiresAt, ...(threadId ? { threadId } : {}) };
     }
     const call = this.call;

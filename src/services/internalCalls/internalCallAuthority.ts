@@ -51,10 +51,10 @@ export async function resolveExistingInternalCallThread(pair: PilotPair): Promis
 
 export async function persistInternalCallHistory(pair: PilotPair, entry: CallHistoryEntry): Promise<boolean> {
   if (!await qualifiesInternalCallPair(pair)) return false;
-  const { data, error } = await supabaseAdmin.rpc("append_internal_call_thread_history", {
+  const { data, error } = await supabaseAdmin.rpc("append_internal_call_thread_history_v2", {
     p_id: entry.callId, p_thread: entry.threadId, p_estate: pair.estateId, p_home: pair.homeId,
     p_operator: pair.facilityActorId, p_resident: pair.residentActorId,
-    p_outcome: entry.outcome, p_ended_at: entry.endedAt,
+    p_caller: entry.callerId, p_outcome: entry.outcome, p_ended_at: entry.endedAt,
   });
   if (error) { console.warn("internal_call_history_write_failed", { code: error.code }); return false; }
   return data === true;

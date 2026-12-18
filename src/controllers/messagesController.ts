@@ -6,7 +6,7 @@ import { NotificationService } from "../services/NotificationService";
 import { uploadToS3 } from "../services/s3Service";
 import { getIO } from "../realtime/io";
 import { getPilotDeadline, getPilotPair } from "../services/internalCalls/internalCallPilot";
-import { qualifiesInternalCallPair } from "../services/internalCalls/internalCallAuthority";
+import { qualifiesInternalCallPair, verifyInternalCallThread } from "../services/internalCalls/internalCallAuthority";
 import { matchingPilotThread } from "../services/internalCalls/internalCallThreadScope";
 
 const MOD_ROLES = new Set(["admin", "estate_admin", "manager", "owner", "security", "operator"]);
@@ -492,14 +492,20 @@ export async function listInbox(req: Request, res: Response) {
     (memberships || []).map((m: any) => [String(m.thread_id), m])
   );
 
-  // Only the configured Facility caller can discover a pilot target, and
-  // only after the standard shared-thread authorization above succeeded.
-  const pair = facilityInbox ? getPilotPair(process.env) : null;
+  // Both exact pilot participants may discover this shared thread only in
+  // the appropriate surface and verified home/estate context.
+  const pair = facilityInbox || (req.oisContext?.surface === "consumer" && homeId) ? getPilotPair(process.env) : null;
   const deadline = pair ? getPilotDeadline(process.env) : null;
-  const canOfferPilotCall = Boolean(pair && deadline && pair.facilityActorId === String(user.id)
+  const canOfferPilotCall = Boolean(pair && deadline && (facilityInbox ? pair.facilityActorId === String(user.id) : pair.residentActorId === String(user.id) && pair.homeId === homeId)
     && pair.estateId === estateId && threads.some(thread => matchingPilotThread(thread, pair))
     && await qualifiesInternalCallPair(pair).catch(() => false));
 
+  const pilotTargets = new Set<string>();
+  if (canOfferPilotCall && pair) {
+    for (const thread of threads) {
+      if (matchingPilotThread(thread, pair) && await verifyInternalCallThread(pair, String(thread.id)).catch(() => false)) pilotTargets.add(String(thread.id));
+    }
+  }
   const threadsOut = await Promise.all(
     (threads || []).map(async (t: any) => {
       const threadId = String(t.id);
@@ -528,8 +534,8 @@ export async function listInbox(req: Request, res: Response) {
         kind: t.kind,
         estate_id: clean(t.estate_id),
         home_id: clean(t.home_id) || null,
-        ...(canOfferPilotCall && pair && deadline && Date.now() < deadline && matchingPilotThread(t, pair) ? {
-          call_target: { threadId, homeId: pair.homeId, residentId: pair.residentActorId },
+        ...(canOfferPilotCall && pair && deadline && Date.now() < deadline && pilotTargets.has(threadId) ? {
+          call_target: { threadId, homeId: pair.homeId, residentId: pair.residentActorId, facilityActorId: pair.facilityActorId },
         } : {}),
         peer: peer
           ? {
