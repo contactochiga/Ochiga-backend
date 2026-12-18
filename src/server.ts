@@ -9,7 +9,7 @@ dotenv.config();
 // ---------------------------
 // EXPRESS APP
 // ---------------------------
-import app from "./app";
+import app,{attachNativeVoiceHttp} from "./app";
 
 // ---------------------------
 // ENV + PORT CONFIG
@@ -56,6 +56,9 @@ const httpServer = http.createServer(app);
 
 export const io = new IOServer(httpServer, {
   cors: socketCorsOptions,
+  // A separate, explicitly matched native upgrade can take longer than the
+  // Engine.IO catch-all deadline while revalidating scope.
+  destroyUpgrade:process.env.OYI_NATIVE_VOIP_SANDBOX_ENABLED!=="true",
 });
 setIO(io);
 
@@ -116,6 +119,14 @@ async function canHostCommunityPostSocketResource(user: any, postId: string) {
 io.use(authenticateSocket);
 const registerInternalCallSocketHandlers = createInternalCallSocketRegistrar(io);
 const standardThreadVoice = createThreadVoiceSocketRegistrar(io);
+const nativeVoice=standardThreadVoice.native;
+if(nativeVoice){attachNativeVoiceHttp(nativeVoice.router);nativeVoice.attach(httpServer);}
+if(process.env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true"){
+  httpServer.on("upgrade",(req,socket)=>{
+    if(req.url?.startsWith("/socket.io/")||nativeVoice&&req.url?.split("?")[0]==="/voice/native/socket")return;
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  });
+}
 
 // A Socket.IO/EventEmitter listener's return value is never awaited or
 // caught by the emitter itself -- an async listener that rejects (e.g. an

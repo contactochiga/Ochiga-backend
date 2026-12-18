@@ -14,6 +14,9 @@ type Grant={scope:Scope;session:NativePilotSession;secretHash:Buffer};
 type Ports={
   // Explicit tester/operator authorization from a trusted control path.
   approvePilot(scope:Scope):Promise<boolean>;
+  // An external operator allowlist must check and atomically consume the exact
+  // voucher for this scope, including across a process restart.
+  consumeConfiguredVoucher?(scope:Scope,bootstrap:string):Promise<boolean>;
   // Recheck active canonical thread + both current memberships/denials.
   scopeIsCurrent(scope:Scope):Promise<boolean>;
   // Revoke installed registration and pending wake/seat when appropriate.
@@ -61,6 +64,24 @@ export class StandardVoiceNativeGeneration {
   }
 
   async exchange(authenticatedActorId:string,installationId:string,bootstrap:string) {
+    if(this.ports.consumeConfiguredVoucher) {
+      const scope=this.scope();
+      if(!scope || this.issuing || this.grant && this.grant.session.expires>this.now() ||
+        scope.residentActorId!==authenticatedActorId || scope.installationId!==installationId || !SECRET.test(bootstrap))return null;
+      if(this.grant)this.revoke();
+      const epoch=this.epoch;
+      this.issuing=true;
+      try{
+        if(!await this.ports.scopeIsCurrent(scope)||this.epoch!==epoch||!this.still(scope)||
+          !await this.ports.consumeConfiguredVoucher(scope,bootstrap)||this.epoch!==epoch||!this.still(scope))return null;
+        const expires=Math.min(scope.expires,this.now()+MAX_MS);
+        if(expires<=this.now())return null;
+        const nativeToken=randomBytes(32).toString("base64url");
+        const session={actorId:authenticatedActorId,sessionId:randomUUID(),expires};
+        this.grant={scope,session,secretHash:digest(nativeToken)};
+        return {session:{...session},nativeToken};
+      }finally{this.issuing=false;}
+    }
     const v=this.voucher;
     if(!v || !this.still(v.scope) || v.consumed || v.expires<=this.now() ||
       v.scope.residentActorId!==authenticatedActorId || v.scope.installationId!==installationId ||
@@ -89,6 +110,13 @@ export class StandardVoiceNativeGeneration {
       g.session.sessionId!==session.sessionId || g.session.expires!==session.expires || g.session.expires<=this.now()) return false;
     if(!await this.ports.scopeIsCurrent(g.scope)){ if(this.grant===g)this.revoke(); return false; }
     return this.grant===g && g.session.expires>this.now() && !!this.still(g.scope);
+  }
+
+  revokeCurrent(session:NativePilotSession) {
+    if(!this.grant||this.grant.session.sessionId!==session.sessionId||
+       this.grant.session.actorId!==session.actorId||this.grant.session.expires!==session.expires)return false;
+    this.revoke();
+    return true;
   }
 
   revoke() {

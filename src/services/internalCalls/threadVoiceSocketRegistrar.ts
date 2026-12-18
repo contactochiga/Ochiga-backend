@@ -6,6 +6,8 @@ import { integratedThreadVoiceEnabled } from "./threadVoiceAuthority";
 import { authorizeThreadVoiceFromStore } from "./threadVoiceAuthorityStore";
 import { persistStandardVoiceHistory } from "./threadVoiceHistoryStore";
 import { ThreadVoiceRuntime, type ThreadVoiceRuntimePorts } from "./threadVoiceRuntime";
+import { nativeVoiceDeploymentOptions } from "./standardVoiceNativeDeployment";
+import { createStandardNativeComposition } from "./standardVoiceNativeComposition";
 import { attachThreadVoiceV1, standardThreadVoicePacket } from "./threadVoiceV1";
 
 const nativeConsumerOrigins = new Set(["capacitor://localhost","ionic://localhost","http://localhost","https://localhost"]);
@@ -28,18 +30,26 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
   const env=options.env || process.env;
   if(options.testPorts && env.NODE_ENV==="production") throw new Error("Cannot substitute voice runtime ports in production");
   if(!integratedThreadVoiceEnabled(env)) return {
+    native:null,
     attach: (_socket:Socket) => null,
     close: () => {},
   };
+  const nativeOptions=options.testPorts ? null : nativeVoiceDeploymentOptions(env);
+  let native:ReturnType<typeof createStandardNativeComposition>=null;
+  const authority=options.testPorts?.authorize??authorizeThreadVoiceFromStore;
   const runtime=new ThreadVoiceRuntime({
     ...(options.testPorts || {authorize:authorizeThreadVoiceFromStore, iceConfig:async () => requireStandardVoiceRelay(await getCommunicationRtcConfig()), persist:persistStandardVoiceHistory}),
+    wakeNative:socketId=>native?.wake(socketId)??Promise.resolve(null),
     publish:(socketId,event,body)=>{
+      if(socketId.startsWith("voice-native:")){native?.dispatchEvent(socketId,event,body);return;}
       if(typeof body.threadId!=="string" || typeof body.homeId!=="string") return;
       const packet=standardThreadVoicePacket(event,{threadId:body.threadId,homeId:body.homeId},body);
       if(packet) io.sockets.sockets.get(socketId)?.emit(packet.event,packet.body);
     },
   },env);
+  if(nativeOptions)native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime});
   return {
+    native,
     attach:(socket:Socket)=>{
       const surface=standardVoiceSurfaceFromTrustedOrigin(socket.handshake.headers.origin,env);
       const actorId=String(socket.data.user?.id||"");
@@ -58,6 +68,6 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
       socket.on("disconnect",()=>clearTimeout(expiry));
       return binding;
     },
-    close:()=>runtime.close(),
+    close:()=>{native?.close();runtime.close();},
   };
 }

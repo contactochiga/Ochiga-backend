@@ -15,7 +15,7 @@ export type NativeInstallation = {
 };
 type NativeBinding = NativeInstallation & { token:string };
 type Ticket = { callId:string; expires:number; scope:ThreadVoiceScope; binding:NativeBinding;
-  hash:Buffer; used:boolean; revoked:boolean };
+  hash:Buffer; used:boolean; revoked:boolean; redeemed?:boolean };
 
 type NativeSeatClaim = {
   callId:string; threadId:string; homeId:string; estateId:string; expires:number;
@@ -86,10 +86,17 @@ export class StandardVoiceNativeRendezvous {
     try { verified=await this.ports.verifyInstallation({actorId,sessionId,installationId,sandbox}) && await this.ports.verifyRinging(ticket.scope,callId,ringDeadline); }
     finally { if (!verified && this.ticket===ticket) ticket.used=true; }
     if (!verified || this.native!==native || this.ticket!==ticket || ticket.used || ticket.revoked || !this.scopeAllowed(ticket.scope) || ringDeadline<=this.now()) return null;
-    return { token:native.token, topic:TOPIC, sandbox:true as const, payload:{
+    return { token:native.token, topic:TOPIC as typeof TOPIC, sandbox:true as const, payload:{
       v:1,callId,expiresAt:new Date(ringDeadline).toISOString(),handoff
     } satisfies NativeVoiceEnvelope };
   }
+
+  hasRegistration(){return !!this.native&&!!this.allow();}
+  isWakeCurrent(callId:string){
+    const t=this.ticket;
+    return !!t && t.callId===callId && t.expires>this.now() && !t.revoked && !t.used && this.native===t.binding && this.scopeAllowed(t.scope);
+  }
+  wasRedeemed(callId:string){return this.ticket?.callId===callId && this.ticket.redeemed===true;}
 
   cancel(callId:string) {
     if (this.ticket?.callId===callId) this.ticket.revoked=true;
@@ -118,6 +125,7 @@ export class StandardVoiceNativeRendezvous {
     const claim={callId:t.callId,threadId:t.scope.threadId,homeId:t.scope.homeId,estateId:t.scope.estateId,expires:t.expires};
     const {actorId,sessionId,installationId,sandbox}=t.binding;
     if(bindExistingSeat({...claim,callerActorId:t.scope.actorId,callee:{actorId,sessionId,installationId,sandbox}})!==true) return null;
+    t.redeemed=true;
     return claim;
   }
 }

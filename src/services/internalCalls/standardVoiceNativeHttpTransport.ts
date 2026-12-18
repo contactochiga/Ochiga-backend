@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomUUID } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { json, Router, type ErrorRequestHandler } from "express";
@@ -26,7 +26,7 @@ type Ports=Parameters<typeof openStandardVoiceNativeHandshake>[1];
 type WireHandshake=NonNullable<Awaited<ReturnType<typeof openStandardVoiceNativeHandshake>>>;
 type Actor={actorId:string; active():boolean};
 type Adapters=Omit<Ports,"generation"|"enrollment">&{
-  generation:Ports["generation"]&Pick<import("./standardVoiceNativeGeneration").StandardVoiceNativeGeneration,"exchange">;
+  generation:Ports["generation"]&Pick<import("./standardVoiceNativeGeneration").StandardVoiceNativeGeneration,"exchange"|"revokeCurrent">;
   enrollment:Ports["enrollment"]&Pick<import("./standardVoiceInstallProof").StandardVoiceInstallProof,"issue"|"register">;
   actorAssertions:NonNullable<ReturnType<typeof createNativeVoiceActorAssertions>>;
   // Foreground exchange actor identity only, independently signature-verified, current and
@@ -53,14 +53,17 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
       deps.pinnedPublicKeySha256===env.OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256 ? p : null;
   };
   if(!enabled() || createHash("sha256").update(deps.pinnedPublicKeySpki).digest("hex")!==deps.pinnedPublicKeySha256)return null;
+  let key:ReturnType<typeof createPublicKey>;
   try {
-    const key=createPublicKey({key:deps.pinnedPublicKeySpki,format:"der",type:"spki"});
+    key=createPublicKey({key:deps.pinnedPublicKeySpki,format:"der",type:"spki"});
     if(key.asymmetricKeyType!=="ec"||key.asymmetricKeyDetails?.namedCurve!=="prime256v1")return null;
   }catch{return null;}
 
   const router=Router();
   let closed=false, upgradeBusy=false, exchangeBusy=false;
   let mounted:Server|undefined;
+  let permit:{value:string; expires:number; actorId:string; installationId:string; active():boolean}|undefined;
+  let nextPermit=0;
   const sockets=new Map<string,WireHandshake>();
   const physical=new Set<WebSocket>();
   // noServer means no broad catch-all route. Other HTTP & Engine.IO paths are untouched.
@@ -83,21 +86,51 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
     finally{clearTimeout(timer);}
   }
   const unavailable={error:"not_available"};
-  router.use(PREFIX,(_req,res,next)=>{
-    if(closed||!enabled()){res.status(404).json(unavailable);return;}
+  router.use(PREFIX,(req,res,next)=>{
+    if(closed||!enabled()||req.originalUrl.includes("?")){res.status(404).json(unavailable);return;}
     res.setHeader("Cache-Control","no-store");
     next();
   },json({limit:4096,strict:true}));
-  router.post(PREFIX+"/exchange",async(req,res)=>{
-    if(!allowedBody(req.body,["installationId","bootstrap"])||!SECRET.test(req.body.bootstrap)){res.status(400).json(unavailable);return;}
-    if(exchangeBusy){res.status(429).json(unavailable);return;}
+  router.post(PREFIX+"/permit",async(req,res)=>{
+    if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
+    if(exchangeBusy||Date.now()<nextPermit){res.status(429).json(unavailable);return;}
+    const installationId=req.body.installationId;
     exchangeBusy=true;
+    nextPermit=Date.now()+2_000;
     try{
       const p=await foregroundPermission(req);
-      if(!p?.active()||p.installationId!==req.body.installationId){res.status(403).json(unavailable);return;}
-      const issued=await deps.generation.exchange(p.actorId,p.installationId,req.body.bootstrap);
-      if(!issued||!p.active()){res.status(403).json(unavailable);return;}
-      const nativeActorAssertion=deps.actorAssertions.issue(issued.session,p.installationId);
+      const gate=enabled();
+      if(!gate||!p?.active()||p.installationId!==installationId||permit&&permit.expires>Date.now()){
+        res.status(403).json(unavailable);return;
+      }
+      const value=randomBytes(32).toString("base64url"),expires=Math.min(gate.expires,Date.now()+60_000);
+      permit={...p,value,expires};
+      res.json({permit:value,expiresAt:new Date(expires).toISOString()});
+    }catch{res.status(503).json(unavailable);}
+    finally{exchangeBusy=false;}
+  });
+  router.post(PREFIX+"/exchange",async(req,res)=>{
+    const installation=onlyHeader(req,"x-oyi-native-installation",36);
+    if(!allowedBody(req.body,["installationId","bootstrap","permit","signature"])||
+      !SECRET.test(req.body.bootstrap)||!SECRET.test(req.body.permit)||!/^[A-Za-z0-9_-]{75,100}$/.test(req.body.signature)||
+      req.headers.authorization!==undefined){res.status(400).json(unavailable);return;}
+    const body=req.body;
+    const candidate=permit;
+    if(exchangeBusy||!candidate||!candidate.active()||candidate.expires<=Date.now()||
+      installation!==candidate.installationId||body.installationId!==installation||candidate.value!==body.permit){
+      res.status(403).json(unavailable);return;
+    }
+    const signature=Buffer.from(body.signature,"base64url");
+    const proof=["oyi-native-voip-exchange-v1",body.permit,installation,body.bootstrap].join("\n");
+    if(signature.toString("base64url")!==body.signature||!verify("sha256",Buffer.from(proof),key,signature)){
+      res.status(403).json(unavailable);return;
+    }
+    permit=undefined; // compare-and-consume before awaits, only after pinned proof
+    exchangeBusy=true;
+    try{
+      const issued=await deps.generation.exchange(candidate.actorId,candidate.installationId,body.bootstrap);
+      if(!issued||!candidate.active()){res.status(403).json(unavailable);return;}
+      const nativeActorAssertion=deps.actorAssertions.issue(issued.session,candidate.installationId);
       if(!nativeActorAssertion){res.status(503).json(unavailable);return;}
       res.json({nativeToken:issued.nativeToken,nativeActorAssertion,expiresAt:new Date(issued.session.expires).toISOString()});
     }catch{res.status(503).json(unavailable);}
@@ -133,6 +166,14 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
       const result=auth&&await deps.enrollment.register(auth.session,candidate);
       if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
       res.json(result);
+    }catch{res.status(503).json(unavailable);}
+  });
+  router.post(PREFIX+"/revoke",async(req,res)=>{
+    if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
+    try{
+      const auth=await nativePermission(req,req.body.installationId);
+      if(!auth?.p.active()||!deps.generation.revokeCurrent(auth.session)){res.status(403).json(unavailable);return;}
+      res.json({ok:true});
     }catch{res.status(503).json(unavailable);}
   });
   const invalidBody:ErrorRequestHandler=(_error,req,res,next)=>{
@@ -188,6 +229,6 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
       if(!ws)return false;
       ws.dispatchEvent(event,data);return true;
     },
-    close(){closed=true;mounted?.off("upgrade",upgrade);mounted=undefined;for(const connection of sockets.values())connection.close();for(const ws of physical)ws.terminate();wss.close();},
+    close(){closed=true;permit=undefined;mounted?.off("upgrade",upgrade);mounted=undefined;for(const connection of sockets.values())connection.close();for(const ws of physical)ws.terminate();wss.close();},
   };
 }
