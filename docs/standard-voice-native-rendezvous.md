@@ -69,3 +69,44 @@ registered. Fixture tests inject a fake signer and transport exclusively,
 including timeout. HTTP 200 means Apple accepted the request, not the phone
 received or rang. Delivery budget and invalidation belong to the authorized
 call seat/installation integration, still pending.
+
+### Pinned single-installation proof (sandbox admission only)
+
+This narrowly scoped alternative is **not App Attest**. The operator pins a
+public key generated for the test iPhone and its installation UUID, confirmed
+out of band. The private key stays on that installation. The server requires
+`OYI_VOIP_SANDBOX_INSTALLATION_ID` and
+`OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256` respectively (canonical lowercase
+UUID and hex SHA-256 of DER SubjectPublicKeyInfo), in addition to the existing
+sandbox and exact call gates. Do not release this as general enrollment.
+
+Future authenticated Consumer bridge (routes intentionally unmounted):
+- `POST /voice/native/challenge`: `{installationId}` returns
+  `{challengeId,challenge,expiresAt}`. One outstanding 60-second nonce per
+  process, bounded by session and canary deadlines. Actor and revocable native
+  session generation come exclusively from a verified server session context.
+- `POST /voice/native/register`: `{installationId,challengeId,publicKeySpki,signature,token}`
+  returns `{ok:true,expiresAt}` on success. Use canonical unpadded base64url SPKI
+  DER and signature DER, P-256/SHA-256 ECDSA. Sign UTF-8, without a trailing
+  newline, of these lines: `oyi-native-voip-register-v1`, challenge ID,
+  challenge nonce, installation ID, normalized lowercase PushKit hex token.
+  A matching session challenge is consumed even when its signature is wrong.
+- This unit accepts a trusted adapter that freshly verifies the **revocable**
+  generation and must be invoked on logout/revocation. The generic sign-in JWT
+  currently lacks an enforceable generation lifecycle, so mounting these
+  handlers on `requireAuth` alone is not safe. No authentication fallback to a
+  JWT's default estate/home, body session ID, or token-only removal.
+- Use `verifyRegistered` on the exact native rendezvous, both before any send
+  and on answer. Invoke `revoke` from trusted live auth revocation; merely
+  holding the successful HTTP response cannot authorize sending or answering.
+
+**Seat integration remains a separate requirement.** Reserve a native pending
+callee seat under the same process-local busy lease and canonical live call
+UUID, with the same authorized Facility caller and bounded deadline; refuse
+duplicates and prefer a ready foreground socket. Couple cancellation and
+auth invalidation to the exact pending seat. Redeem only after CallKit
+answer and fresh install/session plus call-scope proof; perform the final
+seat matching, bound socket transfer and one-time consume before opening
+ordinary accept/SDP, not through a second call-creation API. If the seat
+ends while reacquiring context, fail closed and end CallKit. No answer route
+or actual background ringing is wired by this admission-only draft.
