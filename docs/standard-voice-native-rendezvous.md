@@ -191,3 +191,27 @@ disconnect. Close on stale auth/installation, timeout, invalid proof, terminal
 state or rate/size bounds; clean up using the owning runtime. Wire adapter,
 transient secret provision, APNs orchestration, provider key injection,
 real app-lock/hardware acceptance and cross-device audio remain gated work.
+
+### Optional Node HTTP/WSS adapter (loopback proven; not mounted by Oyi)
+
+`createStandardVoiceNativeHttpTransport` encapsulates the agreed
+`/voice/native/{exchange,challenge,register,socket}` routes and returns no
+adapter if the sandbox feature, exact canary or pinned key configuration is
+absent. Its strict Bearer port authenticates the Consumer **actor only**; the
+single-use bootstrap, separate revocable generation, server-pinned key and
+fresh bound signature continue to authorize each stage. Reject malformed,
+oversize or duplicate credential headers, mismatched installation,
+cross-actor and replay; no cookies, Origin trust or query credentials.
+`Cache-Control: no-store` on sensitive responses and parser failures return
+a generic status. Test runs only on an actual HTTP/WebSocket loopback
+listener with fixture actor verification, keys and relay settings.
+
+Do not install app/server bindings until a reviewed Consumer verifier port
+proves the correct issuer/audience/token type and current account, connection
+teardown, no header/body logging in ingress/APM, explicit HTTPS upgrade and
+namespace coexistence with Engine.IO/Socket.IO (`destroyUpgrade` behavior
+matters). The actor verifier does not renew native generations. Wire the
+single runtime publisher only to exact native IDs and ordinary Facility
+sockets, with cleanup of confirmed revocations, network loss and deployment
+restart. APNs transport and provider signer remain separate, explicit wiring;
+no automatic production enablement or Apple traffic comes from this adapter.

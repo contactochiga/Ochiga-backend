@@ -1,0 +1,182 @@
+import { createHash, createPublicKey, randomUUID } from "node:crypto";
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { json, Router, type ErrorRequestHandler } from "express";
+import { WebSocket, WebSocketServer } from "ws";
+import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary } from "./threadVoiceAuthority";
+import { openStandardVoiceNativeHandshake } from "./standardVoiceNativeHandshake";
+
+const PREFIX="/voice/native";
+const PATH=PREFIX+"/socket";
+const ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const SECRET=/^[A-Za-z0-9_-]{43}$/;
+const PIN=/^[a-f0-9]{64}$/;
+const BEARER=/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+const MAX_FRAME=32_768;
+const AUTH_MS=4_000;
+const allowedBody=(body:unknown,keys:string[]):body is Record<string,string>=>{
+  if(!body||typeof body!=="object"||Array.isArray(body))return false;
+  const b=body as Record<string,unknown>;
+  const fields=Object.keys(b);
+  return fields.length===keys.length&&keys.every(k=>typeof b[k]==="string"&&b[k].length<=500);
+};
+
+type Ports=Parameters<typeof openStandardVoiceNativeHandshake>[1];
+type WireHandshake=NonNullable<Awaited<ReturnType<typeof openStandardVoiceNativeHandshake>>>;
+type Actor={actorId:string; active():boolean};
+type Adapters=Omit<Ports,"generation"|"enrollment">&{
+  generation:Ports["generation"]&Pick<import("./standardVoiceNativeGeneration").StandardVoiceNativeGeneration,"exchange">;
+  enrollment:Ports["enrollment"]&Pick<import("./standardVoiceInstallProof").StandardVoiceInstallProof,"issue"|"register">;
+  // Agency/actor identity only, independently signature-verified, current and
+  // audience/type checked. Upgrade omits cookies and ignores Origin entirely.
+  verifyConsumerBearer(jwt:string,signal:AbortSignal):Promise<Actor|null>;
+};
+
+function onlyHeader(req:IncomingMessage, name:string,max:number) {
+  let value:string|undefined;
+  for(let i=0;i<req.rawHeaders.length;i+=2){
+    if(req.rawHeaders[i]?.toLowerCase()!==name)continue;
+    if(value!==undefined)return null;
+    value=req.rawHeaders[i+1];
+  }
+  return value&&value.length<=max ? value : null;
+}
+
+export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, deps:Adapters) {
+  const enabled=()=>{
+    const p=parseThreadVoiceDeviceCanary(env);
+    return p && env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true" && integratedThreadVoiceEnabled(env) &&
+      ID.test(env.OYI_VOIP_SANDBOX_INSTALLATION_ID??"") &&
+      PIN.test(env.OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256??"") &&
+      deps.pinnedPublicKeySha256===env.OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256 ? p : null;
+  };
+  if(!enabled() || createHash("sha256").update(deps.pinnedPublicKeySpki).digest("hex")!==deps.pinnedPublicKeySha256)return null;
+  try {
+    const key=createPublicKey({key:deps.pinnedPublicKeySpki,format:"der",type:"spki"});
+    if(key.asymmetricKeyType!=="ec"||key.asymmetricKeyDetails?.namedCurve!=="prime256v1")return null;
+  }catch{return null;}
+
+  const router=Router();
+  let closed=false, upgradeBusy=false, exchangeBusy=false;
+  let mounted:Server|undefined;
+  const sockets=new Map<string,WireHandshake>();
+  const physical=new Set<WebSocket>();
+  // noServer means no broad catch-all route. Other HTTP & Engine.IO paths are untouched.
+  const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false});
+
+  async function permission(req:IncomingMessage) {
+    const gate=enabled(),install=onlyHeader(req,"x-oyi-native-installation",36);
+    const authorization=onlyHeader(req,"authorization",4096);
+    const jwt=authorization?.match(BEARER)?.[1];
+    if(closed||!gate||!install||install!==env.OYI_VOIP_SANDBOX_INSTALLATION_ID||!jwt)return null;
+    const controller=new AbortController();
+    let abort:()=>void=()=>{};
+    const unavailable=new Promise<null>(resolve=>{abort=()=>{controller.abort();resolve(null);};});
+    const timer=setTimeout(abort,AUTH_MS);timer.unref?.();
+    try{
+      const actor=await Promise.race([deps.verifyConsumerBearer(jwt,controller.signal),unavailable]);
+      if(closed||!enabled()||controller.signal.aborted||actor?.actorId!==gate.residentActorId||!actor.active())return null;
+      return {actorId:actor.actorId,installationId:install,active:()=>!closed&&!!enabled()&&actor.active()};
+    }catch{return null;}
+    finally{clearTimeout(timer);}
+  }
+  const unavailable={error:"not_available"};
+  router.use(PREFIX,(_req,res,next)=>{
+    if(closed||!enabled()){res.status(404).json(unavailable);return;}
+    res.setHeader("Cache-Control","no-store");
+    next();
+  },json({limit:4096,strict:true}));
+  router.post(PREFIX+"/exchange",async(req,res)=>{
+    if(!allowedBody(req.body,["installationId","bootstrap"])||!SECRET.test(req.body.bootstrap)){res.status(400).json(unavailable);return;}
+    if(exchangeBusy){res.status(429).json(unavailable);return;}
+    exchangeBusy=true;
+    try{
+      const p=await permission(req);
+      if(!p?.active()||p.installationId!==req.body.installationId){res.status(403).json(unavailable);return;}
+      const issued=await deps.generation.exchange(p.actorId,p.installationId,req.body.bootstrap);
+      if(!issued||!p.active()){res.status(403).json(unavailable);return;}
+      res.json({nativeToken:issued.nativeToken,expiresAt:new Date(issued.session.expires).toISOString()});
+    }catch{res.status(503).json(unavailable);}
+    finally{exchangeBusy=false;}
+  });
+  async function enrolledSession(req:IncomingMessage, requestedInstall:string){
+    const p=await permission(req),secret=onlyHeader(req,"x-oyi-native-pilot",43);
+    if(!p?.active()||p.installationId!==requestedInstall||!secret||!SECRET.test(secret))return null;
+    const session=await deps.generation.authenticate(p.actorId,p.installationId,secret);
+    return session&&p.active()?{session,p}:null;
+  }
+  router.post(PREFIX+"/challenge",async(req,res)=>{
+    if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
+    try{
+      const auth=await enrolledSession(req,req.body.installationId);
+      const result=auth&&await deps.enrollment.issue(auth.session,auth.p.installationId);
+      if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
+      res.json(result);
+    }catch{res.status(503).json(unavailable);}
+  });
+  router.post(PREFIX+"/register",async(req,res)=>{
+    if(!allowedBody(req.body,["installationId","challengeId","publicKeySpki","signature","token"])){res.status(400).json(unavailable);return;}
+    const candidate={installationId:req.body.installationId,challengeId:req.body.challengeId,publicKeySpki:req.body.publicKeySpki,signature:req.body.signature,token:req.body.token};
+    try{
+      const auth=await enrolledSession(req,candidate.installationId);
+      const result=auth&&await deps.enrollment.register(auth.session,candidate);
+      if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
+      res.json(result);
+    }catch{res.status(503).json(unavailable);}
+  });
+  const invalidBody:ErrorRequestHandler=(_error,req,res,next)=>{
+    if(!req.path.startsWith(PREFIX+"/")) { next(_error);return; }
+    res.status(400).json(unavailable); // Never let JSON parser log its raw body.
+  };
+  router.use(invalidBody);
+  const reject=(socket:Duplex)=>{ if(!socket.destroyed)socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); };
+  const upgrade=(req:IncomingMessage,socket:Duplex,head:Buffer)=>{
+    if(req.url?.split("?")[0]!==PATH)return; // Do not consume Socket.IO or non-native upgrades.
+    if(req.url!==PATH||req.method!=="GET"||closed||!enabled()||upgradeBusy||physical.size>0){reject(socket);return;}
+    const nativeToken=onlyHeader(req,"x-oyi-native-pilot",43);
+    if(!nativeToken||!SECRET.test(nativeToken)){reject(socket);return;}
+    upgradeBusy=true;
+    socket.on("error",()=>{socket.destroy();});
+    void (async()=>{
+      try{
+        const p=await permission(req);
+        if(!p?.active()||socket.destroyed){reject(socket);return;}
+        if(!await deps.generation.authenticate(p.actorId,p.installationId,nativeToken)||!p.active()||socket.destroyed){reject(socket);return;}
+        wss.handleUpgrade(req,socket,head,ws=>{
+          const socketId="voice-native:"+randomUUID();
+          physical.add(ws);
+          let handshake:WireHandshake|null=null;
+          ws.once("close",()=>{physical.delete(ws);sockets.delete(socketId);handshake?.close();});
+          ws.on("error",()=>ws.terminate());
+          ws.on("message",(data,isBinary)=>{
+            if(!handshake||isBinary){ws.close(1008);return;}
+            const frame=Buffer.isBuffer(data)?data.toString("utf8"):Buffer.from(data as ArrayBuffer).toString("utf8");
+            void handshake.receive(frame);
+          });
+          void openStandardVoiceNativeHandshake({socketId,authenticatedActorId:p.actorId,nativeToken,installationId:p.installationId,
+            activeAuth:p.active,wire:{send:frame=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(frame));},
+              close:()=>ws.close(1000),isOpen:()=>ws.readyState===WebSocket.OPEN}},deps).then(found=>{
+            if(!found||ws.readyState!==WebSocket.OPEN){found?.close();ws.close(1008);return;}
+            handshake=found;sockets.set(socketId,found);
+          }).catch(()=>ws.close(1008));
+        });
+      }catch{reject(socket);}
+      finally{upgradeBusy=false;}
+    })();
+  };
+
+  return {
+    router,
+    attach(server:Server){
+      if(closed||mounted)throw new Error("native_voice_transport_already_mounted");
+      mounted=server;server.on("upgrade",upgrade);
+      return ()=>{server.off("upgrade",upgrade);if(mounted===server)mounted=undefined;};
+    },
+    dispatchEvent(socketId:string,event:string,data:Record<string,unknown>){
+      const ws=sockets.get(socketId);
+      if(!ws)return false;
+      ws.dispatchEvent(event,data);return true;
+    },
+    close(){closed=true;mounted?.off("upgrade",upgrade);mounted=undefined;for(const connection of sockets.values())connection.close();for(const ws of physical)ws.terminate();wss.close();},
+  };
+}
