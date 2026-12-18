@@ -42,7 +42,7 @@ const packet=await rendezvous.issue(scope,callId,now+15_000);
 assert.equal(packet.payload.callId,callId);
 valid=false;
 assert.equal(await enrollment.verifyRegistered(proof),false);
-assert.equal(await rendezvous.redeem(proof,callId,packet.payload.handoff),null);
+assert.equal(await rendezvous.redeemAndAttach(proof,callId,packet.payload.handoff,()=>true),null);
 enrollment.revoke(session);
 valid=true;
 assert.equal(await enrollment.verifyRegistered(proof),false);
