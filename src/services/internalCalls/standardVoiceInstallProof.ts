@@ -99,6 +99,11 @@ export class StandardVoiceInstallProof {
     }finally{this.inFlight=false;}
   }
 
+  registeredUntil(){
+    const v=this.verified;
+    return v && this.gate(v.session,v.proof.installationId) ? v.session.expires : null;
+  }
+
   // Inject this into the existing rendezvous port; fresh session checks happen
   // both when issuing a wake and when attempting native answer redemption.
   async verifyRegistered(proof:NativeInstallation) {

@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import {createHash,generateKeyPairSync,sign,createHmac} from "node:crypto";
+import {createHash,generateKeyPairSync,sign,randomBytes} from "node:crypto";
+import jwtLib from "jsonwebtoken";
+import {createNativeForegroundVerifier} from "../dist/services/internalCalls/standardVoiceNativeForeground.js";
 import {createServer} from "node:http";
 import express from "express";
 import {WebSocket} from "ws";
 import {createNativeVoiceActorAssertions} from "../dist/services/internalCalls/standardVoiceNativeActorAssertion.js";
-import {createStandardVoiceNativeHttpTransport} from "../dist/services/internalCalls/standardVoiceNativeHttpTransport.js";
-import {StandardVoiceNativeGeneration} from "../dist/services/internalCalls/standardVoiceNativeGeneration.js";
-import {StandardVoiceNativeRendezvous} from "../dist/services/internalCalls/standardVoiceNativeRendezvous.js";
-import {StandardVoiceInstallProof} from "../dist/services/internalCalls/standardVoiceInstallProof.js";
+import {createStandardNativeComposition} from "../dist/services/internalCalls/standardVoiceNativeComposition.js";
 import {ThreadVoiceRuntime} from "../dist/services/internalCalls/threadVoiceRuntime.js";
 
 const id=n=>`01234567-0000-4000-8000-${String(n).padStart(12,"0")}`;
@@ -17,26 +16,33 @@ const scope={threadId,estateId,homeId,actorId:fac,peerId:res,surface:"facility"}
 const key=generateKeyPairSync("ec",{namedCurve:"prime256v1"}),spki=key.publicKey.export({type:"spki",format:"der"});
 const pin=createHash("sha256").update(spki).digest("hex");
 const voiceToken="ab".repeat(32);
-const jwt=actor=>{
-  const s="fixture."+Buffer.from(actor).toString("base64url");
-  return s+"."+createHmac("sha256","loopback-fixture").update(s).digest("base64url");
-};
+const fixtureKey="foreground-fixture-only-key";
+const jwt=(actor,extra={},key=fixtureKey)=>jwtLib.sign({id:actor,oyiSessionPurpose:"interactive_password_login",...extra},key,{expiresIn:"1h"});
 const env={NODE_ENV:"production",OYI_NATIVE_VOIP_SANDBOX_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_TOPOLOGY:"single-instance",
   OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY:[threadId,estateId,homeId,fac,res,new Date(Date.now()+120_000).toISOString()].join(","),
   OYI_VOIP_SANDBOX_INSTALLATION_ID:installationId,OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256:pin};
-let transport,enrollment,authorized=true;
+let transport,authorized=true,delivery,deliveries=0,used=false;
 const desk=[];
-const runtime=new ThreadVoiceRuntime({authorize:async sc=>authorized&&sc.threadId===threadId&&sc.homeId===homeId&&sc.estateId===estateId?{threadId,pair}:null,
+const authorize=async sc=>authorized&&sc.threadId===threadId&&sc.homeId===homeId&&sc.estateId===estateId?{threadId,pair}:null;
+const runtime=new ThreadVoiceRuntime({authorize,
   iceConfig:async()=>({iceTransportPolicy:"relay",iceServers:[{urls:"turn:fixture.invalid",username:"fixture",credential:"fixture"}]}),
-  publish:(socket,event,body)=>{ if(!transport?.dispatchEvent(socket,event,body))desk.push({socket,event,body}); },persist:async()=>true},env);
-const generation=new StandardVoiceNativeGeneration(env,{approvePilot:async()=>true,scopeIsCurrent:async()=>authorized,onRevoke:g=>enrollment.revoke(g)});
-const rendezvous=new StandardVoiceNativeRendezvous(env,{verifyInstallation:p=>enrollment.verifyRegistered(p),verifyRinging:(...args)=>runtime.verifyNativeRinging(...args)});
-enrollment=new StandardVoiceInstallProof(env,{sessionIsCurrent:s=>generation.isCurrent(s),rendezvous});
+  publish:(socket,event,body)=>{ if(!transport?.dispatchEvent(socket,event,body))desk.push({socket,event,body}); },
+  wakeNative:id=>transport?.wake(id)??Promise.resolve(null),persist:async()=>true},env);
 const actorAssertions=createNativeVoiceActorAssertions({keyId:"fixture",key:Buffer.alloc(32,9)});
-const adapters={actorAssertions,generation,enrollment,rendezvous,runtime,pinnedPublicKeySpki:spki,pinnedPublicKeySha256:pin,
-  verifyConsumerBearer:async raw=>raw===jwt(res)?{actorId:res,active:()=>authorized}:raw===jwt(fac)?{actorId:fac,active:()=>authorized}:null};
-assert.equal(createStandardVoiceNativeHttpTransport({...env,OYI_NATIVE_VOIP_SANDBOX_ENABLED:"false"},adapters),null);
-transport=createStandardVoiceNativeHttpTransport(env,adapters);
+const bootstrap=randomBytes(32).toString("base64url");
+const adapters={actorAssertions,runtime,authorize,pinnedPublicKeySpki:spki,
+  consumeApprovedVoucher:async (s,candidate)=>{if(candidate!==bootstrap||used||s.installationId!==installationId)return false;used=true;return true;},
+  apns:{providerToken:async()=>jwt(fac),send:async request=>{delivery=request;deliveries++;return {status:200};}},
+  verifyConsumerBearer:createNativeForegroundVerifier({appJwtKey:fixtureKey,residentActorId:res,deadline:Date.now()+120_000,
+    accountIsCurrent:async id=>authorized&&id===res})};
+const signal=new AbortController().signal;
+for(const bearer of [jwt(res,{oyiSessionPurpose:undefined}),jwt(res,{typ:"otp"}),jwt(res,{iat:Math.floor(Date.now()/1000)-301}),jwt(res,{},"another-key"),jwt(fac)]){
+  assert.equal(await adapters.verifyConsumerBearer(bearer,signal),null);
+}
+authorized=false;assert.equal(await adapters.verifyConsumerBearer(jwt(res),signal),null);authorized=true;
+assert.equal((await adapters.verifyConsumerBearer(jwt(res),signal)).actorId,res);
+assert.equal(createStandardNativeComposition({...env,OYI_NATIVE_VOIP_SANDBOX_ENABLED:"false"},adapters),null);
+transport=createStandardNativeComposition(env,adapters);
 assert.ok(transport);
 const app=express();app.use(transport.router);app.get("/unrelated",(_q,s)=>s.sendStatus(200));
 const server=createServer(app),detach=transport.attach(server);
@@ -53,11 +59,18 @@ async function wsDenied(pathSuffix,h){
 let ws;
 try {
   assert.equal((await fetch("http://"+host+"/unrelated")).status,200);
-  const entry=await generation.mintApproved();
-  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap,actorId:res})).status,400);
-  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},{...headers,authorization:"Bearer "+jwt(fac)})).status,403);
-  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},{"content-type":"application/json","x-oyi-native-installation":installationId,origin:"capacitor://localhost"})).status,403);
-  const resp=await post("/exchange",{installationId,bootstrap:entry.bootstrap});
+  const exchangeHeaders={"content-type":"application/json","x-oyi-native-installation":installationId};
+  assert.equal((await post("/permit",{installationId,actorId:res})).status,400);
+  assert.equal((await post("/permit",{installationId},{...exchangeHeaders,origin:"capacitor://localhost"})).status,403);
+  await new Promise(resolve=>setTimeout(resolve,2050));
+  assert.equal((await post("/permit",{installationId},{...headers,authorization:"Bearer "+jwt(fac)})).status,403);
+  await new Promise(resolve=>setTimeout(resolve,2050));
+  const permission=await (await post("/permit",{installationId})).json();
+  const signedRequest={installationId,bootstrap,permit:permission.permit,
+    signature:signed(["oyi-native-voip-exchange-v1",permission.permit,installationId,bootstrap])};
+  assert.equal((await post("/exchange",{...signedRequest,signature:signed(["different"])},exchangeHeaders)).status,403);
+  assert.equal((await post("/exchange",signedRequest,headers)).status,400);
+  const resp=await post("/exchange",signedRequest,exchangeHeaders);
   assert.equal(resp.status,200);assert.equal(resp.headers.get("cache-control"),"no-store");
   const exchanged=await resp.json(),nativeHeaders={...headers,authorization:"Bearer "+exchanged.nativeActorAssertion,"x-oyi-native-pilot":exchanged.nativeToken};
   const oldBearer={...nativeHeaders,authorization:headers.authorization};
@@ -65,7 +78,7 @@ try {
   const incorrectGeneration=actorAssertions.issue({...nativeIdentity,sessionId:id(89)},installationId);
   assert.equal((await post("/challenge",{installationId},oldBearer)).status,403);
   assert.equal((await post("/challenge",{installationId},{...nativeHeaders,authorization:"Bearer "+incorrectGeneration})).status,403);
-  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},nativeHeaders)).status,403);
+  assert.equal((await post("/exchange",signedRequest,exchangeHeaders)).status,403);
   assert.equal((await post("/challenge",{installationId},{...nativeHeaders,"x-oyi-native-installation":id(99)})).status,403);
   assert.equal((await post("/challenge",{installationId})).status,403);
   const c=await (await post("/challenge",{installationId},nativeHeaders)).json();
@@ -76,8 +89,16 @@ try {
   await wsDenied("/socket",oldBearer);
   await wsDenied("/socket?x=1",nativeHeaders);
   const started=await runtime.register(scope,"desk",()=>authorized);assert.ok(started.ok);
-  const seat=await runtime.reserveNativeRinging("desk",Date.now()+20_000);
-  const wake=await rendezvous.issue(scope,seat.callId,seat.expires);assert.ok(wake);
+  assert.equal((await runtime.dispatch("desk","start",{threadId:id(404)})).ok,false);
+  assert.equal(deliveries,0);
+  const seat=await runtime.dispatch("desk","start",{threadId});assert.ok(seat.ok);
+  const wake={payload:JSON.parse(delivery.payload)};
+  assert.equal(deliveries,1);
+  assert.equal(delivery.origin,"https://api.sandbox.push.apple.com");
+  assert.deepEqual(Object.keys(wake.payload).sort(),["aps","callId","expiresAt","handoff","v"]);
+  assert.equal(wake.payload.callId,seat.callId);
+  assert.equal((await runtime.dispatch("desk","start",{threadId})).ok,false);
+  assert.equal(deliveries,1);
   ws=new WebSocket("ws://"+host+path+"/socket",{headers:nativeHeaders});
   const frames=[],wait=async pred=>{
     for(let i=0;i<100;i++){const found=frames.find(pred);if(found)return found;await new Promise(r=>setTimeout(r,15));}
@@ -94,7 +115,7 @@ try {
   assert.equal(accepted.body.callId,seat.callId);
   assert.equal(accepted.body.ice.iceTransportPolicy,"relay");
   const closed=new Promise(resolve=>ws.once("close",resolve));
-  generation.revoke();
+  assert.equal((await post("/revoke",{installationId},nativeHeaders)).status,200);
   ws.send(JSON.stringify({v:1,t:"command",requestId:id(92),name:"hangup",body:{threadId,callId:seat.callId}}));
   await closed;
   assert.ok(desk.some(x=>x.body?.state==="ended"));

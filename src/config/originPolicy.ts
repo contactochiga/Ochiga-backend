@@ -47,6 +47,7 @@ export const allowedHeaders = [
   "X-Oyi-Estate-Id",
   "X-Oyi-Home-Id",
   "X-Oyi-Context-Key",
+  "X-Oyi-Native-Installation",
   "Idempotency-Key",
   "X-Idempotency-Key",
   "X-IR-Tap-Sequence",

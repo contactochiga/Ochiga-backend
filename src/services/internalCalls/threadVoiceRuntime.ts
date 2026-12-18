@@ -14,6 +14,7 @@ export type ThreadVoiceRuntimePorts = {
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
   // Must persist via an exact-thread, idempotent server-only writer and
   // mint the missed notice only for the actual recipient. No client writes.
+  wakeNative?: (socketId:string)=>Promise<{ok:true; callId:string; expiresAt:string}|null>;
   persist: (grant: VerifiedThreadVoice, entry: CallHistoryEntry) => Promise<boolean>;
 };
 const RATE_MS = 8_000;
@@ -251,9 +252,13 @@ export class ThreadVoiceRuntime {
     // or record if counterpart is unavailable; no querying other presence.
     const now = Date.now();
     if (now - (this.rate.get(scope.actorId) ?? 0) < RATE_MS) return denied("retry_later");
-    this.rate.set(scope.actorId,now);
     const peer = this.actors.get(scope.peerId);
-    if (!peer?.ready || peer.cell !== cell || !this.live(peer)) return denied("peer_not_ready");
+    if (!peer?.ready || peer.cell !== cell || !this.live(peer)) {
+      const woken=!peer&&this.nativeScope(scope)&&this.ports.wakeNative && await this.ports.wakeNative(socketId);
+      this.rate.set(scope.actorId,now);
+      return woken ? {...woken,threadId:scope.threadId} : denied("peer_not_ready");
+    }
+    this.rate.set(scope.actorId,now);
     if (this.busy.has(scope.actorId) || this.busy.has(scope.peerId)) return denied("call_in_progress");
     const seat: Seat = { cell,key:Symbol("call-seat"),expiresAt:now+6*60_000 };
     this.busy.set(scope.actorId,seat);

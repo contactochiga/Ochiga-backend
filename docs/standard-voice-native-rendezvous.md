@@ -246,3 +246,57 @@ signer; validated app pin/provisioning; redacted HTTP/WSS ingress and bounded
 transport teardown; one shared authorized process; exact pilot disabled by
 default; live device test only after security review and explicit activation.
 The main server still does not mount any native routes or sender.
+
+### Private sandbox deployment candidate (composition stack)
+The ordinary server mounts the native adapter only when the existing verified
+single-instance thread runtime, one expiring exact canary, the sandbox enable
+flag, installation ID/SPKI/hash and both dedicated key slots are valid. A ready
+foreground Consumer peer wins; the optional native wake only takes the same
+existing Facility thread seat when the exact counterpart is absent. Provider
+HTTP 200 means acceptance, never proof of ringing or answer. No retries.
+
+- Require the additive `standard_native_voice_sandbox_vouchers` migration
+  and a newly reviewed operator row for one exact thread, estate, home, actor
+  pair and installation. Use only a hash of the one-time 32-byte base64url
+  voucher on the DB side, entered separately on the phone. Max row TTL 10
+  minutes; failed authorization cannot consume it, exact valid redemption is
+  atomic across processes. No API can mint rows and no public or authenticated
+  role can read them. Delete/revoke unused approval via the trusted DB
+  operations path if the pilot is canceled. The short generation is independent,
+  in-memory, and revoked on restart or successful native revoke.
+- Environment: `OYI_NATIVE_VOIP_SANDBOX_ENABLED`, existing verified voice
+  flags/canary, `OYI_VOIP_SANDBOX_INSTALLATION_ID`,
+  `OYI_VOIP_SANDBOX_INSTALLATION_SPKI_BASE64URL`,
+  `OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256`,
+  `OYI_VOIP_SANDBOX_ASSERTION_KEY_ID`,
+  `OYI_VOIP_SANDBOX_ASSERTION_SECRET_FILE=/etc/secrets/oyi_voip_assertion`
+  (file holds canonical 32-byte unpadded base64url secret),
+  `OYI_VOIP_APNS_SANDBOX_KEY_ID`, `OYI_VOIP_APNS_SANDBOX_TEAM_ID`,
+  and `OYI_VOIP_APNS_SANDBOX_PRIVATE_KEY_FILE=/etc/secrets/oyi_voip_apns.p8`.
+  Both files are dedicated regular service secret files, not writable by
+  group/other, no symlink or generic Push credential fallback. Confirm trusted
+  service ingress TLS, no bodies/credentials in proxy logging, APNs sandbox
+  entitlement, key/topic match and a single running process before activation.
+- Foreground web app alone requests `POST /voice/native/permit` with a
+  successful recent (within five minutes) typed interactive login bearer and
+  `X-Oyi-Native-Installation`. Body `{installationId}`; success
+  `{permit,expiresAt}`, max 60 seconds. Only opaque permit goes to native.
+  Existing app bearer must never be passed through the bridge or persisted
+  on the native side. WebView must never see the voucher, native capability,
+  PushKit token, or private key.
+- Native `POST /voice/native/exchange` omits Authorization, includes
+  `X-Oyi-Native-Installation`, sends `{installationId,bootstrap,permit,signature}`.
+  P-256 SHA-256 DER signature encoded as unpadded base64url over LF-joined
+  UTF-8 `oyi-native-voip-exchange-v1`, permit, install UUID, bootstrap (no
+  trailing LF). Server checks exact pinned key, one-use permit, current
+  memberships and durable one-use voucher. Success
+  `{nativeToken,nativeActorAssertion,expiresAt}`; challenge/register/socket
+  continue to use the dedicated native auth headers, never ordinary bearer.
+- Native `POST /voice/native/revoke` body `{installationId}` uses same
+  dedicated assertion, pilot token and installation headers. Success
+  `{ok:true}`; local credentials must be removed immediately on logout even
+  when offline. The server rejects expired/previous generations.
+
+Deployment and code are distinct: even if all fixtures are green, prove true
+sandbox ringing on one signed handset and two-way audible media using the exact
+scope; process health or a timer advancing is not proof of audible media.
