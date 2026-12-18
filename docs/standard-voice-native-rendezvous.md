@@ -56,3 +56,16 @@ lock-screen/foreground device behavior. No implementation in this branch
 enables production routing, provider sends, credentials or schema changes.
 
 Apple: [Responding to VoIP Notifications from PushKit](https://developer.apple.com/documentation/pushkit/responding-to-voip-notifications-from-pushkit).
+
+### Sandbox request adapter (separate draft)
+
+`sendSandboxVoip` takes the newly issued scoped delivery and explicit signer
+and transport ports. It builds Apple’s HTTP/2 request with the fixed sandbox
+origin and VoIP topic, zero provider retention, a short deadline, and only the
+approved wake envelope plus an empty `aps` object. It makes no retries and
+returns coarse provider status without error bodies, payloads or secrets.
+`sandboxVoipHttp2` is an opt-in Node transport; no caller or key lookup is
+registered. Fixture tests inject a fake signer and transport exclusively,
+including timeout. HTTP 200 means Apple accepted the request, not the phone
+received or rang. Delivery budget and invalidation belong to the authorized
+call seat/installation integration, still pending.
