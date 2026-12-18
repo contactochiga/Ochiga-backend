@@ -234,6 +234,7 @@ router.post("/login", async (req, res) => {
       id: user.id,
       email: user.email,
       role: user.role,
+      oyiSessionPurpose: "interactive_password_login",
       estate_id: user.estate_id,
       home_id: user.home_id,
       permission_scopes: Array.isArray((user as any).permission_scopes) ? (user as any).permission_scopes : [],

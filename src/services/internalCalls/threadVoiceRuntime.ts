@@ -1,17 +1,20 @@
 import type { CommunicationRtcConfig } from "../communications/communicationContracts";
 import { InternalCallPilot, type CallHistoryEntry } from "./internalCallPilot";
-import { threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
+import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary, threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
 
 type Event = "start" | "accept" | "decline" | "hangup" | "signal" | "media";
 type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number };
 type Seat = { cell: Cell; key: symbol; expiresAt: number };
-type Cell = { grant: VerifiedThreadVoice; engine: InternalCallPilot; claim?: Seat; expiresAt: number };
+type NativePending = { callId:string; expires:number; caller:Binding; seat:Seat };
+type NativeClaim = {callId:string;threadId:string;estateId:string;homeId:string;expires:number;callerActorId:string;callee:{actorId:string}};
+type Cell = { grant: VerifiedThreadVoice; engine: InternalCallPilot; claim?: Seat; pendingNative?:NativePending; expiresAt: number };
 export type ThreadVoiceRuntimePorts = {
   authorize: (scope: ThreadVoiceScope) => Promise<VerifiedThreadVoice | null>;
   iceConfig: () => Promise<CommunicationRtcConfig>;
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
   // Must persist via an exact-thread, idempotent server-only writer and
   // mint the missed notice only for the actual recipient. No client writes.
+  wakeNative?: (socketId:string)=>Promise<{ok:true; callId:string; expiresAt:string}|null>;
   persist: (grant: VerifiedThreadVoice, entry: CallHistoryEntry) => Promise<boolean>;
 };
 const RATE_MS = 8_000;
@@ -52,7 +55,7 @@ export class ThreadVoiceRuntime {
   private closed = false;
   private readonly enabled: boolean;
 
-  constructor(private readonly ports: ThreadVoiceRuntimePorts, env: NodeJS.ProcessEnv = process.env) {
+  constructor(private readonly ports: ThreadVoiceRuntimePorts, private readonly env: NodeJS.ProcessEnv = process.env) {
     this.enabled = threadVoiceEnabled(env);
     this.timer = setInterval(() => { void this.sweep(); }, 5_000);
     this.timer.unref?.();
@@ -86,6 +89,7 @@ export class ThreadVoiceRuntime {
       if (this.busy.get(actor)?.key === seat.key) this.busy.delete(actor);
     }
     if (seat.cell.claim?.key === seat.key) seat.cell.claim = undefined;
+    if (seat.cell.pendingNative?.seat.key===seat.key) seat.cell.pendingNative=undefined;
   }
 
   private cellFor(grant: VerifiedThreadVoice): Cell | null {
@@ -93,7 +97,7 @@ export class ThreadVoiceRuntime {
     if (prior) return sameGrant(prior.grant, grant) ? prior : null;
     if (this.cells.size >= MAX_CELLS) return null;
     const cell: Cell = { grant, expiresAt: Date.now()+IDLE_MS, engine: new InternalCallPilot({
-      pair: grant.pair, retryMs: 0, measureDuration: true,
+      pair: grant.pair, retryMs: 0, measureDuration: true, allowNativePendingSeat:this.nativeScope(this.grantScope(grant,"facility")),
       eligible: async () => this.stillAuthorized(grant),
       verifyThread: async (_, threadId) => threadId === grant.threadId && await this.stillAuthorized(grant),
       iceConfig: () => this.ports.iceConfig(),
@@ -144,6 +148,81 @@ export class ThreadVoiceRuntime {
     finally { if (!binding.ready) this.disconnect(socketId,binding); }
   }
 
+  private nativeScope(scope:ThreadVoiceScope) {
+    const gate=parseThreadVoiceDeviceCanary(this.env);
+    return !!gate && this.env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true" && integratedThreadVoiceEnabled(this.env) &&
+      scope.surface==="facility" && scope.actorId===gate.facilityActorId && scope.peerId===gate.residentActorId &&
+      scope.threadId===gate.threadId && scope.homeId===gate.homeId && scope.estateId===gate.estateId;
+  }
+
+  // Trusted orchestration only: no HTTP/socket route exposes a native start.
+  async reserveNativeRinging(callerSocketId:string,deadline:number) {
+    const caller=this.sockets.get(callerSocketId);
+    if(!caller?.cell || !caller.ready || !this.live(caller) || !this.nativeScope(caller.scope) || !Number.isFinite(deadline)) return null;
+    const {cell,scope}=caller;
+    const now=Date.now();
+    if(this.actors.has(scope.peerId) || this.busy.has(scope.actorId) || this.busy.has(scope.peerId) ||
+       now-(this.rate.get(scope.actorId)??0)<RATE_MS || deadline<=now) return null;
+    const gate=parseThreadVoiceDeviceCanary(this.env);
+    if(!gate) return null;
+    this.rate.set(scope.actorId,now);
+    const seat:Seat={cell,key:Symbol("native-ring-seat"),expiresAt:Math.min(gate.expires,deadline)};
+    this.busy.set(scope.actorId,seat);
+    this.busy.set(scope.peerId,seat);
+    cell.claim=seat;
+    const current=()=>this.live(caller)&&this.nativeScope(scope)&&!this.actors.has(scope.peerId)&&
+      cell.claim?.key===seat.key&&this.busy.get(scope.actorId)?.key===seat.key&&this.busy.get(scope.peerId)?.key===seat.key;
+    let keep=false;
+    try {
+      const result=await cell.engine.stageNativeRingingSeat(callerSocketId,scope.threadId,seat.expiresAt,current);
+      if(!result.ok || !result.callId || !result.expiresAt) return null;
+      if(!current()){cell.engine.cancelNativeRingingSeat(result.callId);return null;}
+      const expires=Date.parse(result.expiresAt);
+      cell.pendingNative={callId:result.callId,expires,caller,seat};
+      keep=true;
+      return {callId:result.callId,expires,scope:{...scope}};
+    }finally{if(!keep)this.release(seat);}
+  }
+
+  private pendingNative(scope:ThreadVoiceScope,callId:string,expires:number) {
+    const cell=this.cells.get(scope.threadId), pending=cell?.pendingNative;
+    return cell && pending && this.nativeScope(scope) && pending.callId===callId && pending.expires===expires &&
+      expires>Date.now() && this.live(pending.caller) && !this.actors.has(scope.peerId) && cell.claim?.key===pending.seat.key &&
+      this.busy.get(scope.actorId)?.key===pending.seat.key && this.busy.get(scope.peerId)?.key===pending.seat.key ? pending : undefined;
+  }
+
+  async verifyNativeRinging(scope:ThreadVoiceScope,callId:string,expires:number) {
+    const pending=this.pendingNative(scope,callId,expires);
+    if(!pending?.caller.cell) return false;
+    return await this.stillAuthorized(pending.caller.cell.grant) && this.pendingNative(scope,callId,expires)===pending;
+  }
+
+  cancelNativeRinging(scope:ThreadVoiceScope,callId:string) {
+    const cell=this.cells.get(scope.threadId);
+    if(!cell?.pendingNative || !this.nativeScope(scope) || cell.pendingNative.callId!==callId) return false;
+    return cell.engine.cancelNativeRingingSeat(callId);
+  }
+
+  // The rendezvous calls this synchronously immediately after exact install
+  // proof and atomic one-use claim validation, not from a socket event.
+  bindNativeRinging(claim:NativeClaim,consumerSocketId:string,authenticatedActorId:string,active:()=>boolean) {
+    if(authenticatedActorId!==claim.callee.actorId || !active() || this.closed ||
+      this.sockets.has(consumerSocketId) || this.sockets.size>=MAX_SOCKETS) return false;
+    const scope={threadId:claim.threadId,estateId:claim.estateId,homeId:claim.homeId,
+      actorId:claim.callerActorId,peerId:claim.callee.actorId,surface:"facility" as const};
+    const pending=this.pendingNative(scope,claim.callId,claim.expires),cell=pending?.caller.cell;
+    if(!pending||!cell) return false;
+    const binding:Binding={scope:this.grantScope(cell.grant,"consumer"),socketId:consumerSocketId,active,cell,ready:true,touchedAt:Date.now()};
+    if(!cell.engine.bindNativeRingingSeat({...claim,calleeActorId:authenticatedActorId},consumerSocketId,
+      ()=>this.pendingNative(scope,claim.callId,claim.expires)===pending && active()))return false;
+    this.sockets.set(consumerSocketId,binding);
+    this.actors.set(authenticatedActorId,binding);
+    cell.pendingNative=undefined;
+    // Same lease now represents the active conversation, bounded by canary.
+    pending.seat.expiresAt=Math.min(Date.now()+6*60_000,parseThreadVoiceDeviceCanary(this.env)?.expires??Date.now());
+    return true;
+  }
+
   async dispatch(socketId: string, event: Event, body: unknown) {
     const binding = this.sockets.get(socketId);
     if (!binding?.cell || !binding.ready || !this.live(binding)) return denied("not_available");
@@ -173,9 +252,13 @@ export class ThreadVoiceRuntime {
     // or record if counterpart is unavailable; no querying other presence.
     const now = Date.now();
     if (now - (this.rate.get(scope.actorId) ?? 0) < RATE_MS) return denied("retry_later");
-    this.rate.set(scope.actorId,now);
     const peer = this.actors.get(scope.peerId);
-    if (!peer?.ready || peer.cell !== cell || !this.live(peer)) return denied("peer_not_ready");
+    if (!peer?.ready || peer.cell !== cell || !this.live(peer)) {
+      const woken=!peer&&this.nativeScope(scope)&&this.ports.wakeNative && await this.ports.wakeNative(socketId);
+      this.rate.set(scope.actorId,now);
+      return woken ? {...woken,threadId:scope.threadId} : denied("peer_not_ready");
+    }
+    this.rate.set(scope.actorId,now);
     if (this.busy.has(scope.actorId) || this.busy.has(scope.peerId)) return denied("call_in_progress");
     const seat: Seat = { cell,key:Symbol("call-seat"),expiresAt:now+6*60_000 };
     this.busy.set(scope.actorId,seat);
@@ -199,7 +282,7 @@ export class ThreadVoiceRuntime {
     this.sockets.delete(socketId);
     if (this.actors.get(binding.scope.actorId) === binding) this.actors.delete(binding.scope.actorId);
     binding.cell?.engine.disconnect(socketId);
-    if (binding.cell?.claim) this.release(binding.cell.claim);
+    if (binding.cell?.claim && (!binding.cell.pendingNative || binding.cell.pendingNative.caller===binding)) this.release(binding.cell.claim);
     if (binding.cell) binding.cell.expiresAt = Date.now()+IDLE_MS;
   }
 
