@@ -1,10 +1,10 @@
 import { supabaseAdmin } from "../../supabase/supabaseClient";
-import { threadVoiceEnabled, validThreadVoiceScope, verifyThreadVoiceEvidence, type ThreadVoiceScope } from "./threadVoiceAuthority";
+import { integratedThreadVoiceEnabled, productionDeviceCanaryAllows, validThreadVoiceScope, verifyThreadVoiceEvidence, type ThreadVoiceScope } from "./threadVoiceAuthority";
 
-// Not routed to a production surface. Scope's actor must come from the
+// Scope's actor must come from the
 // authenticated socket, not wire JSON. No login/default user role is consulted.
 export async function authorizeThreadVoiceFromStore(scope: ThreadVoiceScope) {
-  if (!threadVoiceEnabled(process.env) || !validThreadVoiceScope(scope)) return null;
+  if (!integratedThreadVoiceEnabled(process.env) || !validThreadVoiceScope(scope) || !productionDeviceCanaryAllows(scope, process.env)) return null;
   const actors = [scope.actorId, scope.peerId];
   const [thread, home, estates, household, direct] = await Promise.all([
     supabaseAdmin.from("dm_threads").select("id,estate_id,home_id,user_a_id,user_b_id,kind,is_archived")
@@ -15,7 +15,7 @@ export async function authorizeThreadVoiceFromStore(scope: ThreadVoiceScope) {
     supabaseAdmin.from("dm_thread_members").select("user_id,thread_id,estate_id,home_id,is_active")
       .eq("thread_id", scope.threadId).eq("estate_id", scope.estateId).eq("home_id", scope.homeId).eq("is_active", true),
   ]);
-  if (thread.error || home.error || estates.error || household.error || direct.error) return null;
+  if (thread.error || home.error || estates.error || household.error || direct.error || !productionDeviceCanaryAllows(scope, process.env)) return null;
   return verifyThreadVoiceEvidence(scope, { thread: thread.data, home: home.data, estates: estates.data || [], household: household.data || [], direct: direct.data || [] });
 }
 
@@ -25,7 +25,6 @@ export async function standardThreadVoiceInboxCapability(input: {
   actorId: string; estateId: string; homeId: string | null; surface: unknown;
   thread: { id: string; estate_id: string; home_id?: string | null; user_a_id: string; user_b_id: string; kind: string; is_archived: boolean };
 }) {
-  const { integratedThreadVoiceEnabled } = await import("./threadVoiceAuthority");
   if (!integratedThreadVoiceEnabled(process.env) || (input.surface !== "facility" && input.surface !== "consumer")) return null;
   const { thread } = input;
   if (thread.kind !== "direct" || thread.is_archived !== false || thread.estate_id !== input.estateId ||

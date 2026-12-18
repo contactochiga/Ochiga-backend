@@ -66,5 +66,43 @@ export function verifyThreadVoiceEvidence(scope: ThreadVoiceScope, evidence: Thr
 // Two independent opt-ins; the process-local prototype must not appear
 // standard-ready in an unknown or horizontally scaled topology.
 export function integratedThreadVoiceEnabled(env: NodeJS.ProcessEnv): boolean {
-  return threadVoiceEnabled(env) && env.OYI_VERIFIED_THREAD_VOICE_TOPOLOGY === "single-instance" && env.OYI_INTERNAL_CALL_PILOT_ENABLED !== "true";
+  return threadVoiceEnabled(env) && env.OYI_VERIFIED_THREAD_VOICE_TOPOLOGY === "single-instance" &&
+    env.OYI_INTERNAL_CALL_PILOT_ENABLED !== "true" &&
+    (env.NODE_ENV !== "production" || parseThreadVoiceDeviceCanary(env) !== null);
+}
+
+// Device-verification release only: never open every production chat merely
+// by enabling the standard runtime flag. No identity or timestamp is baked
+// into the build. The separately approved product rollout can remove this
+// release guard only after multi-home acceptance and topology review.
+type VoiceDeviceCanary = {
+  threadId: string;
+  estateId: string;
+  homeId: string;
+  facilityActorId: string;
+  residentActorId: string;
+  expires: number;
+};
+export function parseThreadVoiceDeviceCanary(env: NodeJS.ProcessEnv, now = Date.now()): VoiceDeviceCanary | null {
+  const parts = env.OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY?.split(",") || [];
+  if (parts.length !== 6 || !parts.slice(0, 5).every(value => ID.test(value))) return null;
+  const [threadId, estateId, homeId, facilityActorId, residentActorId, utc] = parts;
+  if (facilityActorId === residentActorId || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(utc)) return null;
+  const expires = Date.parse(utc);
+  if (!Number.isFinite(expires) || expires <= now || expires - now > 90 * 60_000) return null;
+  return {threadId, estateId, homeId, facilityActorId, residentActorId, expires};
+}
+
+export function productionDeviceCanaryAllows(
+  scope: ThreadVoiceScope,
+  env: NodeJS.ProcessEnv,
+  now = Date.now(),
+): boolean {
+  if (env.NODE_ENV !== "production") return true;
+  const canary = parseThreadVoiceDeviceCanary(env, now);
+  if (!canary || !validThreadVoiceScope(scope)) return false;
+  return scope.threadId === canary.threadId && scope.estateId === canary.estateId &&
+    scope.homeId === canary.homeId && (scope.surface === "facility"
+      ? scope.actorId === canary.facilityActorId && scope.peerId === canary.residentActorId
+      : scope.actorId === canary.residentActorId && scope.peerId === canary.facilityActorId);
 }
