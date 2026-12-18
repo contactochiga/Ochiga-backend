@@ -1,5 +1,6 @@
 import {createHash,createPrivateKey,sign} from "node:crypto";
-import {closeSync,constants,fstatSync,openSync,readFileSync} from "node:fs";
+import {closeSync,constants,fstatSync,lstatSync,openSync,readlinkSync,readSync,type Stats} from "node:fs";
+import {dirname,resolve} from "node:path";
 import {createNativeForegroundVerifier} from "./standardVoiceNativeForeground";
 import {APP_JWT_SECRET} from "../../config/env";
 import {supabaseAdmin} from "../../supabase/supabaseClient";
@@ -10,27 +11,79 @@ import {logger} from "../../observability/logger";
 
 // Explicit dedicated deployment secret slots; never read or fall back to
 // ordinary Push credentials, arbitrary path, or the app signing key.
-type FileFailure = "path_mismatch" | "missing" | "symlink" | "not_readable" | "not_regular" | "unsafe_mode" | "size" | "io";
+type FileFailure = "path_mismatch" | "missing" | "symlink" | "untrusted_mount" | "not_readable" | "not_regular" | "unsafe_mode" | "size" | "io";
 type SecretFile = { bytes: Buffer } | { reason: FileFailure };
 
-function secretFile(requested:string|undefined,expected:string,max:number):SecretFile {
-  if(requested!==expected)return {reason:"path_mismatch"};
+function managedRootPath(path:string):{path:string;stat:Stats}|null {
+  // Walk every component, including symlink destinations. realpath alone
+  // would hide intermediate links owned by another user or writable dirs.
+  const root=lstatSync("/");
+  if(!root.isDirectory()||root.uid!==0||(root.mode&0o022)!==0)return null;
+  let parts=path.split("/").filter(Boolean), dir="/", links=0;
+  while(parts.length){
+    const component=parts.shift()!;
+    const current=resolve(dir,component);
+    const stat=lstatSync(current);
+    if(stat.uid!==0)return null;
+    if(stat.isSymbolicLink()){
+      if(++links>8)return null;
+      const to=resolve(dir,readlinkSync(current),...parts);
+      parts=to.split("/").filter(Boolean);
+      dir="/";
+      continue;
+    }
+    if((stat.mode&0o022)!==0)return null;
+    if(parts.length){
+      if(!stat.isDirectory())return null;
+      dir=current;
+    }else{
+      return stat.isFile()?{path:current,stat}:null;
+    }
+  }
+  return null;
+}
+
+const privateVoiceSecretSlots = new Set(["/etc/secrets/oyi_voip_assertion","/etc/secrets/oyi_voip_apns.p8"]);
+
+export function secretFile(requested:string|undefined,expected:string,max:number,env:NodeJS.ProcessEnv):SecretFile {
+  if(requested!==expected||!privateVoiceSecretSlots.has(expected))return {reason:"path_mismatch"};
   let fd:number|undefined;
+  let working:Buffer|undefined;
   try {
-    fd=openSync(expected,constants.O_RDONLY|constants.O_NOFOLLOW);
+    const openFlags=constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK;
+    let expectedStat:Stats|undefined;
+    try {
+      fd=openSync(expected,openFlags);
+    } catch(error) {
+      if((error as NodeJS.ErrnoException).code!=="ELOOP"||env.RENDER!=="true"||process.platform!=="linux")throw error;
+      // Render supplies these two exact slots through managed links. Don't
+      // accept environment-selected paths or links through writable locations.
+      if(dirname(expected)!=="/etc/secrets"||!lstatSync(expected).isSymbolicLink())return {reason:"untrusted_mount"};
+      const target=managedRootPath(expected);
+      if(!target)return {reason:"untrusted_mount"};
+      expectedStat=target.stat;
+      fd=openSync(target.path,openFlags);
+    }
     const stat=fstatSync(fd);
     if(!stat.isFile())return {reason:"not_regular"};
     if((stat.mode&0o022)!==0)return {reason:"unsafe_mode"};
+    if(expectedStat&&(stat.uid!==0||stat.dev!==expectedStat.dev||stat.ino!==expectedStat.ino))return {reason:"untrusted_mount"};
     if(stat.size<1||stat.size>max)return {reason:"size"};
-    const bytes=readFileSync(fd);
-    if(bytes.length>0&&bytes.length<=max)return {bytes};
-    bytes.fill(0);
+    working=Buffer.alloc(max+1);
+    let size=0;
+    while(size<working.length){
+      const n=readSync(fd,working,size,working.length-size,size);
+      if(n===0)break;
+      size+=n;
+    }
+    if(size>0&&size<=max)return {bytes:Buffer.from(working.subarray(0,size))};
     return {reason:"size"};
   } catch(error) {
     const code=(error as NodeJS.ErrnoException).code;
     return {reason:code==="ENOENT"?"missing":code==="ELOOP"?"symlink":
       code==="EACCES"||code==="EPERM"?"not_readable":"io"};
   } finally {
+    working?.fill(0);
     if(fd!==undefined)closeSync(fd);
   }
 }
@@ -51,7 +104,7 @@ export function nativeVoiceDeploymentOptions(env:NodeJS.ProcessEnv) {
   if(pinnedPublicKeySpki.toString("base64url")!==spki ||
       createHash("sha256").update(pinnedPublicKeySpki).digest("hex")!==env.OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256)return reject("installation_pin");
   try{
-    const assertKey=secretFile(env.OYI_VOIP_SANDBOX_ASSERTION_SECRET_FILE,"/etc/secrets/oyi_voip_assertion",128);
+    const assertKey=secretFile(env.OYI_VOIP_SANDBOX_ASSERTION_SECRET_FILE,"/etc/secrets/oyi_voip_assertion",128,env);
     if("reason" in assertKey)return reject("assertion_file",assertKey.reason);
     const secret=assertKey.bytes.toString("ascii").trim();
     assertKey.bytes.fill(0);
@@ -61,7 +114,7 @@ export function nativeVoiceDeploymentOptions(env:NodeJS.ProcessEnv) {
     const actorAssertions=createNativeVoiceActorAssertions({keyId:env.OYI_VOIP_SANDBOX_ASSERTION_KEY_ID??"",key:assertionKey});
     assertionKey.fill(0);
     if(!actorAssertions)return reject("assertion_format");
-    const apnsKey=secretFile(env.OYI_VOIP_APNS_SANDBOX_PRIVATE_KEY_FILE,"/etc/secrets/oyi_voip_apns.p8",8192);
+    const apnsKey=secretFile(env.OYI_VOIP_APNS_SANDBOX_PRIVATE_KEY_FILE,"/etc/secrets/oyi_voip_apns.p8",8192,env);
     if("reason" in apnsKey)return reject("apns_file",apnsKey.reason);
     let signingKey:ReturnType<typeof createPrivateKey>;
     try{signingKey=createPrivateKey(apnsKey.bytes);}
