@@ -2,6 +2,7 @@ import { createHash, createPublicKey, randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { json, Router, type ErrorRequestHandler } from "express";
+import type { createNativeVoiceActorAssertions } from "./standardVoiceNativeActorAssertion";
 import { WebSocket, WebSocketServer } from "ws";
 import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary } from "./threadVoiceAuthority";
 import { openStandardVoiceNativeHandshake } from "./standardVoiceNativeHandshake";
@@ -27,7 +28,8 @@ type Actor={actorId:string; active():boolean};
 type Adapters=Omit<Ports,"generation"|"enrollment">&{
   generation:Ports["generation"]&Pick<import("./standardVoiceNativeGeneration").StandardVoiceNativeGeneration,"exchange">;
   enrollment:Ports["enrollment"]&Pick<import("./standardVoiceInstallProof").StandardVoiceInstallProof,"issue"|"register">;
-  // Agency/actor identity only, independently signature-verified, current and
+  actorAssertions:NonNullable<ReturnType<typeof createNativeVoiceActorAssertions>>;
+  // Foreground exchange actor identity only, independently signature-verified, current and
   // audience/type checked. Upgrade omits cookies and ignores Origin entirely.
   verifyConsumerBearer(jwt:string,signal:AbortSignal):Promise<Actor|null>;
 };
@@ -64,7 +66,7 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
   // noServer means no broad catch-all route. Other HTTP & Engine.IO paths are untouched.
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false});
 
-  async function permission(req:IncomingMessage) {
+  async function foregroundPermission(req:IncomingMessage) {
     const gate=enabled(),install=onlyHeader(req,"x-oyi-native-installation",36);
     const authorization=onlyHeader(req,"authorization",4096);
     const jwt=authorization?.match(BEARER)?.[1];
@@ -91,24 +93,33 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
     if(exchangeBusy){res.status(429).json(unavailable);return;}
     exchangeBusy=true;
     try{
-      const p=await permission(req);
+      const p=await foregroundPermission(req);
       if(!p?.active()||p.installationId!==req.body.installationId){res.status(403).json(unavailable);return;}
       const issued=await deps.generation.exchange(p.actorId,p.installationId,req.body.bootstrap);
       if(!issued||!p.active()){res.status(403).json(unavailable);return;}
-      res.json({nativeToken:issued.nativeToken,expiresAt:new Date(issued.session.expires).toISOString()});
+      const nativeActorAssertion=deps.actorAssertions.issue(issued.session,p.installationId);
+      if(!nativeActorAssertion){res.status(503).json(unavailable);return;}
+      res.json({nativeToken:issued.nativeToken,nativeActorAssertion,expiresAt:new Date(issued.session.expires).toISOString()});
     }catch{res.status(503).json(unavailable);}
     finally{exchangeBusy=false;}
   });
-  async function enrolledSession(req:IncomingMessage, requestedInstall:string){
-    const p=await permission(req),secret=onlyHeader(req,"x-oyi-native-pilot",43);
-    if(!p?.active()||p.installationId!==requestedInstall||!secret||!SECRET.test(secret))return null;
-    const session=await deps.generation.authenticate(p.actorId,p.installationId,secret);
-    return session&&p.active()?{session,p}:null;
+  async function nativePermission(req:IncomingMessage, requestedInstall?:string){
+    const gate=enabled(),installationId=onlyHeader(req,"x-oyi-native-installation",36);
+    const assertion=onlyHeader(req,"authorization",2100)?.match(BEARER)?.[1];
+    const nativeToken=onlyHeader(req,"x-oyi-native-pilot",43);
+    if(closed||!gate||!installationId||installationId!==env.OYI_VOIP_SANDBOX_INSTALLATION_ID||
+      requestedInstall!==undefined&&requestedInstall!==installationId||!assertion||!nativeToken||!SECRET.test(nativeToken))return null;
+    const actor=deps.actorAssertions.verify(assertion);
+    if(!actor||actor.actorId!==gate.residentActorId||actor.installationId!==installationId||actor.expires>gate.expires)return null;
+    const session=await deps.generation.authenticate(actor.actorId,installationId,nativeToken);
+    const active=()=>!closed&&!!enabled()&&!!deps.actorAssertions.verify(assertion);
+    if(!session||!active()||session.sessionId!==actor.sessionId||session.expires!==actor.expires)return null;
+    return {session,p:{actorId:actor.actorId,installationId,active}};
   }
   router.post(PREFIX+"/challenge",async(req,res)=>{
     if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
     try{
-      const auth=await enrolledSession(req,req.body.installationId);
+      const auth=await nativePermission(req,req.body.installationId);
       const result=auth&&await deps.enrollment.issue(auth.session,auth.p.installationId);
       if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
       res.json(result);
@@ -118,7 +129,7 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
     if(!allowedBody(req.body,["installationId","challengeId","publicKeySpki","signature","token"])){res.status(400).json(unavailable);return;}
     const candidate={installationId:req.body.installationId,challengeId:req.body.challengeId,publicKeySpki:req.body.publicKeySpki,signature:req.body.signature,token:req.body.token};
     try{
-      const auth=await enrolledSession(req,candidate.installationId);
+      const auth=await nativePermission(req,candidate.installationId);
       const result=auth&&await deps.enrollment.register(auth.session,candidate);
       if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
       res.json(result);
@@ -139,9 +150,9 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
     socket.on("error",()=>{socket.destroy();});
     void (async()=>{
       try{
-        const p=await permission(req);
+        const auth=await nativePermission(req);
+        const p=auth?.p;
         if(!p?.active()||socket.destroyed){reject(socket);return;}
-        if(!await deps.generation.authenticate(p.actorId,p.installationId,nativeToken)||!p.active()||socket.destroyed){reject(socket);return;}
         wss.handleUpgrade(req,socket,head,ws=>{
           const socketId="voice-native:"+randomUUID();
           physical.add(ws);

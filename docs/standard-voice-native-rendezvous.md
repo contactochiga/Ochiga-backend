@@ -160,8 +160,8 @@ signaling as background ringing.
 
 ### Cold socket handshake contract (fixture, not mounted)
 
-Proposed private WSS `/voice/native/socket` upgrade receives HTTPS-authenticated
-current Consumer identity, `X-Oyi-Native-Pilot` opaque generation secret and
+Proposed private WSS `/voice/native/socket` upgrade receives the dedicated short
+native actor assertion (see below), `X-Oyi-Native-Pilot` opaque generation secret and
 `X-Oyi-Native-Installation` pinned UUID via headers (never query params).
 No session via Origin, body IDs, or ordinary bearer alone. The adapter treats
 the authenticated actor and the state of the already verified connection as
@@ -215,3 +215,34 @@ single runtime publisher only to exact native IDs and ordinary Facility
 sockets, with cleanup of confirmed revocations, network loss and deployment
 restart. APNs transport and provider signer remain separate, explicit wiring;
 no automatic production enablement or Apple traffic comes from this adapter.
+
+### Short cold-process actor assertion (not a stored Oyi login)
+
+Foreground `POST /voice/native/exchange` is the only path taking a validated
+ordinary Consumer bearer. After exact approved bootstrap exchange it returns
+`{nativeToken,nativeActorAssertion,expiresAt}`. The assertion is a separately
+signed, tightly typed sandbox token (`iss=oyi-native-voice-sandbox`,
+`aud=oyi-sandbox-voice-only`, fixed algorithm/type/current key ID), capped to
+the same native test generation and installation. It is **never** accepted
+by regular API auth. Native stores only these short values under its device
+bound protected storage; do not persist, copy or rehydrate the regular app
+JWT for VoIP. No background exchange/refresh.
+
+Use `Authorization: Bearer <nativeActorAssertion>` for challenge/register
+and the cold WebSocket upgrade together with `X-Oyi-Native-Pilot` and
+`X-Oyi-Native-Installation`. These routes reject ordinary Consumer bearer,
+including when paired with a valid generation secret. Issuer, audience,
+signature, key ID, exact installation, actor, generation ID, expiry, and
+current scope/revocation all apply. Signing key is a dedicated sandbox
+process injection (at least 32 random bytes; no existing app/APNs key reuse).
+Rotate by replacing the single active key and re-enrolling; old key IDs and
+old signatures are rejected. The P-256 one-time socket nonce proof and exact
+one-call seat transfer remain independent checks.
+
+Deployment gates: a trustworthy current Consumer actor verifier exclusively
+for foreground exchange; operator authorization and secure local bootstrap
+delivery; secret-manager injected dedicated signer and separate APNs provider
+signer; validated app pin/provisioning; redacted HTTP/WSS ingress and bounded
+transport teardown; one shared authorized process; exact pilot disabled by
+default; live device test only after security review and explicit activation.
+The main server still does not mount any native routes or sender.
