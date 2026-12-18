@@ -1,3 +1,4 @@
+import {logger} from "../../observability/logger";
 import type { Server, Socket } from "socket.io";
 import { CONSUMER_APP_URL, FACILITY_APP_URL } from "../../config/publicUrls";
 import { requireStandardVoiceRelay } from "./standardVoiceRelay";
@@ -47,7 +48,10 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
       if(packet) io.sockets.sockets.get(socketId)?.emit(packet.event,packet.body);
     },
   },env);
-  if(nativeOptions)native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime});
+  if(nativeOptions){
+    native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime});
+    if(!native)logger.warn("private_native_voice_startup_blocked",{stage:"composition"});
+  }
   return {
     native,
     attach:(socket:Socket)=>{
