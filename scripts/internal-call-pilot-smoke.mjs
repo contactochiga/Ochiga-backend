@@ -1,4 +1,5 @@
 import test from "node:test";
+import { pilotCommandLog, pilotStateLog } from "../dist/services/internalCalls/internalCallTelemetry.js";
 import assert from "node:assert/strict";
 import { InternalCallPilot, getPilotPair, getPilotDeadline } from "../dist/services/internalCalls/internalCallPilot.js";
 
@@ -129,4 +130,12 @@ test("live pilot requires a UTC end time within four hours and will not arm afte
   assert.equal(getPilotDeadline({ OYI_INTERNAL_CALL_PILOT_EXPIRES_AT:"2026-12-18T16:30:00.000Z" }, now), now + 7200000);
   const expired = fixture({ deadline: Date.now() - 1 });
   assert.equal((await expired.desk("register",{surface:"facility"})).error,"not_available");
+});
+
+test("operational diagnostics report only allowlisted stage and reason", () => {
+  assert.deepEqual(pilotCommandLog("start","facility",{ok:false,error:"resident_not_ready"}), {stage:"start", surface:"facility",result:"unavailable",reason:"resident_not_ready"});
+  assert.equal(pilotCommandLog("signal","consumer",{ok:true}),null);
+  assert.deepEqual(pilotStateLog("internal-call:state",{state:"ended",reason:"disconnected",callId:"not logged",homeId:"not logged",ice:{}}),{stage:"ended",result:"closed",reason:"disconnected"});
+  assert.equal(pilotStateLog("internal-call:signal",{sdp:"not logged"}),null);
+  assert.equal(pilotStateLog("internal-call:state",{state:"ended",reason:"arbitrary contact data"})?.reason,"other");
 });

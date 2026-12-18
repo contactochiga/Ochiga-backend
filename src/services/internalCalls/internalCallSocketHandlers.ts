@@ -1,6 +1,8 @@
 import type { Server, Socket } from "socket.io";
 import { canonicalRole } from "../../core/foundation";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
+import { logger } from "../../observability/logger";
+import { pilotCommandLog, pilotStateLog } from "./internalCallTelemetry";
 import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
 import { getPilotDeadline, getPilotPair, InternalCallPilot, type PilotPair } from "./internalCallPilot";
 
@@ -36,19 +38,37 @@ export function createInternalCallSocketRegistrar(io: Server) {
     eligible: qualified,
     // Reuse only ICE provisioning, never the outbound telephony runtime.
     iceConfig: getCommunicationRtcConfig,
-    publish: (id, event, body) => io.sockets.sockets.get(id)?.emit(event, body),
+    publish: (id, event, body) => {
+      const state = pilotStateLog(event, body);
+      if (state) logger.info("internal_call_pilot_state", state);
+      io.sockets.sockets.get(id)?.emit(event, body);
+    },
   }) : null;
-  return (socket: Socket) => attachInternalCallPilotSocket(socket, pilot);
+  return (socket: Socket) => {
+    const uid = String(socket.data.user?.id || "");
+    const surface = pair && uid === pair.facilityActorId ? "facility" : pair && uid === pair.residentActorId ? "consumer" : null;
+    attachInternalCallPilotSocket(socket, pilot, surface);
+  };
 }
 
-export function attachInternalCallPilotSocket(socket: Socket, pilot: InternalCallPilot | null) {
+export function attachInternalCallPilotSocket(socket: Socket, pilot: InternalCallPilot | null, surface: "facility" | "consumer" | null = null) {
     for (const event of ["register", "unregister", "start", "accept", "decline", "hangup", "signal"] as const) {
       socket.on(`internal-call:${event}`, (payload: unknown, ack?: (result: unknown) => void) => {
         if (typeof ack !== "function") return;
         if (!pilot) { ack({ ok: false, error: "not_available" }); return; }
         void pilot.dispatch(String(socket.data.user?.id || ""), socket.id, event, payload, () => socket.connected)
-          .then(result => ack(result))
-          .catch(() => ack({ ok: false, error: "temporarily_unavailable" }));
+          .then(result => {
+            const command = surface ? pilotCommandLog(event, surface, result) : null;
+            if (command) logger.info("internal_call_pilot_command", command);
+            ack(result);
+          })
+          .catch(() => {
+            if (surface) {
+              const command = pilotCommandLog(event, surface, { ok: false, error: "temporarily_unavailable" });
+              if (command) logger.info("internal_call_pilot_command", command);
+            }
+            ack({ ok: false, error: "temporarily_unavailable" });
+          });
       });
     }
     socket.on("disconnect", () => pilot?.disconnect(socket.id));
