@@ -5,6 +5,9 @@ import { supabaseAdmin } from "../supabase/supabaseClient";
 import { NotificationService } from "../services/NotificationService";
 import { uploadToS3 } from "../services/s3Service";
 import { getIO } from "../realtime/io";
+import { getPilotDeadline, getPilotPair } from "../services/internalCalls/internalCallPilot";
+import { qualifiesInternalCallPair } from "../services/internalCalls/internalCallAuthority";
+import { matchingPilotThread } from "../services/internalCalls/internalCallThreadScope";
 
 const MOD_ROLES = new Set(["admin", "estate_admin", "manager", "owner", "security", "operator"]);
 const PRESENCE_ONLINE_WINDOW_MS = 2 * 60 * 1000;
@@ -489,6 +492,14 @@ export async function listInbox(req: Request, res: Response) {
     (memberships || []).map((m: any) => [String(m.thread_id), m])
   );
 
+  // Only the configured Facility caller can discover a pilot target, and
+  // only after the standard shared-thread authorization above succeeded.
+  const pair = facilityInbox ? getPilotPair(process.env) : null;
+  const deadline = pair ? getPilotDeadline(process.env) : null;
+  const canOfferPilotCall = Boolean(pair && deadline && pair.facilityActorId === String(user.id)
+    && pair.estateId === estateId && threads.some(thread => matchingPilotThread(thread, pair))
+    && await qualifiesInternalCallPair(pair).catch(() => false));
+
   const threadsOut = await Promise.all(
     (threads || []).map(async (t: any) => {
       const threadId = String(t.id);
@@ -517,6 +528,9 @@ export async function listInbox(req: Request, res: Response) {
         kind: t.kind,
         estate_id: clean(t.estate_id),
         home_id: clean(t.home_id) || null,
+        ...(canOfferPilotCall && pair && deadline && Date.now() < deadline && matchingPilotThread(t, pair) ? {
+          call_target: { threadId, homeId: pair.homeId, residentId: pair.residentActorId },
+        } : {}),
         peer: peer
           ? {
               id: String(peer.id),
