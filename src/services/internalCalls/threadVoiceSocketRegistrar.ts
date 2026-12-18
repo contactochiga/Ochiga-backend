@@ -1,8 +1,9 @@
+import {logger} from "../../observability/logger";
 import type { Server, Socket } from "socket.io";
 import { CONSUMER_APP_URL, FACILITY_APP_URL } from "../../config/publicUrls";
 import { requireStandardVoiceRelay } from "./standardVoiceRelay";
 import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
-import { integratedThreadVoiceEnabled } from "./threadVoiceAuthority";
+import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary, threadVoiceEnabled } from "./threadVoiceAuthority";
 import { authorizeThreadVoiceFromStore } from "./threadVoiceAuthorityStore";
 import { persistStandardVoiceHistory } from "./threadVoiceHistoryStore";
 import { ThreadVoiceRuntime, type ThreadVoiceRuntimePorts } from "./threadVoiceRuntime";
@@ -29,11 +30,20 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
 } = {}) {
   const env=options.env || process.env;
   if(options.testPorts && env.NODE_ENV==="production") throw new Error("Cannot substitute voice runtime ports in production");
-  if(!integratedThreadVoiceEnabled(env)) return {
-    native:null,
-    attach: (_socket:Socket) => null,
-    close: () => {},
-  };
+  if(!integratedThreadVoiceEnabled(env)) {
+    if(env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true") {
+      const reason=!threadVoiceEnabled(env)?"verified_voice_off":
+        env.OYI_VERIFIED_THREAD_VOICE_TOPOLOGY!=="single-instance"?"topology":
+        env.OYI_INTERNAL_CALL_PILOT_ENABLED==="true"?"legacy_pilot":
+        !parseThreadVoiceDeviceCanary(env)?"scope":"unavailable";
+      logger.warn("private_native_voice_startup_blocked",{stage:"authority_gate",reason});
+    }
+    return {
+      native:null,
+      attach: (_socket:Socket) => null,
+      close: () => {},
+    };
+  }
   const nativeOptions=options.testPorts ? null : nativeVoiceDeploymentOptions(env);
   let native:ReturnType<typeof createStandardNativeComposition>=null;
   const authority=options.testPorts?.authorize??authorizeThreadVoiceFromStore;
@@ -47,7 +57,10 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
       if(packet) io.sockets.sockets.get(socketId)?.emit(packet.event,packet.body);
     },
   },env);
-  if(nativeOptions)native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime});
+  if(nativeOptions){
+    native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime});
+    if(!native)logger.warn("private_native_voice_startup_blocked",{stage:"composition"});
+  }
   return {
     native,
     attach:(socket:Socket)=>{
