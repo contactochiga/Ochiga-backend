@@ -1,3 +1,4 @@
+import { exactMessageTimestamp } from "../services/messageReadCursor";
 import { canonicalRole } from "../core/foundation/permissions";
 import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -492,7 +493,8 @@ export async function listInbox(req: Request, res: Response) {
     (threads || []).map(async (t: any) => {
       const threadId = String(t.id);
       const m = memberByThread[threadId];
-      const lastReadAt = m?.last_read_at ? new Date(String(m.last_read_at)).toISOString() : null;
+      const lastReadAt = exactMessageTimestamp(m?.last_read_at);
+      if (m?.last_read_at != null && !lastReadAt) throw new Error("Unread cursor unavailable");
       const peerId = String(t.user_a_id) === String(user.id) ? String(t.user_b_id) : String(t.user_a_id);
       const peer = usersById[peerId] || null;
       const latest = latestByThread[threadId] || null;
@@ -797,7 +799,9 @@ export async function markThreadRead(req: Request, res: Response) {
     const { data: cursor, error: cursorError } = await cursorQuery.maybeSingle();
     if (cursorError) return res.status(503).json({ error: "Read cursor unavailable" });
     if (!cursor?.created_at) return res.status(404).json({ error: "Message cursor unavailable" });
-    cutoff = new Date(cursor.created_at).toISOString();
+    const exact = exactMessageTimestamp(cursor.created_at);
+    if (!exact) return res.status(503).json({ error: "Read cursor unavailable" });
+    cutoff = exact;
   }
   let scope = supabaseAdmin.from("dm_thread_members")
     .update({ last_read_at: cutoff } as any)
