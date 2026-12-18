@@ -3,6 +3,7 @@ import {createHash,generateKeyPairSync,sign,createHmac} from "node:crypto";
 import {createServer} from "node:http";
 import express from "express";
 import {WebSocket} from "ws";
+import {createNativeVoiceActorAssertions} from "../dist/services/internalCalls/standardVoiceNativeActorAssertion.js";
 import {createStandardVoiceNativeHttpTransport} from "../dist/services/internalCalls/standardVoiceNativeHttpTransport.js";
 import {StandardVoiceNativeGeneration} from "../dist/services/internalCalls/standardVoiceNativeGeneration.js";
 import {StandardVoiceNativeRendezvous} from "../dist/services/internalCalls/standardVoiceNativeRendezvous.js";
@@ -31,7 +32,8 @@ const runtime=new ThreadVoiceRuntime({authorize:async sc=>authorized&&sc.threadI
 const generation=new StandardVoiceNativeGeneration(env,{approvePilot:async()=>true,scopeIsCurrent:async()=>authorized,onRevoke:g=>enrollment.revoke(g)});
 const rendezvous=new StandardVoiceNativeRendezvous(env,{verifyInstallation:p=>enrollment.verifyRegistered(p),verifyRinging:(...args)=>runtime.verifyNativeRinging(...args)});
 enrollment=new StandardVoiceInstallProof(env,{sessionIsCurrent:s=>generation.isCurrent(s),rendezvous});
-const adapters={generation,enrollment,rendezvous,runtime,pinnedPublicKeySpki:spki,pinnedPublicKeySha256:pin,
+const actorAssertions=createNativeVoiceActorAssertions({keyId:"fixture",key:Buffer.alloc(32,9)});
+const adapters={actorAssertions,generation,enrollment,rendezvous,runtime,pinnedPublicKeySpki:spki,pinnedPublicKeySha256:pin,
   verifyConsumerBearer:async raw=>raw===jwt(res)?{actorId:res,active:()=>authorized}:raw===jwt(fac)?{actorId:fac,active:()=>authorized}:null};
 assert.equal(createStandardVoiceNativeHttpTransport({...env,OYI_NATIVE_VOIP_SANDBOX_ENABLED:"false"},adapters),null);
 transport=createStandardVoiceNativeHttpTransport(env,adapters);
@@ -57,13 +59,21 @@ try {
   assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},{"content-type":"application/json","x-oyi-native-installation":installationId,origin:"capacitor://localhost"})).status,403);
   const resp=await post("/exchange",{installationId,bootstrap:entry.bootstrap});
   assert.equal(resp.status,200);assert.equal(resp.headers.get("cache-control"),"no-store");
-  const exchanged=await resp.json(),nativeHeaders={...headers,"x-oyi-native-pilot":exchanged.nativeToken};
+  const exchanged=await resp.json(),nativeHeaders={...headers,authorization:"Bearer "+exchanged.nativeActorAssertion,"x-oyi-native-pilot":exchanged.nativeToken};
+  const oldBearer={...nativeHeaders,authorization:headers.authorization};
+  const nativeIdentity=actorAssertions.verify(exchanged.nativeActorAssertion);
+  const incorrectGeneration=actorAssertions.issue({...nativeIdentity,sessionId:id(89)},installationId);
+  assert.equal((await post("/challenge",{installationId},oldBearer)).status,403);
+  assert.equal((await post("/challenge",{installationId},{...nativeHeaders,authorization:"Bearer "+incorrectGeneration})).status,403);
+  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},nativeHeaders)).status,403);
+  assert.equal((await post("/challenge",{installationId},{...nativeHeaders,"x-oyi-native-installation":id(99)})).status,403);
   assert.equal((await post("/challenge",{installationId})).status,403);
   const c=await (await post("/challenge",{installationId},nativeHeaders)).json();
   const enroll=await post("/register",{installationId,challengeId:c.challengeId,publicKeySpki:spki.toString("base64url"),token:voiceToken,
     signature:signed(["oyi-native-voip-register-v1",c.challengeId,c.challenge,installationId,voiceToken])},nativeHeaders);
   assert.equal(enroll.status,200);
   await wsDenied("/socket",headers);
+  await wsDenied("/socket",oldBearer);
   await wsDenied("/socket?x=1",nativeHeaders);
   const started=await runtime.register(scope,"desk",()=>authorized);assert.ok(started.ok);
   const seat=await runtime.reserveNativeRinging("desk",Date.now()+20_000);
@@ -88,6 +98,9 @@ try {
   ws.send(JSON.stringify({v:1,t:"command",requestId:id(92),name:"hangup",body:{threadId,callId:seat.callId}}));
   await closed;
   assert.ok(desk.some(x=>x.body?.state==="ended"));
+  assert.equal((await post("/challenge",{installationId},nativeHeaders)).status,403);
+  actorAssertions.close();
+  assert.equal(actorAssertions.verify(exchanged.nativeActorAssertion),null);
 }finally{
   ws?.terminate();transport.close();detach();runtime.close();
   await new Promise(resolve=>server.close(resolve));
