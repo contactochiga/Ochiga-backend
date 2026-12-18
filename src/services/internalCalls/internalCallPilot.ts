@@ -16,6 +16,7 @@ type PilotOptions = {
   ringMs?: number;
   durationMs?: number;
   retryMs?: number;
+  deadline?: number;
 };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -34,6 +35,13 @@ export function getPilotPair(env: NodeJS.ProcessEnv): PilotPair | null {
   } catch {
     return null;
   }
+}
+
+export function getPilotDeadline(env: NodeJS.ProcessEnv, now = Date.now()): number | null {
+  const value = String(env.OYI_INTERNAL_CALL_PILOT_EXPIRES_AT || "");
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && timestamp > now && timestamp <= now + 4 * 60 * 60 * 1000 ? timestamp : null;
 }
 
 function audioSignal(kind: SignalKind, value: unknown): Json | null {
@@ -65,6 +73,10 @@ export class InternalCallPilot {
   private lastStart = 0;
 
   constructor(private readonly options: PilotOptions) {}
+
+  private expired() {
+    return this.options.deadline !== undefined && Date.now() >= this.options.deadline;
+  }
 
   private surface(actorId: string): Surface | null {
     if (actorId === this.options.pair.facilityActorId) return "facility";
@@ -105,13 +117,14 @@ export class InternalCallPilot {
   async dispatch(actorId: string, socketId: string, event: Event, payload: unknown, isConnected = () => true): Promise<Ack> {
     const surface = this.surface(actorId);
     if (!surface || !isConnected()) return fail("not_available");
+    if (this.expired()) { if (this.call) this.finish("pilot_expired"); return fail("not_available"); }
     const body = record(payload);
     if (event === "register") {
       if (body.surface !== surface || (surface === "consumer" && body.homeId !== this.options.pair.homeId)) return fail("not_available");
       const attempt = Symbol("pilot-registration");
       this.registering.set(socketId, attempt);
       try {
-        if (!await this.options.eligible(this.options.pair) || !isConnected() || this.registering.get(socketId) !== attempt) return fail("not_available");
+        if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.registering.get(socketId) !== attempt) return fail("not_available");
         const existing = this.sockets.get(surface);
         if (existing && existing !== socketId) return fail("test_session_already_enabled");
         this.sockets.set(surface, socketId);
@@ -129,12 +142,13 @@ export class InternalCallPilot {
       if (surface !== "facility" || body.homeId !== this.options.pair.homeId || body.residentId !== this.options.pair.residentActorId) return fail("not_available");
       if (this.call) return fail("call_in_progress");
       if (Date.now() - this.lastStart < (this.options.retryMs ?? 8000)) return fail("retry_later");
-      if (!await this.options.eligible(this.options.pair) || !isConnected() || this.sockets.get(surface) !== socketId) return fail("not_available");
+      if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.sockets.get(surface) !== socketId) return fail("not_available");
       const callee = this.sockets.get("consumer");
       if (!callee) return fail("resident_not_ready");
       if (this.call) return fail("call_in_progress");
       const id = randomUUID();
-      const ms = this.options.ringMs ?? 30000;
+      const ms = Math.min(this.options.ringMs ?? 30000, (this.options.deadline ?? Infinity) - Date.now());
+      if (ms <= 0) return fail("not_available");
       const now = Date.now();
       this.lastStart = now;
       const expires = now + ms;
@@ -172,7 +186,8 @@ export class InternalCallPilot {
       }
       if (this.call !== call || call.phase !== "ringing" || call.expires <= Date.now() || !isConnected()) return fail("call_unavailable");
       clearTimeout(call.timer);
-      const ms = this.options.durationMs ?? 300000;
+      const ms = Math.min(this.options.durationMs ?? 300000, (this.options.deadline ?? Infinity) - Date.now());
+      if (ms <= 0) { this.finish("pilot_expired"); return fail("not_available"); }
       call.expires = Date.now() + ms;
       call.phase = "accepted";
       call.timer = this.setTimer(call.id, ms, "pilot_timeout");
@@ -193,7 +208,7 @@ export class InternalCallPilot {
         if (this.call === call) this.finish("no_longer_authorized");
         return fail("not_available");
       }
-      if (this.call !== call || !isConnected() || call.expires <= Date.now() || (kind === "offer" ? call.offer : call.answer)) return fail("call_unavailable");
+      if (this.call !== call || !isConnected() || this.expired() || call.expires <= Date.now() || (kind === "offer" ? call.offer : call.answer)) return fail("call_unavailable");
       if (kind === "offer") call.offer = true;
       else call.answer = true;
     }

@@ -2,7 +2,7 @@ import type { Server, Socket } from "socket.io";
 import { canonicalRole } from "../../core/foundation";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
-import { getPilotPair, InternalCallPilot, type PilotPair } from "./internalCallPilot";
+import { getPilotDeadline, getPilotPair, InternalCallPilot, type PilotPair } from "./internalCallPilot";
 
 const operator = (role: unknown) => ["estate_admin", "facility_manager"].includes(canonicalRole(String(role || "")));
 
@@ -29,8 +29,10 @@ async function qualified(pair: PilotPair) {
 
 export function createInternalCallSocketRegistrar(io: Server) {
   const pair = getPilotPair(process.env);
-  const pilot = pair ? new InternalCallPilot({
+  const deadline = getPilotDeadline(process.env);
+  const pilot = pair && deadline ? new InternalCallPilot({
     pair,
+    deadline,
     eligible: qualified,
     // Reuse only ICE provisioning, never the outbound telephony runtime.
     iceConfig: getCommunicationRtcConfig,

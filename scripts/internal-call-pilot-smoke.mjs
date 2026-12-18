@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { InternalCallPilot, getPilotPair } from "../dist/services/internalCalls/internalCallPilot.js";
+import { InternalCallPilot, getPilotPair, getPilotDeadline } from "../dist/services/internalCalls/internalCallPilot.js";
 
 const id = n => `d56bc86d-8a19-401f-a5a1-${String(n).padStart(12, "0")}`;
 const pair = { estateId: id(1), homeId: id(2), facilityActorId: id(3), residentActorId: id(4) };
@@ -119,4 +119,14 @@ test("consumer can disarm while authorization is still pending", async () => {
   await f.desk("register", { surface:"facility" });
   assert.equal((await f.desk("start", req)).error, "resident_not_ready");
   await f.ready();
+});
+
+test("live pilot requires a UTC end time within four hours and will not arm after it", async () => {
+  const now = Date.parse("2026-12-18T14:30:00Z");
+  assert.equal(getPilotDeadline({}, now), null);
+  assert.equal(getPilotDeadline({ OYI_INTERNAL_CALL_PILOT_EXPIRES_AT:"2026-12-18T14:30:00Z" }, now), null);
+  assert.equal(getPilotDeadline({ OYI_INTERNAL_CALL_PILOT_EXPIRES_AT:"2026-12-18T18:31:00Z" }, now), null);
+  assert.equal(getPilotDeadline({ OYI_INTERNAL_CALL_PILOT_EXPIRES_AT:"2026-12-18T16:30:00.000Z" }, now), now + 7200000);
+  const expired = fixture({ deadline: Date.now() - 1 });
+  assert.equal((await expired.desk("register",{surface:"facility"})).error,"not_available");
 });
