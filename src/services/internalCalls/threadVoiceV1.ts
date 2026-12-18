@@ -3,7 +3,7 @@ import type { ThreadVoiceRuntime } from "./threadVoiceRuntime";
 
 export const VOICE_V1 = "thread-voice:v1:";
 const CAPABILITY_TTL_MS = 30_000;
-const EVENTS = ["start", "accept", "decline", "hangup", "signal"] as const;
+const EVENTS = ["start", "accept", "decline", "hangup", "signal", "media"] as const;
 type SocketPort = { id: string; connected: boolean; on: (event:string, handler:(payload?:unknown, ack?:(result:unknown)=>void)=>void)=>void };
 type VerifiedSocketContext = { actorId: string; estateId?: string | null; homeId?: string | null; surface: ThreadVoiceScope["surface"] };
 const read = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};

@@ -19,3 +19,16 @@ The prototype uses existing tested caller/callee WebRTC negotiation, bounded aut
 ### First physical acceptance (production-origin device canary)
 
 A production build fails closed without an unexpired, exact device-canary tuple. The test throttle is independent of the permanent per-thread membership rules; it is not intended as a product limit. No actors are in source and nothing enables the flag by deployment alone. The server's usual freshly verified membership model continues to authorize both directions. The tuple arguments are the exact thread, estate, home, authentic Facility actor, authentic resident, and UTC expiry, with a maximum 90 minutes remaining at load. The same predicate bounds completion writes. Do not enable if the legacy pilot flag is still on, any origin is untrusted, the production relay is unverified, or the test users aren't ready. Broad rollout is a separate reviewed release, including topology/failover and native foreground/background behavior.
+
+### Connected duration
+
+After the exact bound socket's peer connection becomes connected or starts
+reconnecting, it may acknowledge `thread-voice:v1:media` with
+`{threadId,callId,state:"connected"|"reconnecting"}`. The server uses monotonic
+receipt time and accrues only while **both** participants report connected.
+Ringing, answer negotiation and reconnecting gaps are excluded. The optional
+integer `metadata.call.durationSeconds` (0–300) is coarse connection duration,
+not proof that speech was audible. Calls with no mutual connected report,
+including older clients, keep the existing history without duration. The v2
+writer must be migrated before enabling duration-reporting clients; no change
+to the pilot or release guard.

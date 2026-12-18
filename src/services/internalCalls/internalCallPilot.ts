@@ -4,12 +4,12 @@ import { pilotThreadId } from "./internalCallThreadScope";
 
 export type PilotPair = { estateId: string; homeId: string; facilityActorId: string; residentActorId: string };
 type Surface = "facility" | "consumer";
-type Event = "register" | "unregister" | "start" | "accept" | "decline" | "hangup" | "signal";
+type Event = "register" | "unregister" | "start" | "accept" | "decline" | "hangup" | "signal" | "media";
 type SignalKind = "offer" | "answer" | "ice";
-type Call = { id: string; threadId: string | null; caller: string; callee: string; callerId: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; timer: ReturnType<typeof setTimeout> };
+type Call = { id: string; threadId: string | null; caller: string; callee: string; callerId: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; media?: { connected: Set<string>; since?: number; total: number; observed: boolean }; timer: ReturnType<typeof setTimeout> };
 type Ack = { ok: true; callId?: string; expiresAt?: string; threadId?: string } | { ok: false; error: string };
 export type CallHistoryOutcome = "missed" | "cancelled" | "declined" | "accepted" | "interrupted";
-export type CallHistoryEntry = { callId: string; threadId: string; callerId: string; endedAt: string; outcome: CallHistoryOutcome };
+export type CallHistoryEntry = { callId: string; threadId: string; callerId: string; endedAt: string; outcome: CallHistoryOutcome; durationSeconds?: number };
 type Json = Record<string, unknown>;
 type PilotOptions = {
   pair: PilotPair;
@@ -19,6 +19,7 @@ type PilotOptions = {
   persistHistory?: (pair: PilotPair, record: CallHistoryEntry) => Promise<boolean>;
   iceConfig: () => Promise<CommunicationRtcConfig>;
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
+  measureDuration?: boolean;
   ringMs?: number;
   durationMs?: number;
   retryMs?: number;
@@ -115,6 +116,11 @@ export class InternalCallPilot {
       const outcome = reason === "unanswered" ? "missed" : reason === "cancelled" ? "cancelled"
         : reason === "declined" ? "declined" : call.phase === "accepted" && reason === "hangup" ? "accepted" : "interrupted";
       const entry: CallHistoryEntry = { callId: call.id, threadId: call.threadId, callerId: call.callerId, endedAt: new Date().toISOString(), outcome };
+      if (call.media?.observed && (outcome === "accepted" || outcome === "interrupted")) {
+        const m = call.media;
+        entry.durationSeconds = Math.min(300, Math.max(0, Math.floor((m.total +
+          (m.since === undefined ? 0 : performance.now() - m.since)) / 1000)));
+      }
       void this.options.persistHistory(this.options.pair, entry).then(stored => {
         if (stored) for (const target of [call.caller, call.callee]) this.options.publish(target, "internal-call:history", { callId: entry.callId, threadId: entry.threadId });
       }).catch(() => { /* durable write failure never invents a history item */ });
@@ -193,6 +199,20 @@ export class InternalCallPilot {
     if (call.expires <= Date.now()) {
       this.finish(call.phase === "ringing" ? "unanswered" : "pilot_timeout");
       return fail("call_unavailable");
+    }
+    if (event === "media") {
+      if (!this.options.measureDuration || !isConnected() || call.phase !== "accepted" || !call.answer ||
+          (body.state !== "connected" && body.state !== "reconnecting")) return fail("not_available");
+      const m = call.media ??= { connected: new Set<string>(), total: 0, observed: false };
+      const now = performance.now();
+      if (body.state === "connected") {
+        m.connected.add(socketId);
+        if (m.connected.size === 2 && m.since === undefined) { m.since = now; m.observed = true; }
+      } else {
+        m.connected.delete(socketId);
+        if (m.since !== undefined) { m.total += now - m.since; m.since = undefined; }
+      }
+      return good();
     }
     if (event === "hangup") {
       this.finish(call.phase === "ringing" ? "cancelled" : "hangup");

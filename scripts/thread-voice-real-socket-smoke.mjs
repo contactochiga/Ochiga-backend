@@ -77,6 +77,18 @@ try {
   const offerDelivery=once(phone,"signal");
   assert.equal((await emit(desk,"signal",{threadId:a.threadId,callId:x.callId,kind:"offer",data:{type:"offer",sdp:"v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}})).ok,true);
   assert.equal((await offerDelivery).homeId,a.homeId);
+  const media = (socket, state, callId = x.callId) => emit(socket,"media",{threadId:a.threadId,callId,state});
+  assert.equal((await media(phone,"connected")).ok,false,"connection report before SDP answer");
+  assert.equal((await emit(phone,"signal",{threadId:a.threadId,callId:x.callId,kind:"answer",data:{type:"answer",sdp:"v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}})).ok,true);
+  assert.equal((await media(otherDesk,"connected")).ok,false,"wrong scope");
+  assert.equal((await media(phone,"connected",y.callId)).ok,false,"wrong call");
+  assert.equal((await media(phone,"connected")).ok,true);
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  assert.equal((await media(desk,"connected")).ok,true);
+  assert.equal((await media(desk,"connected")).ok,true,"duplicate report is idempotent");
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  assert.equal((await media(phone,"reconnecting")).ok,true);
+  await new Promise(resolve=>setTimeout(resolve,1100));
   const endA=once(phone,"state");
   desk.emit("fixture:scope");
   assert.equal((await endA).state,"ended");
@@ -85,6 +97,8 @@ try {
   await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(leaks,0);
   assert.deepEqual(seen.map(i=>[i.grant.threadId,i.entry.outcome]).sort(),[[a.threadId,"interrupted"],[b.threadId,"cancelled"]]);
+  assert.equal(seen.find(i=>i.grant.threadId===a.threadId).entry.durationSeconds,1);
+  assert.equal(seen.find(i=>i.grant.threadId===b.threadId).entry.durationSeconds,undefined);
   console.log("Loopback Socket.IO registrar passed: two parallel homes, authenticated origin/context, exact canonical SDP and scope teardown.");
 } finally {
   for(const s of clients)s.disconnect();

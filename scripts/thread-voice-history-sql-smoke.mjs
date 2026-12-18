@@ -26,13 +26,15 @@ try {
     `);
   }
   await db.exec(readFileSync(new URL("../supabase/migrations/20261218165500_standard_verified_thread_voice_history.sql",import.meta.url),"utf8"));
-  async function append({call=100,n=0,caller=n+4,home=n+2,reason="missed",at=new Date().toISOString()}={}) {
-    return (await db.query("select append_verified_thread_voice_history_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) recorded",
-      [id(call),id(n+3),id(n+1),id(home),id(n+4),id(n+5),id(caller),reason,at])).rows[0].recorded;
+  await db.exec(readFileSync(new URL("../supabase/migrations/20261218190000_standard_voice_history_duration.sql",import.meta.url),"utf8"));
+  async function append({call=100,n=0,caller=n+4,home=n+2,reason="missed",duration,at=new Date().toISOString()}={}) {
+    return (await db.query(duration===undefined ? "select append_verified_thread_voice_history_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) recorded" : "select append_verified_thread_voice_history_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) recorded",
+      [id(call),id(n+3),id(n+1),id(home),id(n+4),id(n+5),id(caller),reason,at,...(duration===undefined?[]:[duration])])).rows[0].recorded;
   }
   for(const role of ["anon","authenticated"]){
     await db.exec("set role "+role);
     await assert.rejects(()=>append(),/permission denied/);
+    await assert.rejects(()=>append({reason:"accepted",duration:15}),/permission denied/);
     await db.exec("reset role");
   }
   await db.exec("set role service_role");
@@ -44,14 +46,19 @@ try {
   assert.equal(await append({reason:"declined"}),false);
   assert.equal(await append({call:101,n:10,caller:15}),true);
   assert.equal(await append({call:102,n:10,caller:15,reason:"cancelled"}),true);
+  assert.equal(await append({call:105,reason:"accepted",duration:18}),true);
+  assert.equal(await append({call:105,reason:"accepted",duration:44}),false);
+  assert.equal(await append({call:106,reason:"accepted",duration:301}),false);
+  assert.equal(await append({call:106,reason:"missed",duration:10}),false);
   await db.exec(`update estate_memberships set permissions='{"community.write":false}' where user_id='${id(4)}'`);
   assert.equal(await append({call:103}),false);
   await db.exec(`update home_memberships set status='suspended' where user_id='${id(15)}'`);
   assert.equal(await append({call:104,n:10}),false);
   const rows=(await db.query("select sender_id,metadata,message_type from dm_messages order by id")).rows;
   assert.deepEqual(rows.map(m=>[m.sender_id,m.message_type,m.metadata.call.mode,m.metadata.call.callerId,m.metadata.call.outcome]),[
-    [null,"system_call","standard",id(4),"missed"],[null,"system_call","standard",id(15),"missed"],[null,"system_call","standard",id(15),"cancelled"],
+    [null,"system_call","standard",id(4),"missed"],[null,"system_call","standard",id(15),"missed"],[null,"system_call","standard",id(15),"cancelled"],[null,"system_call","standard",id(4),"accepted"],
   ]);
+  assert.deepEqual(rows.map(m=>m.metadata.call.durationSeconds),[undefined,undefined,undefined,18]);
   const notifications=(await db.query("select user_id,home_id,payload,notification_key,target from notifications order by user_id")).rows;
   assert.deepEqual(notifications.map(r=>[r.user_id,r.home_id,r.payload.home_id,r.target.target_id,r.payload.push_ready]),[
     [id(5),id(2),id(2),id(3),false],[id(14),null,id(12),id(13),false],
