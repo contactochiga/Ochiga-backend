@@ -101,6 +101,9 @@ jobs:
       - name: Build isolated regression runtime
         run: npm run build
 
+      - name: Facility to Consumer internal call fixture
+        run: node --test scripts/internal-call-pilot-smoke.mjs
+
       - name: Consumer device regression checks
         run: |
           node scripts/consumer-target-wire-contract-smoke.mjs

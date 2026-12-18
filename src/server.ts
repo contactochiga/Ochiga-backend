@@ -1,3 +1,4 @@
+import { createInternalCallSocketRegistrar } from "./services/internalCalls/internalCallSocketHandlers";
 // src/server.ts
 import http from "http";
 import { Server as IOServer } from "socket.io";
@@ -112,6 +113,7 @@ async function canHostCommunityPostSocketResource(user: any, postId: string) {
 }
 
 io.use(authenticateSocket);
+const registerInternalCallSocketHandlers = createInternalCallSocketRegistrar(io);
 
 // A Socket.IO/EventEmitter listener's return value is never awaited or
 // caught by the emitter itself -- an async listener that rejects (e.g. an
@@ -229,6 +231,7 @@ io.on("connection", (socket) => {
     canHostCommunityPost: canHostCommunityPostSocketResource,
   });
   registerGenericCommunicationSocketHandlers(io, socket);
+  registerInternalCallSocketHandlers(socket);
 
   socket.on("disconnect", safeSocketHandler("disconnect", async () => {
     operationalMetrics.increment("oyi_socket_events_total", { event: "disconnect" });

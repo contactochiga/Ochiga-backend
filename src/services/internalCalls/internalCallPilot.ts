@@ -1,0 +1,219 @@
+import { randomUUID } from "node:crypto";
+import type { CommunicationRtcConfig } from "../communications/communicationContracts";
+
+export type PilotPair = { estateId: string; homeId: string; facilityActorId: string; residentActorId: string };
+type Surface = "facility" | "consumer";
+type Event = "register" | "unregister" | "start" | "accept" | "decline" | "hangup" | "signal";
+type SignalKind = "offer" | "answer" | "ice";
+type Call = { id: string; caller: string; callee: string; phase: "ringing" | "accepted"; expires: number; offer: boolean; answer: boolean; signalCount: number; timer: ReturnType<typeof setTimeout> };
+type Ack = { ok: true; callId?: string; expiresAt?: string } | { ok: false; error: string };
+type Json = Record<string, unknown>;
+type PilotOptions = {
+  pair: PilotPair;
+  eligible: (pair: PilotPair) => Promise<boolean>;
+  iceConfig: () => Promise<CommunicationRtcConfig>;
+  publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
+  ringMs?: number;
+  durationMs?: number;
+  retryMs?: number;
+  deadline?: number;
+};
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const record = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
+const good = (): Ack => ({ ok: true });
+const fail = (error: string): Ack => ({ ok: false, error });
+
+export function getPilotPair(env: NodeJS.ProcessEnv): PilotPair | null {
+  if (env.OYI_INTERNAL_CALL_PILOT_ENABLED !== "true") return null;
+  try {
+    const value = record(JSON.parse(env.OYI_INTERNAL_CALL_PILOT_PAIR || "{}"));
+    const { estateId, homeId, facilityActorId, residentActorId } = value;
+    if (typeof estateId !== "string" || typeof homeId !== "string" || typeof facilityActorId !== "string" || typeof residentActorId !== "string") return null;
+    if (![estateId, homeId, facilityActorId, residentActorId].every(x => uuid.test(x)) || facilityActorId.toLowerCase() === residentActorId.toLowerCase()) return null;
+    return { estateId: estateId.toLowerCase(), homeId: homeId.toLowerCase(), facilityActorId: facilityActorId.toLowerCase(), residentActorId: residentActorId.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+export function getPilotDeadline(env: NodeJS.ProcessEnv, now = Date.now()): number | null {
+  const value = String(env.OYI_INTERNAL_CALL_PILOT_EXPIRES_AT || "");
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && timestamp > now && timestamp <= now + 4 * 60 * 60 * 1000 ? timestamp : null;
+}
+
+function audioSignal(kind: SignalKind, value: unknown): Json | null {
+  const body = record(value);
+  if (kind === "ice") {
+    const { candidate, sdpMid, sdpMLineIndex, usernameFragment } = body;
+    if (typeof candidate !== "string" || candidate.length > 2048 || !/^candidate:/i.test(candidate)) return null;
+    if (sdpMid != null && (typeof sdpMid !== "string" || sdpMid.length > 64)) return null;
+    if (sdpMLineIndex != null && (typeof sdpMLineIndex !== "number" || !Number.isInteger(sdpMLineIndex) || sdpMLineIndex !== 0)) return null;
+    if (usernameFragment != null && (typeof usernameFragment !== "string" || usernameFragment.length > 256)) return null;
+    if (sdpMid == null && sdpMLineIndex == null) return null;
+    return { candidate, sdpMid, sdpMLineIndex, usernameFragment };
+  }
+  if (body.type !== kind || typeof body.sdp !== "string" || body.sdp.length > 24_000) return null;
+  const media = body.sdp.split(/\r?\n/).filter(line => /^m=/i.test(line));
+  if (media.length !== 1 || !/^m=audio\s/i.test(media[0])) return null;
+  return { type: kind, sdp: body.sdp };
+}
+
+/**
+ * Deliberately a single-process, foreground-only pilot. No personal phone
+ * numbers, provider dial-out, recordings, or stored session/SDP/ICE data.
+ * Exact socket delivery: the generic user rooms may include staff observers.
+ */
+export class InternalCallPilot {
+  private readonly sockets = new Map<Surface, string>();
+  private readonly registering = new Map<string, symbol>();
+  private call: Call | null = null;
+  private lastStart = 0;
+
+  constructor(private readonly options: PilotOptions) {}
+
+  private expired() {
+    return this.options.deadline !== undefined && Date.now() >= this.options.deadline;
+  }
+
+  private surface(actorId: string): Surface | null {
+    if (actorId === this.options.pair.facilityActorId) return "facility";
+    if (actorId === this.options.pair.residentActorId) return "consumer";
+    return null;
+  }
+
+  private setTimer(callId: string, ms: number, reason: string) {
+    const timer = setTimeout(() => {
+      if (this.call?.id === callId) this.finish(reason);
+    }, ms);
+    timer.unref?.();
+    return timer;
+  }
+
+  private notify(call: Call, body: Json) {
+    for (const target of [call.caller, call.callee]) {
+      this.options.publish(target, "internal-call:state", { callId: call.id, homeId: this.options.pair.homeId, ...body });
+    }
+  }
+
+  private finish(reason: string) {
+    const call = this.call;
+    if (!call) return;
+    this.call = null;
+    clearTimeout(call.timer);
+    this.notify(call, { state: "ended", reason });
+  }
+
+  disconnect(socketId: string) {
+    // Also cancels an in-flight registration if the socket closes during its
+    // async authority check; an ephemeral socket must not reserve a seat.
+    this.registering.delete(socketId);
+    for (const [surface, id] of this.sockets) if (id === socketId) this.sockets.delete(surface);
+    if (this.call?.caller === socketId || this.call?.callee === socketId) this.finish("disconnected");
+  }
+
+  async dispatch(actorId: string, socketId: string, event: Event, payload: unknown, isConnected = () => true): Promise<Ack> {
+    const surface = this.surface(actorId);
+    if (!surface || !isConnected()) return fail("not_available");
+    if (this.expired()) { if (this.call) this.finish("pilot_expired"); return fail("not_available"); }
+    const body = record(payload);
+    if (event === "register") {
+      if (body.surface !== surface || (surface === "consumer" && body.homeId !== this.options.pair.homeId)) return fail("not_available");
+      const attempt = Symbol("pilot-registration");
+      this.registering.set(socketId, attempt);
+      try {
+        if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.registering.get(socketId) !== attempt) return fail("not_available");
+        const existing = this.sockets.get(surface);
+        if (existing && existing !== socketId) return fail("test_session_already_enabled");
+        this.sockets.set(surface, socketId);
+        return good();
+      } finally {
+        if (this.registering.get(socketId) === attempt) this.registering.delete(socketId);
+      }
+    }
+    if (event === "unregister") {
+      this.disconnect(socketId);
+      return good();
+    }
+    if (this.sockets.get(surface) !== socketId) return fail("not_registered");
+    if (event === "start") {
+      if (surface !== "facility" || body.homeId !== this.options.pair.homeId || body.residentId !== this.options.pair.residentActorId) return fail("not_available");
+      if (this.call) return fail("call_in_progress");
+      if (Date.now() - this.lastStart < (this.options.retryMs ?? 8000)) return fail("retry_later");
+      if (!await this.options.eligible(this.options.pair) || !isConnected() || this.expired() || this.sockets.get(surface) !== socketId) return fail("not_available");
+      const callee = this.sockets.get("consumer");
+      if (!callee) return fail("resident_not_ready");
+      if (this.call) return fail("call_in_progress");
+      const id = randomUUID();
+      const ms = Math.min(this.options.ringMs ?? 30000, (this.options.deadline ?? Infinity) - Date.now());
+      if (ms <= 0) return fail("not_available");
+      const now = Date.now();
+      this.lastStart = now;
+      const expires = now + ms;
+      this.call = { id, caller: socketId, callee, expires, phase: "ringing", offer: false, answer: false, signalCount: 0, timer: this.setTimer(id, ms, "unanswered") };
+      const expiresAt = new Date(expires).toISOString();
+      this.options.publish(callee, "internal-call:incoming", { callId: id, homeId: this.options.pair.homeId, expiresAt });
+      return { ok: true, callId: id, expiresAt };
+    }
+    const call = this.call;
+    if (!call || body.callId !== call.id || ![call.caller, call.callee].includes(socketId)) return fail("call_unavailable");
+    if (call.expires <= Date.now()) {
+      this.finish(call.phase === "ringing" ? "unanswered" : "pilot_timeout");
+      return fail("call_unavailable");
+    }
+    if (event === "hangup") {
+      this.finish(call.phase === "ringing" ? "cancelled" : "hangup");
+      return good();
+    }
+    if (event === "decline") {
+      if (socketId !== call.callee || call.phase !== "ringing") return fail("call_unavailable");
+      this.finish("declined");
+      return good();
+    }
+    if (event === "accept") {
+      if (socketId !== call.callee || call.phase !== "ringing") return fail("call_unavailable");
+      if (!await this.options.eligible(this.options.pair)) {
+        if (this.call === call) this.finish("no_longer_authorized");
+        return fail("not_available");
+      }
+      let ice: CommunicationRtcConfig;
+      try { ice = await this.options.iceConfig(); }
+      catch {
+        if (this.call === call) this.finish("rtc_unavailable");
+        return fail("rtc_unavailable");
+      }
+      if (this.call !== call || call.phase !== "ringing" || call.expires <= Date.now() || !isConnected()) return fail("call_unavailable");
+      clearTimeout(call.timer);
+      const ms = Math.min(this.options.durationMs ?? 300000, (this.options.deadline ?? Infinity) - Date.now());
+      if (ms <= 0) { this.finish("pilot_expired"); return fail("not_available"); }
+      call.expires = Date.now() + ms;
+      call.phase = "accepted";
+      call.timer = this.setTimer(call.id, ms, "pilot_timeout");
+      this.notify(call, { state: "accepted", ice, expiresAt: new Date(call.expires).toISOString() });
+      return good();
+    }
+    if (event !== "signal" || call.phase !== "accepted") return fail("call_not_accepted");
+    const kind = body.kind;
+    if (kind !== "offer" && kind !== "answer" && kind !== "ice") return fail("invalid_signal");
+    if (kind === "offer" && (socketId !== call.caller || call.offer)) return fail("invalid_signal_order");
+    if (kind === "answer" && (socketId !== call.callee || !call.offer || call.answer)) return fail("invalid_signal_order");
+    if (kind === "ice" && (!call.offer || (socketId === call.callee && !call.answer))) return fail("invalid_signal_order");
+    if (call.signalCount >= 128) return fail("signal_limit");
+    const data = audioSignal(kind, body.data);
+    if (!data) return fail("invalid_signal");
+    if (kind !== "ice") {
+      if (!await this.options.eligible(this.options.pair)) {
+        if (this.call === call) this.finish("no_longer_authorized");
+        return fail("not_available");
+      }
+      if (this.call !== call || !isConnected() || this.expired() || call.expires <= Date.now() || (kind === "offer" ? call.offer : call.answer)) return fail("call_unavailable");
+      if (kind === "offer") call.offer = true;
+      else call.answer = true;
+    }
+    call.signalCount++;
+    this.options.publish(socketId === call.caller ? call.callee : call.caller, "internal-call:signal", { callId: call.id, kind, data });
+    return good();
+  }
+}
