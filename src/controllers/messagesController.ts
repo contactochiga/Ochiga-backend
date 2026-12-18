@@ -1,3 +1,5 @@
+import { integratedThreadVoiceEnabled } from "../services/internalCalls/threadVoiceAuthority";
+import { standardThreadVoiceInboxCapability } from "../services/internalCalls/threadVoiceAuthorityStore";
 import { exactMessageTimestamp } from "../services/messageReadCursor";
 import { canonicalRole } from "../core/foundation/permissions";
 import { Request, Response } from "express";
@@ -506,6 +508,11 @@ export async function listInbox(req: Request, res: Response) {
       if (matchingPilotThread(thread, pair) && await verifyInternalCallThread(pair, String(thread.id)).catch(() => false)) pilotTargets.add(String(thread.id));
     }
   }
+  // Querying the inbox doesn't explore peers' availability. Only the open
+  // canonical DM requested with the active context may carry a call option.
+  const standardVoiceEnabled = integratedThreadVoiceEnabled(process.env);
+  const requestedVoiceThread = standardVoiceEnabled && typeof req.query.voice_thread_id === "string"
+    ? clean(req.query.voice_thread_id) : null;
   const threadsOut = await Promise.all(
     (threads || []).map(async (t: any) => {
       const threadId = String(t.id);
@@ -528,7 +535,29 @@ export async function listInbox(req: Request, res: Response) {
       const { count, error: countError } = await q;
       if (countError) throw countError;
       unread_count = Number(count || 0);
+      // Standard server-authored history rows deliberately have sender_id
+      // null. Count the exact opposite caller's timed-out call as a separate
+      // read-cursor item, not a duplicate of unread text or notification count.
+      const exactDirectPeer = t.kind === "direct" && t.home_id &&
+        ((String(t.user_a_id) === String(user.id) && String(t.user_b_id) === peerId) ||
+         (String(t.user_b_id) === String(user.id) && String(t.user_a_id) === peerId)) &&
+        peerId && peerId !== String(user.id);
+      let missedCallUnreadCount: number | undefined;
+      if (standardVoiceEnabled && exactDirectPeer) {
+        let missed = supabaseAdmin.from("dm_messages").select("id", { count: "exact", head: true })
+          .eq("thread_id", threadId).eq("estate_id", estateId).eq("home_id", t.home_id)
+          .eq("is_hidden", false).is("sender_id", null).eq("message_type", "system_call")
+          .eq("metadata->call->>kind", "voice").eq("metadata->call->>mode", "standard")
+          .eq("metadata->call->>outcome", "missed").eq("metadata->call->>callerId", peerId);
+        if (lastReadAt) missed = missed.gt("created_at", lastReadAt);
+        const { count: missedCount, error: missedError } = await missed;
+        if (missedError) throw missedError;
+        missedCallUnreadCount = Number(missedCount || 0);
+      }
 
+      const standardCapability = requestedVoiceThread === threadId
+        ? await standardThreadVoiceInboxCapability({ actorId:String(user.id), estateId, homeId:homeId || null, surface:req.oisContext?.surface, thread:t }).catch(() => null)
+        : null;
       return {
         id: threadId,
         kind: t.kind,
@@ -537,6 +566,7 @@ export async function listInbox(req: Request, res: Response) {
         ...(canOfferPilotCall && pair && deadline && Date.now() < deadline && pilotTargets.has(threadId) ? {
           call_target: { threadId, homeId: pair.homeId, residentId: pair.residentActorId, facilityActorId: pair.facilityActorId },
         } : {}),
+        ...(standardCapability ? { call_capability: standardCapability } : {}),
         peer: peer
           ? {
               id: String(peer.id),
@@ -558,6 +588,7 @@ export async function listInbox(req: Request, res: Response) {
             }
           : null,
         unread_count,
+        ...(missedCallUnreadCount !== undefined ? { unread_missed_call_count: missedCallUnreadCount } : {}),
         last_message_at: t.last_message_at || null,
       };
     })

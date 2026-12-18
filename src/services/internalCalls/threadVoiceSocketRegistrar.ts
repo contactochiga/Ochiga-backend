@@ -1,0 +1,62 @@
+import type { Server, Socket } from "socket.io";
+import { CONSUMER_APP_URL, FACILITY_APP_URL } from "../../config/publicUrls";
+import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
+import { integratedThreadVoiceEnabled } from "./threadVoiceAuthority";
+import { authorizeThreadVoiceFromStore } from "./threadVoiceAuthorityStore";
+import { persistStandardVoiceHistory } from "./threadVoiceHistoryStore";
+import { ThreadVoiceRuntime, type ThreadVoiceRuntimePorts } from "./threadVoiceRuntime";
+import { attachThreadVoiceV1, standardThreadVoicePacket } from "./threadVoiceV1";
+
+const nativeConsumerOrigins = new Set(["capacitor://localhost","ionic://localhost","http://localhost","https://localhost"]);
+function configuredOrigin(value:string):string|null {
+  try {const url=new URL(value);return url.origin===value ? value : null;} catch{return null;}
+}
+export function standardVoiceSurfaceFromTrustedOrigin(origin:unknown, env:NodeJS.ProcessEnv=process.env): "facility"|"consumer"|null {
+  if(typeof origin!=="string") return null;
+  const facility=configuredOrigin(FACILITY_APP_URL || "https://facility.getoyi.com");
+  const consumer=configuredOrigin(CONSUMER_APP_URL || "https://app.getoyi.com");
+  if(facility===consumer) return null;
+  if(origin===facility || (env.NODE_ENV!=="production" && origin==="http://localhost:3001")) return "facility";
+  if(origin===consumer || nativeConsumerOrigins.has(origin) || (env.NODE_ENV!=="production" && origin==="http://localhost:3000")) return "consumer";
+  return null;
+}
+
+export function createThreadVoiceSocketRegistrar(io:Server, options: {
+  env?:NodeJS.ProcessEnv; testPorts?:Omit<ThreadVoiceRuntimePorts,"publish">;
+} = {}) {
+  const env=options.env || process.env;
+  if(options.testPorts && env.NODE_ENV==="production") throw new Error("Cannot substitute voice runtime ports in production");
+  if(!integratedThreadVoiceEnabled(env)) return {
+    attach: (_socket:Socket) => null,
+    close: () => {},
+  };
+  const runtime=new ThreadVoiceRuntime({
+    ...(options.testPorts || {authorize:authorizeThreadVoiceFromStore, iceConfig:getCommunicationRtcConfig, persist:persistStandardVoiceHistory}),
+    publish:(socketId,event,body)=>{
+      if(typeof body.threadId!=="string" || typeof body.homeId!=="string") return;
+      const packet=standardThreadVoicePacket(event,{threadId:body.threadId,homeId:body.homeId},body);
+      if(packet) io.sockets.sockets.get(socketId)?.emit(packet.event,packet.body);
+    },
+  },env);
+  return {
+    attach:(socket:Socket)=>{
+      const surface=standardVoiceSurfaceFromTrustedOrigin(socket.handshake.headers.origin,env);
+      const actorId=String(socket.data.user?.id||"");
+      const expires=Number(socket.data.authenticatedTokenExpiresAt);
+      if(!surface||!actorId||!Number.isFinite(expires)||expires<=Date.now())return null;
+      // Never use the JWT's default role/home. A dedicated fresh socket may
+      // nominate an exact thread; runtime resolves memberships. If the usual
+      // app already selected verified context, enforce that too.
+      const binding=attachThreadVoiceV1(socket,runtime,()=>{
+        if(Date.now()>=expires || socket.data.user?.id!==actorId)return null;
+        const active=socket.data.active_scope as {estate_id?:string|null;home_id?:string|null}|undefined;
+        return {actorId,surface,estateId:active?.estate_id,homeId:active?.home_id};
+      });
+      const expiry=setTimeout(()=>binding.close(),Math.min(2_147_000_000,expires-Date.now()));
+      expiry.unref?.();
+      socket.on("disconnect",()=>clearTimeout(expiry));
+      return binding;
+    },
+    close:()=>runtime.close(),
+  };
+}
