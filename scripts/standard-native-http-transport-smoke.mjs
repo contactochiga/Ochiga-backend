@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import {createHash,generateKeyPairSync,sign,createHmac} from "node:crypto";
+import {createServer} from "node:http";
+import express from "express";
+import {WebSocket} from "ws";
+import {createStandardVoiceNativeHttpTransport} from "../dist/services/internalCalls/standardVoiceNativeHttpTransport.js";
+import {StandardVoiceNativeGeneration} from "../dist/services/internalCalls/standardVoiceNativeGeneration.js";
+import {StandardVoiceNativeRendezvous} from "../dist/services/internalCalls/standardVoiceNativeRendezvous.js";
+import {StandardVoiceInstallProof} from "../dist/services/internalCalls/standardVoiceInstallProof.js";
+import {ThreadVoiceRuntime} from "../dist/services/internalCalls/threadVoiceRuntime.js";
+
+const id=n=>`01234567-0000-4000-8000-${String(n).padStart(12,"0")}`;
+const [threadId,estateId,homeId,fac,res,installationId]=Array.from({length:6},(_,i)=>id(i+1));
+const pair={estateId,homeId,facilityActorId:fac,residentActorId:res};
+const scope={threadId,estateId,homeId,actorId:fac,peerId:res,surface:"facility"};
+const key=generateKeyPairSync("ec",{namedCurve:"prime256v1"}),spki=key.publicKey.export({type:"spki",format:"der"});
+const pin=createHash("sha256").update(spki).digest("hex");
+const voiceToken="ab".repeat(32);
+const jwt=actor=>{
+  const s="fixture."+Buffer.from(actor).toString("base64url");
+  return s+"."+createHmac("sha256","loopback-fixture").update(s).digest("base64url");
+};
+const env={NODE_ENV:"production",OYI_NATIVE_VOIP_SANDBOX_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_TOPOLOGY:"single-instance",
+  OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY:[threadId,estateId,homeId,fac,res,new Date(Date.now()+120_000).toISOString()].join(","),
+  OYI_VOIP_SANDBOX_INSTALLATION_ID:installationId,OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256:pin};
+let transport,enrollment,authorized=true;
+const desk=[];
+const runtime=new ThreadVoiceRuntime({authorize:async sc=>authorized&&sc.threadId===threadId&&sc.homeId===homeId&&sc.estateId===estateId?{threadId,pair}:null,
+  iceConfig:async()=>({iceTransportPolicy:"relay",iceServers:[{urls:"turn:fixture.invalid",username:"fixture",credential:"fixture"}]}),
+  publish:(socket,event,body)=>{ if(!transport?.dispatchEvent(socket,event,body))desk.push({socket,event,body}); },persist:async()=>true},env);
+const generation=new StandardVoiceNativeGeneration(env,{approvePilot:async()=>true,scopeIsCurrent:async()=>authorized,onRevoke:g=>enrollment.revoke(g)});
+const rendezvous=new StandardVoiceNativeRendezvous(env,{verifyInstallation:p=>enrollment.verifyRegistered(p),verifyRinging:(...args)=>runtime.verifyNativeRinging(...args)});
+enrollment=new StandardVoiceInstallProof(env,{sessionIsCurrent:s=>generation.isCurrent(s),rendezvous});
+const adapters={generation,enrollment,rendezvous,runtime,pinnedPublicKeySpki:spki,pinnedPublicKeySha256:pin,
+  verifyConsumerBearer:async raw=>raw===jwt(res)?{actorId:res,active:()=>authorized}:raw===jwt(fac)?{actorId:fac,active:()=>authorized}:null};
+assert.equal(createStandardVoiceNativeHttpTransport({...env,OYI_NATIVE_VOIP_SANDBOX_ENABLED:"false"},adapters),null);
+transport=createStandardVoiceNativeHttpTransport(env,adapters);
+assert.ok(transport);
+const app=express();app.use(transport.router);app.get("/unrelated",(_q,s)=>s.sendStatus(200));
+const server=createServer(app),detach=transport.attach(server);
+await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+const host="127.0.0.1:"+server.address().port;
+const path="/voice/native";
+const headers={authorization:"Bearer "+jwt(res),"content-type":"application/json","x-oyi-native-installation":installationId};
+const post=(sub,body,h=headers)=>fetch("http://"+host+path+sub,{method:"POST",headers:h,body:JSON.stringify(body)});
+const signed=lines=>sign("sha256",Buffer.from(lines.join("\n")),key.privateKey).toString("base64url");
+async function wsDenied(pathSuffix,h){
+  const ws=new WebSocket("ws://"+host+path+pathSuffix,{headers:h});
+  return new Promise((resolve,reject)=>{ws.on("error",()=>resolve());ws.on("open",()=>{ws.terminate();reject(new Error("unexpected websocket"));});});
+}
+let ws;
+try {
+  assert.equal((await fetch("http://"+host+"/unrelated")).status,200);
+  const entry=await generation.mintApproved();
+  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap,actorId:res})).status,400);
+  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},{...headers,authorization:"Bearer "+jwt(fac)})).status,403);
+  assert.equal((await post("/exchange",{installationId,bootstrap:entry.bootstrap},{"content-type":"application/json","x-oyi-native-installation":installationId,origin:"capacitor://localhost"})).status,403);
+  const resp=await post("/exchange",{installationId,bootstrap:entry.bootstrap});
+  assert.equal(resp.status,200);assert.equal(resp.headers.get("cache-control"),"no-store");
+  const exchanged=await resp.json(),nativeHeaders={...headers,"x-oyi-native-pilot":exchanged.nativeToken};
+  assert.equal((await post("/challenge",{installationId})).status,403);
+  const c=await (await post("/challenge",{installationId},nativeHeaders)).json();
+  const enroll=await post("/register",{installationId,challengeId:c.challengeId,publicKeySpki:spki.toString("base64url"),token:voiceToken,
+    signature:signed(["oyi-native-voip-register-v1",c.challengeId,c.challenge,installationId,voiceToken])},nativeHeaders);
+  assert.equal(enroll.status,200);
+  await wsDenied("/socket",headers);
+  await wsDenied("/socket?x=1",nativeHeaders);
+  const started=await runtime.register(scope,"desk",()=>authorized);assert.ok(started.ok);
+  const seat=await runtime.reserveNativeRinging("desk",Date.now()+20_000);
+  const wake=await rendezvous.issue(scope,seat.callId,seat.expires);assert.ok(wake);
+  ws=new WebSocket("ws://"+host+path+"/socket",{headers:nativeHeaders});
+  const frames=[],wait=async pred=>{
+    for(let i=0;i<100;i++){const found=frames.find(pred);if(found)return found;await new Promise(r=>setTimeout(r,15));}
+    throw new Error("no expected frame");
+  };
+  ws.on("message",x=>frames.push(JSON.parse(x.toString())));
+  const challenge=await wait(x=>x.t==="challenge");
+  ws.send(JSON.stringify({v:1,t:"bind",requestId:id(90),callId:seat.callId,handoff:wake.payload.handoff,
+    signature:signed(["oyi-native-voip-bind-v1",challenge.challenge,seat.callId,wake.payload.handoff,installationId])}));
+  const bound=await wait(x=>x.t==="bound");
+  assert.equal(bound.callId,seat.callId);
+  ws.send(JSON.stringify({v:1,t:"command",requestId:id(91),name:"accept",body:{threadId,callId:seat.callId}}));
+  const accepted=await wait(x=>x.t==="event"&&x.name==="state"&&x.body.state==="accepted");
+  assert.equal(accepted.body.callId,seat.callId);
+  assert.equal(accepted.body.ice.iceTransportPolicy,"relay");
+  const closed=new Promise(resolve=>ws.once("close",resolve));
+  generation.revoke();
+  ws.send(JSON.stringify({v:1,t:"command",requestId:id(92),name:"hangup",body:{threadId,callId:seat.callId}}));
+  await closed;
+  assert.ok(desk.some(x=>x.body?.state==="ended"));
+}finally{
+  ws?.terminate();transport.close();detach();runtime.close();
+  await new Promise(resolve=>server.close(resolve));
+}
+console.log("Actual HTTP and WebSocket loopback: exact routes, signed actor/bootstrap/installation, challenge handoff, relay accepted, revocation and deny fixtures passed.");
