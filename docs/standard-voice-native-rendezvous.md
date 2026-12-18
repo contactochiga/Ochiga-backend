@@ -157,3 +157,37 @@ disconnect/expiry/cancellation to both the runtime and CallKit, and inject the
 reviewed sandbox APNs signer. No public route, APNs orchestration or native
 handshake is registered here; do not ping Apple or interpret fixture call
 signaling as background ringing.
+
+### Cold socket handshake contract (fixture, not mounted)
+
+Proposed private WSS `/voice/native/socket` upgrade receives HTTPS-authenticated
+current Consumer identity, `X-Oyi-Native-Pilot` opaque generation secret and
+`X-Oyi-Native-Installation` pinned UUID via headers (never query params).
+No session via Origin, body IDs, or ordinary bearer alone. The adapter treats
+the authenticated actor and the state of the already verified connection as
+trusted upgrade inputs; **no route is installed**.
+
+Server sends `{v:1,t:"challenge",challenge,expiresAt}` once, 10-second max.
+Device sends `{v:1,t:"bind",requestId,callId,handoff,signature}`; signature
+is DER P-256/SHA-256 unpadded base64url over `oyi-native-voip-bind-v1`, server
+nonce, call UUID, one-use handoff and pinned install UUID joined with newlines
+(no trailing newline). Both live identities are rechecked before the same
+existing seat transfers. Reply `{v:1,t:"bound",requestId,callId,threadId,homeId,expiresAt}`
+means seat ownership only, original expiry is the **ring-accept** deadline.
+No media is enabled until native CallKit Answer actually sends ordinary
+accept. Scope is never in APNs payload.
+
+Frames after bind: command `{v:1,t:"command",requestId,name,body}` with exact
+thread/call IDs in body and ordinary `accept|signal|media|hangup` semantics.
+Server replies `{v:1,t:"ack",requestId,ok,error?}` or pushes
+`{v:1,t:"event",name,body}` using existing `state|signal|history` payloads.
+Accepted state includes credentialed relay ICE and may extend past the ring
+deadline, but expires no later than the native generation. Multiple TURN
+entries and URL lists are possible. A media ack means local report accepted
+only; bilateral connection is necessary for saved duration. Ended is
+authoritative and may arrive before terminal acknowledgement. Ordered bounded
+queue, request idempotency/replay rejection and no reconnect/reissue after
+disconnect. Close on stale auth/installation, timeout, invalid proof, terminal
+state or rate/size bounds; clean up using the owning runtime. Wire adapter,
+transient secret provision, APNs orchestration, provider key injection,
+real app-lock/hardware acceptance and cross-device audio remain gated work.
