@@ -1,7 +1,7 @@
 import type { Server, Socket } from "socket.io";
 import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
 import { getPilotDeadline, getPilotPair, InternalCallPilot } from "./internalCallPilot";
-import { qualifiesInternalCallPair, verifyInternalCallThread } from "./internalCallAuthority";
+import { persistInternalCallHistory, qualifiesInternalCallPair, resolveExistingInternalCallThread, verifyInternalCallThread } from "./internalCallAuthority";
 
 export function createInternalCallSocketRegistrar(io: Server) {
   const pair = getPilotPair(process.env);
@@ -11,6 +11,8 @@ export function createInternalCallSocketRegistrar(io: Server) {
     deadline,
     eligible: qualifiesInternalCallPair,
     verifyThread: verifyInternalCallThread,
+    resolveThread: resolveExistingInternalCallThread,
+    persistHistory: persistInternalCallHistory,
     // Reuse only ICE provisioning, never the outbound telephony runtime.
     iceConfig: getCommunicationRtcConfig,
     publish: (id, event, body) => io.sockets.sockets.get(id)?.emit(event, body),
