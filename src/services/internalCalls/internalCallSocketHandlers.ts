@@ -1,0 +1,51 @@
+import type { Server, Socket } from "socket.io";
+import { canonicalRole } from "../../core/foundation";
+import { supabaseAdmin } from "../../supabase/supabaseClient";
+import { getCommunicationRtcConfig } from "../communications/communicationsRtcConfig";
+import { getPilotPair, InternalCallPilot, type PilotPair } from "./internalCallPilot";
+
+const operator = (role: unknown) => ["estate_admin", "facility_manager"].includes(canonicalRole(String(role || "")));
+
+// Recheck the current records, even if socket token hydration used cached
+// claims. No account can register or accept based on a client surface hint.
+async function qualified(pair: PilotPair) {
+  const [home, users, estates, member] = await Promise.all([
+    supabaseAdmin.from("homes").select("id").eq("id", pair.homeId).eq("estate_id", pair.estateId).maybeSingle(),
+    supabaseAdmin.from("users").select("id,role,estate_id").in("id", [pair.facilityActorId, pair.residentActorId]).eq("estate_id", pair.estateId),
+    supabaseAdmin.from("estate_memberships").select("user_id,role").eq("estate_id", pair.estateId).eq("status", "active").in("user_id", [pair.facilityActorId, pair.residentActorId]),
+    supabaseAdmin.from("home_memberships").select("user_id,role").eq("home_id", pair.homeId).eq("status", "active").in("user_id", [pair.facilityActorId, pair.residentActorId]),
+  ]);
+  if (home.error || users.error || estates.error || member.error || !home.data?.id) return false;
+  const active = member.data || [];
+  return Boolean(
+    users.data?.some(row => row.id === pair.facilityActorId && operator(row.role)) &&
+    users.data.some(row => row.id === pair.residentActorId) &&
+    estates.data?.some(row => row.user_id === pair.facilityActorId && operator(row.role)) &&
+    estates.data.some(row => row.user_id === pair.residentActorId) &&
+    active.some(row => row.user_id === pair.residentActorId && ["owner", "admin", "resident"].includes(row.role)) &&
+    !active.some(row => row.user_id === pair.facilityActorId)
+  );
+}
+
+export function createInternalCallSocketRegistrar(io: Server) {
+  const pair = getPilotPair(process.env);
+  const pilot = pair ? new InternalCallPilot({
+    pair,
+    eligible: qualified,
+    // Reuse only ICE provisioning, never the outbound telephony runtime.
+    iceConfig: getCommunicationRtcConfig,
+    publish: (id, event, body) => io.sockets.sockets.get(id)?.emit(event, body),
+  }) : null;
+  return (socket: Socket) => {
+    for (const event of ["register", "unregister", "start", "accept", "decline", "hangup", "signal"] as const) {
+      socket.on(`internal-call:${event}`, (payload: unknown, ack?: (result: unknown) => void) => {
+        if (typeof ack !== "function") return;
+        if (!pilot) { ack({ ok: false, error: "not_available" }); return; }
+        void pilot.dispatch(String(socket.data.user?.id || ""), socket.id, event, payload, () => socket.connected)
+          .then(result => ack(result))
+          .catch(() => ack({ ok: false, error: "temporarily_unavailable" }));
+      });
+    }
+    socket.on("disconnect", () => pilot?.disconnect(socket.id));
+  };
+}
