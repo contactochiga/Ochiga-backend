@@ -10,7 +10,7 @@ await db.exec(`
   create table dm_thread_members(thread_id uuid references dm_threads(id), estate_id uuid, home_id uuid, user_id uuid, is_active bool);
   create table dm_messages(id uuid primary key, thread_id uuid references dm_threads(id), estate_id uuid not null, home_id uuid, sender_id uuid, body text not null,
     message_type text not null, metadata jsonb, created_at timestamptz, updated_at timestamptz);
-  create table notifications(user_id uuid, estate_id uuid, home_id uuid, title text, message text, type text, payload jsonb, entity_id uuid, delivery_channel text,
+  create table notifications(user_id uuid, estate_id uuid, home_id uuid, title text, message text, type text, payload jsonb, delivery_channel text,
     notification_key text, source_type text, source_id text, destination text, target jsonb, actionability text, attention_eligible bool, queue_eligible bool, acknowledgement_required bool);
   grant select, update, insert on all tables in schema public to service_role;
   insert into dm_threads values ('${id(10)}','${id(1)}','${id(2)}','direct',false,'${id(3)}','${id(4)}','2030-01-01',null);

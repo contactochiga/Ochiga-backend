@@ -53,14 +53,14 @@ begin
     -- In-app only: no push/outbox or broad realtime room. Route using the
     -- same exact home-bound DM target used by normal message notifications.
     insert into public.notifications
-      (user_id, estate_id, home_id, title, message, type, payload, entity_id,
+      (user_id, estate_id, home_id, title, message, type, payload,
         delivery_channel, notification_key, source_type, source_id, destination,
         target, actionability, attention_eligible, queue_eligible, acknowledgement_required)
     values (p_resident, p_estate, p_home, 'Missed voice call', 'Open the conversation to see the call.', 'message',
       pg_catalog.jsonb_build_object('kind', 'chat.dm', 'thread_id', p_thread, 'threadId', p_thread,
         'message_id', p_id, 'messageId', p_id, 'estate_id', p_estate, 'home_id', p_home,
         'delivery_channel', 'in_app', 'push_ready', false),
-      p_id, 'in_app', 'internal-call:' || p_id::text, 'message', p_thread::text, 'page',
+      'in_app', 'internal-call:' || p_id::text, 'message', p_thread::text, 'page',
       pg_catalog.jsonb_build_object('target_type', 'message', 'target_id', p_thread, 'open_as', 'page', 'action', 'inspect'),
       'informational', false, false, false);
   end if;
