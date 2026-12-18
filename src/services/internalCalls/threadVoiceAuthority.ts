@@ -62,3 +62,9 @@ export function verifyThreadVoiceEvidence(scope: ThreadVoiceScope, evidence: Thr
 
   return { threadId: scope.threadId, pair: { estateId: scope.estateId, homeId: scope.homeId, facilityActorId, residentActorId } };
 }
+
+// Two independent opt-ins; the process-local prototype must not appear
+// standard-ready in an unknown or horizontally scaled topology.
+export function integratedThreadVoiceEnabled(env: NodeJS.ProcessEnv): boolean {
+  return threadVoiceEnabled(env) && env.OYI_VERIFIED_THREAD_VOICE_TOPOLOGY === "single-instance" && env.OYI_INTERNAL_CALL_PILOT_ENABLED !== "true";
+}

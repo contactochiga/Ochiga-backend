@@ -1,3 +1,5 @@
+import { integratedThreadVoiceEnabled } from "../services/internalCalls/threadVoiceAuthority";
+import { standardThreadVoiceInboxCapability } from "../services/internalCalls/threadVoiceAuthorityStore";
 import { exactMessageTimestamp } from "../services/messageReadCursor";
 import { canonicalRole } from "../core/foundation/permissions";
 import { Request, Response } from "express";
@@ -506,6 +508,10 @@ export async function listInbox(req: Request, res: Response) {
       if (matchingPilotThread(thread, pair) && await verifyInternalCallThread(pair, String(thread.id)).catch(() => false)) pilotTargets.add(String(thread.id));
     }
   }
+  // Querying the inbox doesn't explore peers' availability. Only the open
+  // canonical DM requested with the active context may carry a call option.
+  const requestedVoiceThread = integratedThreadVoiceEnabled(process.env) && typeof req.query.voice_thread_id === "string"
+    ? clean(req.query.voice_thread_id) : null;
   const threadsOut = await Promise.all(
     (threads || []).map(async (t: any) => {
       const threadId = String(t.id);
@@ -529,6 +535,9 @@ export async function listInbox(req: Request, res: Response) {
       if (countError) throw countError;
       unread_count = Number(count || 0);
 
+      const standardCapability = requestedVoiceThread === threadId
+        ? await standardThreadVoiceInboxCapability({ actorId:String(user.id), estateId, homeId:homeId || null, surface:req.oisContext?.surface, thread:t }).catch(() => null)
+        : null;
       return {
         id: threadId,
         kind: t.kind,
@@ -537,6 +546,7 @@ export async function listInbox(req: Request, res: Response) {
         ...(canOfferPilotCall && pair && deadline && Date.now() < deadline && pilotTargets.has(threadId) ? {
           call_target: { threadId, homeId: pair.homeId, residentId: pair.residentActorId, facilityActorId: pair.facilityActorId },
         } : {}),
+        ...(standardCapability ? { call_capability: standardCapability } : {}),
         peer: peer
           ? {
               id: String(peer.id),
