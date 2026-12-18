@@ -5,7 +5,7 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { healthHandler, metricsHandler, requestContextMiddleware, requestLoggingMiddleware, runtimeHealthHandler, versionHandler } from "./observability/http";
 import { aiRateLimit, authRateLimit, runtimeRateLimit, signalIngressRateLimit } from "./middleware/rateLimit";
-import { httpCorsOptions } from "./config/originPolicy";
+import { httpCorsOptions, isPrivateNativePermitCors, privateNativePermitCorsOptions } from "./config/originPolicy";
 import { attachUser } from "./middleware/auth";
 import { requireInternalAccess } from "./middleware/internalGuard";
 
@@ -96,7 +96,14 @@ app.use(
 // -------------------------------
 const corsMiddleware = cors(httpCorsOptions);
 
-app.use(corsMiddleware);
+const privateNativePermitCors = cors(privateNativePermitCorsOptions);
+
+app.use((req, res, next) => {
+  if (isPrivateNativePermitCors(Boolean(nativeVoiceHttp), req.path, req.method, req.get("origin"))) {
+    return privateNativePermitCors(req, res, next);
+  }
+  return corsMiddleware(req, res, next);
+});
 app.options("*", corsMiddleware);
 
 // ----------------------------------------------------

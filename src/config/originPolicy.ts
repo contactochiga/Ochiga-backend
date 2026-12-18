@@ -78,6 +78,24 @@ export const httpCorsOptions: CorsOptions = {
   optionsSuccessStatus: 204,
 };
 
+// The bundled iOS WebView uses this HTTPS origin. Never add it to the
+// global HTTP or socket origin allowlist.
+export function isPrivateNativePermitCors(
+  mounted: boolean, path: string, method: string, origin: string | undefined,
+): boolean {
+  return mounted && path === "/voice/native/permit" &&
+    (method === "POST" || method === "OPTIONS") && origin === "https://localhost";
+}
+
+export const privateNativePermitCorsOptions: CorsOptions = {
+  origin: "https://localhost",
+  credentials: false,
+  methods: ["POST"],
+  allowedHeaders: ["Authorization", "Content-Type", "X-Oyi-Native-Installation"],
+  maxAge: 0,
+  optionsSuccessStatus: 204,
+};
+
 export const socketCorsOptions = {
   origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
     if (!origin || isAllowedOrigin(origin)) return callback(null, true);
