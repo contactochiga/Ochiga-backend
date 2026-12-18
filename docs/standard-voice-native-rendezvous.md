@@ -135,3 +135,25 @@ not supplied by this draft. A failure consumes the one-use handoff (never
 replay). The deterministic fixture denies a foreground collision, cancelled
 call, wrong install and expired claim. Real runtime/native identity equality
 and a private device call still need validation before exposing any route.
+
+### Existing runtime lease and call-engine integration (dormant)
+
+The standard runtime now exposes internal-only reserve, verify, cancel and
+bind methods. Reserve uses the **same** two-actor busy lease, rate limit and
+existing call engine as foreground calls. It accepts only a current Facility
+socket under the exact gate; it refuses if the resident is already registered.
+It stages one pending native callee without publishing to a user room. The
+rendezvous synchronous callback transfers that same UUID and lease into the
+exact newly authenticated consumer socket; no ready foreground socket is
+displaced. An unconfirmed native wake is not persisted as a missed call.
+
+After binding, call-control semantics remain existing `accept`, `signal`
+(offer/answer/ICE), `media`, and `hangup` with the original UUID, authorized
+thread and mandatory relay policy. No native credential, generation, install
+proof or bearer may substitute for the authenticated exact recipient/seat.
+The future ingress adapter must authenticate the native generation and proof,
+securely associate the Socket.IO handshake with the pending answer, connect
+disconnect/expiry/cancellation to both the runtime and CallKit, and inject the
+reviewed sandbox APNs signer. No public route, APNs orchestration or native
+handshake is registered here; do not ping Apple or interpret fixture call
+signaling as background ringing.
