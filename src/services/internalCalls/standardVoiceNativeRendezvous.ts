@@ -17,6 +17,10 @@ type NativeBinding = NativeInstallation & { token:string };
 type Ticket = { callId:string; expires:number; scope:ThreadVoiceScope; binding:NativeBinding;
   hash:Buffer; used:boolean; revoked:boolean };
 
+type NativeSeatClaim = {
+  callId:string; threadId:string; homeId:string; estateId:string; expires:number;
+  callerActorId:string; callee:NativeInstallation;
+};
 type Ports = {
   // Each caller must derive the proof from a verified device-bound consumer
   // session, not raw client-supplied IDs or a regular notification token.
@@ -91,7 +95,16 @@ export class StandardVoiceNativeRendezvous {
     if (this.ticket?.callId===callId) this.ticket.revoked=true;
   }
 
-  async redeem(verifiedProof:NativeInstallation, callId:string,handoff:string) {
+  // This callback must synchronously compare and bind the *owning runtime's*
+  // existing pending seat, rejecting active foreground collisions and any
+  // changed call UUID/deadline/authority. It must not create a new call.
+  async redeemAndAttach(verifiedProof:NativeInstallation, callId:string,handoff:string,
+    bindExistingSeat:(claim:NativeSeatClaim)=>boolean) {
+    return this.consume(verifiedProof,callId,handoff,bindExistingSeat);
+  }
+
+  private async consume(verifiedProof:NativeInstallation, callId:string,handoff:string,
+    bindExistingSeat:(claim:NativeSeatClaim)=>boolean) {
     const t=this.ticket;
     if (!this.allow() || !t || t.used || t.revoked || t.callId!==callId || t.expires<=this.now() ||
       this.native!==t.binding || !this.matches(verifiedProof,t.binding) ||
@@ -100,8 +113,11 @@ export class StandardVoiceNativeRendezvous {
     const proofOK=await this.ports.verifyInstallation(verifiedProof);
     const ringOK=proofOK && await this.ports.verifyRinging(t.scope,t.callId,t.expires);
     if (!ringOK || t.revoked || !this.scopeAllowed(t.scope) || this.ticket!==t || this.native!==t.binding || t.expires<=this.now()) return null;
-    // Reserved claim data only. Runtime must revalidate/rebind synchronously
-    // before exposing media/accept. A successful redeem is not an answered call.
-    return {callId:t.callId,threadId:t.scope.threadId,homeId:t.scope.homeId,estateId:t.scope.estateId,expires:t.expires};
+    // No await between the final checks and the synchronous exact-seat claim.
+    // Scope stays server-side. A bound socket is not an answered call.
+    const claim={callId:t.callId,threadId:t.scope.threadId,homeId:t.scope.homeId,estateId:t.scope.estateId,expires:t.expires};
+    const {actorId,sessionId,installationId,sandbox}=t.binding;
+    if(bindExistingSeat({...claim,callerActorId:t.scope.actorId,callee:{actorId,sessionId,installationId,sandbox}})!==true) return null;
+    return claim;
   }
 }

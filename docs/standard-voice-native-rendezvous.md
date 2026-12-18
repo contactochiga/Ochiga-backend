@@ -110,3 +110,28 @@ seat matching, bound socket transfer and one-time consume before opening
 ordinary accept/SDP, not through a second call-creation API. If the seat
 ends while reacquiring context, fail closed and end CallKit. No answer route
 or actual background ringing is wired by this admission-only draft.
+
+### Independent private pilot generation (unmounted)
+
+The operator control path may mint one approved short-lived bootstrap voucher
+for the exact canary and pinned installation. It is delivered privately and
+exchanged once under the exact authenticated resident identity. The returned
+opaque native secret and server-minted generation UUID are **not** app JWT
+claims and cannot be refreshed with that JWT. Maximum ten minutes from mint,
+shortened to the current canary expiry. Only hashes are retained. No endpoints
+or bootstrap delivery are wired; real operator approval plus active-scope
+validation must be injected, and backend must connect session revocation to
+enrollment/rendezvous/seat teardown. Wrong install/actor, expiry, replay and
+membership revocation all fail closed.
+
+`redeemAndAttach` does not return the canonical claim unless the existing
+runtime's synchronous compare-and-bind callback accepts it. Callback must
+check live call ID, caller and callee, exact canonical thread, expiry and
+binding generation against the process-local ringing seat, then bind the
+native socket without replacing a ready foreground binding, emitting a new
+call or opening SDP before native accept. The callback must atomically make
+the checked state transition in the owning runtime; its implementation is
+not supplied by this draft. A failure consumes the one-use handoff (never
+replay). The deterministic fixture denies a foreground collision, cancelled
+call, wrong install and expired claim. Real runtime/native identity equality
+and a private device call still need validation before exposing any route.
