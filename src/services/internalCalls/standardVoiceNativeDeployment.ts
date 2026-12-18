@@ -1,5 +1,5 @@
-import {createHash,createPrivateKey,sign} from "node:crypto";
-import {closeSync,constants,fstatSync,lstatSync,openSync,readlinkSync,readSync,type Stats} from "node:fs";
+import {createHash,createPrivateKey,sign,timingSafeEqual} from "node:crypto";
+import {closeSync,constants,fstatSync,lstatSync,openSync,readlinkSync,readSync,realpathSync,type Stats} from "node:fs";
 import {dirname,resolve} from "node:path";
 import {createNativeForegroundVerifier} from "./standardVoiceNativeForeground";
 import {APP_JWT_SECRET} from "../../config/env";
@@ -11,7 +11,7 @@ import {logger} from "../../observability/logger";
 
 // Explicit dedicated deployment secret slots; never read or fall back to
 // ordinary Push credentials, arbitrary path, or the app signing key.
-type FileFailure = "path_mismatch" | "missing" | "symlink" | "untrusted_mount" | "not_readable" | "not_regular" | "unsafe_mode" | "size" | "io";
+type FileFailure = "path_mismatch" | "missing" | "symlink" | "untrusted_mount" | "file_pin_mismatch" | "not_readable" | "not_regular" | "unsafe_mode" | "size" | "io";
 type SecretFile = { bytes: Buffer } | { reason: FileFailure };
 
 function managedRootPath(path:string):{path:string;stat:Stats}|null {
@@ -43,10 +43,16 @@ function managedRootPath(path:string):{path:string;stat:Stats}|null {
   return null;
 }
 
-const privateVoiceSecretSlots = new Set(["/etc/secrets/oyi_voip_assertion","/etc/secrets/oyi_voip_apns.p8"]);
+const privateVoiceSecretSlots = new Map([
+  ["/etc/secrets/oyi_voip_assertion","OYI_VOIP_SANDBOX_ASSERTION_FILE_SHA256"],
+  ["/etc/secrets/oyi_voip_apns.p8","OYI_VOIP_APNS_SANDBOX_PRIVATE_KEY_FILE_SHA256"],
+]);
 
 export function secretFile(requested:string|undefined,expected:string,max:number,env:NodeJS.ProcessEnv):SecretFile {
-  if(requested!==expected||!privateVoiceSecretSlots.has(expected))return {reason:"path_mismatch"};
+  const pinName=privateVoiceSecretSlots.get(expected);
+  if(requested!==expected||!pinName)return {reason:"path_mismatch"};
+  let contentPin:Buffer|undefined;
+  let untrustedLayout=false;
   let fd:number|undefined;
   let working:Buffer|undefined;
   try {
@@ -59,15 +65,34 @@ export function secretFile(requested:string|undefined,expected:string,max:number
       // Render supplies these two exact slots through managed links. Don't
       // accept environment-selected paths or links through writable locations.
       if(dirname(expected)!=="/etc/secrets"||!lstatSync(expected).isSymbolicLink())return {reason:"untrusted_mount"};
-      const target=managedRootPath(expected);
-      if(!target)return {reason:"untrusted_mount"};
-      expectedStat=target.stat;
-      fd=openSync(target.path,openFlags);
+      const pin=env[pinName];
+      if(pin!==undefined){
+        if(!/^[a-f0-9]{64}$/.test(pin))return {reason:"file_pin_mismatch"};
+        contentPin=Buffer.from(pin,"hex");
+      }
+      const trusted=managedRootPath(expected);
+      if(trusted){
+        expectedStat=trusted.stat;
+        fd=openSync(trusted.path,openFlags);
+      }else{
+        // A managed Render link may traverse a platform-owned location whose
+        // metadata does not match our normal root-owned layout. Only the two
+        // fixed slots can use this branch, and only with an operator pin of
+        // the original file. Unknown content never reaches either key parser.
+        if(!contentPin)return {reason:"untrusted_mount"};
+        untrustedLayout=true;
+        const real=realpathSync(expected);
+        if(real===expected||!real.startsWith("/"))return {reason:"untrusted_mount"};
+        const source=lstatSync(real);
+        if(!source.isFile())return {reason:"not_regular"};
+        expectedStat=source;
+        fd=openSync(real,openFlags);
+      }
     }
     const stat=fstatSync(fd);
     if(!stat.isFile())return {reason:"not_regular"};
     if((stat.mode&0o022)!==0)return {reason:"unsafe_mode"};
-    if(expectedStat&&(stat.uid!==0||stat.dev!==expectedStat.dev||stat.ino!==expectedStat.ino))return {reason:"untrusted_mount"};
+    if(expectedStat&&((!untrustedLayout&&stat.uid!==0)||stat.dev!==expectedStat.dev||stat.ino!==expectedStat.ino))return {reason:"untrusted_mount"};
     if(stat.size<1||stat.size>max)return {reason:"size"};
     working=Buffer.alloc(max+1);
     let size=0;
@@ -76,8 +101,16 @@ export function secretFile(requested:string|undefined,expected:string,max:number
       if(n===0)break;
       size+=n;
     }
-    if(size>0&&size<=max)return {bytes:Buffer.from(working.subarray(0,size))};
-    return {reason:"size"};
+    if(size<1||size>max)return {reason:"size"};
+    if(!contentPin)return {bytes:Buffer.from(working.subarray(0,size))};
+    // Render's editor can normalize final newlines; fingerprint the exact
+    // key text with CRLF normalized and outer whitespace removed.
+    const verified=Buffer.from(working.subarray(0,size).toString("utf8").replace(/\r\n/g,"\n").trim(),"utf8");
+    if(!timingSafeEqual(createHash("sha256").update(verified).digest(),contentPin)){
+      verified.fill(0);
+      return {reason:"file_pin_mismatch"};
+    }
+    return {bytes:verified};
   } catch(error) {
     const code=(error as NodeJS.ErrnoException).code;
     return {reason:code==="ENOENT"?"missing":code==="ELOOP"?"symlink":
