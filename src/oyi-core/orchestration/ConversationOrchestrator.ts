@@ -1,3 +1,4 @@
+import { buildFacilityEventRulePauseCapability, FacilityEventRulePauseAdapter, facilityEventRulePauseKey, facilityEventRulePauseName } from "../capabilities/FacilityEventRulePauseCapability";
 import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
 import { facilityAutomationApprovalsIntent } from "../interpretation/facilityAutomationApprovalsIntent";
 import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
@@ -149,6 +150,7 @@ export function ensureRegistered() {
   capabilityRegistry.register(buildPlanStudioCapability());
   capabilityRegistry.register(buildAutomationSuggestionCapability());
   capabilityRegistry.register(buildConsumerAutomationLifecycleCapability());
+  capabilityRegistry.register(buildFacilityEventRulePauseCapability());
   capabilityRegistry.register(buildConsumerSceneLifecycleCapability());
   capabilityRegistry.register(buildConsumerVisitorCreateCapability());
   capabilityRegistry.register(buildConsumerVisitorApprovalCapability());
@@ -269,7 +271,16 @@ function explicitWorkflowReference(context: CanonicalConversationRequestContext)
   const requestContext = context.input.context && typeof context.input.context === "object" ? context.input.context as Record<string, any> : {};
   const activeWorkflow = requestContext.active_workflow && typeof requestContext.active_workflow === "object" ? requestContext.active_workflow as Record<string, any> : {};
   const pendingWorkflow = requestContext.pending_workflow && typeof requestContext.pending_workflow === "object" ? requestContext.pending_workflow as Record<string, any> : {};
-  return String(context.input.workflow_id || requestContext.workflow_id || activeWorkflow.workflow_id || pendingWorkflow.workflow_id || "").trim() || null;
+  return String(facilityDecisionReference(context)?.workflowId || context.input.workflow_id || requestContext.workflow_id || activeWorkflow.workflow_id || pendingWorkflow.workflow_id || "").trim() || null;
+}
+
+function facilityDecisionReference(context: CanonicalConversationRequestContext) {
+  if (context.input.surface !== "facility") return null;
+  const nested = (context.input.context as { conversation_context?: Record<string, unknown> } | null | undefined)?.conversation_context;
+  const value = (context.input.conversation_context?.facility_decision ?? nested?.facility_decision) as Record<string, unknown> | undefined;
+  if (!value || typeof value !== "object" || typeof value.workflow_id !== "string" || typeof value.action_id !== "string" ||
+      !value.workflow_id || !value.action_id || (value.decision !== "confirm" && value.decision !== "cancel")) return null;
+  return { workflowId: value.workflow_id, actionId: value.action_id, decision: value.decision };
 }
 
 function isDeviceActionFrame(frame: ReturnType<typeof parseSemanticFrame>) {
@@ -312,7 +323,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
   const visitor = workflow.capability_key === visitorCreateKey || workflow.capability_key === visitorApprovalKey;
   const visitorApproval = workflow.capability_key === visitorApprovalKey;
   const scene = workflow.capability_key === sceneLifecycleKey;
-  const automation = workflow.capability_key === automationLifecycleCapabilityKey;
+  const automation = workflow.capability_key === automationLifecycleCapabilityKey || workflow.capability_key === facilityEventRulePauseKey;
   const desired = visitor ? (visitorApproval ? visitorDecisionLabel(action.requested_operation) : "create visitor pass") : scene ? action.requested_operation.replace("scene.", "") + " scene" : automation ? action.requested_operation.replace("automation.", "") + " automation" : message ? "send the reviewed message" : notification ? "mark as read" : maintenance ? (action.requested_operation==="maintenance.request.create"?"submit the new maintenance request":action.requested_operation==="maintenance.review.verify"?"confirm satisfactory completion":action.requested_operation==="maintenance.review.reopen"?"reopen the maintenance request":action.requested_operation.endsWith(".confirm") ? "confirm the appointment" : "request another appointment time") : action.requested_state === true ? "turn on" : action.requested_state === false ? "turn off" : "control";
   return {
     status: "awaiting_confirmation",
@@ -327,7 +338,7 @@ async function pendingWorkflowStatusResult(workflow: OyiWorkflow): Promise<Domai
       action_id: action.action_id,
       confirmations: [{
         type: (community || visitor || scene || automation || notification || message) ? "governed_action_confirmation" : maintenance ? "maintenance_appointment_confirmation" : "device_command_confirmation",
-        ...(community ? {capability_key:communityPublishKey,title:communityInteractionLabel(action.requested_operation)+" community post",summary:communityPublishSummary(String((action.requested_state as any)?.body||""),action.requested_operation,label),confirm_label:communityInteractionLabel(action.requested_operation),cancel_label:"Cancel",expires_at:workflow.expires_at} : visitor ? {capability_key:workflow.capability_key,title:visitorApproval?visitorDecisionLabel(action.requested_operation):"Create visitor",summary:visitorApproval?visitorApprovalSummary(label,action.requested_operation,action.requested_state as Record<string,any>):visitorCreateSummary(label,String((action.requested_state as any)?.phone||""),Number((action.requested_state as any)?.hours)),confirm_label:visitorApproval?visitorDecisionLabel(action.requested_operation):"Create visitor",cancel_label:"Cancel",expires_at:workflow.expires_at} : scene ? {capability_key:sceneLifecycleKey,title:desired,summary:label + " · " + desired + (action.requested_operation==="scene.run"?" · This may operate real devices.":action.requested_operation==="scene.edit"?" · New name: "+String((action.requested_state as any)?.name||""):""),confirm_label:"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : automation ? {capability_key:automationLifecycleCapabilityKey,title:desired,summary:action.requested_operation==="automation.create" ? label + " · " + String((action.requested_state as any)?.trigger?.local_time || (action.requested_state as any)?.trigger?.local_datetime || "Scheduled") + " (" + String((action.requested_state as any)?.trigger?.timezone || "timezone unavailable") + ") · " + String(Array.isArray((action.requested_state as any)?.actions)?(action.requested_state as any).actions.length:0) + " device actions. Confirming activates future runs." : label + " · " + desired,confirm_label:action.requested_operation==="automation.create"?"Create & activate":"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : message ? {capability_key:messageSendKey,title:"Send message",summary:String((action.requested_state as any)?.body || ""),confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at} : notification ? {capability_key:notificationAckKey,title:"Mark notification as read",summary:label,confirm_label:"Mark as read",cancel_label:"Cancel",expires_at:workflow.expires_at} : {}),
+        ...(community ? {capability_key:communityPublishKey,title:communityInteractionLabel(action.requested_operation)+" community post",summary:communityPublishSummary(String((action.requested_state as any)?.body||""),action.requested_operation,label),confirm_label:communityInteractionLabel(action.requested_operation),cancel_label:"Cancel",expires_at:workflow.expires_at} : visitor ? {capability_key:workflow.capability_key,title:visitorApproval?visitorDecisionLabel(action.requested_operation):"Create visitor",summary:visitorApproval?visitorApprovalSummary(label,action.requested_operation,action.requested_state as Record<string,any>):visitorCreateSummary(label,String((action.requested_state as any)?.phone||""),Number((action.requested_state as any)?.hours)),confirm_label:visitorApproval?visitorDecisionLabel(action.requested_operation):"Create visitor",cancel_label:"Cancel",expires_at:workflow.expires_at} : scene ? {capability_key:sceneLifecycleKey,title:desired,summary:label + " · " + desired + (action.requested_operation==="scene.run"?" · This may operate real devices.":action.requested_operation==="scene.edit"?" · New name: "+String((action.requested_state as any)?.name||""):""),confirm_label:"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : automation ? {capability_key:workflow.capability_key,title:desired,summary:action.requested_operation==="automation.create" ? label + " · " + String((action.requested_state as any)?.trigger?.local_time || (action.requested_state as any)?.trigger?.local_datetime || "Scheduled") + " (" + String((action.requested_state as any)?.trigger?.timezone || "timezone unavailable") + ") · " + String(Array.isArray((action.requested_state as any)?.actions)?(action.requested_state as any).actions.length:0) + " device actions. Confirming activates future runs." : label + " · " + desired,confirm_label:action.requested_operation==="automation.create"?"Create & activate":"Confirm",cancel_label:"Cancel",expires_at:workflow.expires_at} : message ? {capability_key:messageSendKey,title:"Send message",summary:String((action.requested_state as any)?.body || ""),confirm_label:"Send message",cancel_label:"Cancel",expires_at:workflow.expires_at} : notification ? {capability_key:notificationAckKey,title:"Mark notification as read",summary:label,confirm_label:"Mark as read",cancel_label:"Cancel",expires_at:workflow.expires_at} : {}),
         workflow_id: workflow.workflow_id,
         action_id: action.action_id,
         target_id: action.target.canonical_id,
@@ -350,9 +361,16 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   const community = capability.key === communityPublishKey;
   const visitor = capability.key === visitorCreateKey || capability.key === visitorApprovalKey;
   const scene = capability.key === sceneLifecycleKey;
-  const automation = capability.key === automationLifecycleCapabilityKey;
-  if ((community || visitor || scene || automation || maintenance || notification || message) && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || workflow.target?.home_id !== context.oisContext?.home_id || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
+  const facilityPause = capability.key === facilityEventRulePauseKey;
+  const automation = capability.key === automationLifecycleCapabilityKey || facilityPause;
+  if ((community || visitor || scene || automation || maintenance || notification || message) && (workflow.actor_id !== context.actor?.id || workflow.surface !== context.input.surface || (facilityPause ? (workflow.target?.home_id ?? null) !== (context.oisContext?.home_id ?? null) : workflow.target?.home_id !== context.oisContext?.home_id) || workflow.target?.estate_id !== context.oisContext?.estate_id)) return {status:"permission_restricted",answer:"This pending action does not belong to your active scope.",presentation_policy:resultPresentation("text")};
   if ((community || visitor || scene || automation || maintenance || notification || message) && /^turn it (?:on|off)\W*$/i.test(String(context.input.message))) return null;
+  const facilityDecision = facilityDecisionReference(context);
+  if (facilityPause && (!facilityDecision || facilityDecision.workflowId !== workflow.workflow_id ||
+      facilityDecision.actionId !== workflow.action_id || !context.input.thread_id ||
+      workflow.thread_id !== context.input.thread_id || facilityDecision.decision !== context.input.message.trim().toLowerCase())) {
+    return { status: "permission_restricted", answer: "Send the decision from this event rule’s review card in this Facility conversation.", presentation_policy: resultPresentation("text") };
+  }
   if (isCancellationText(context.input.message)) {
     const action = actionId ? await actionService.get(actionId) : null;
     const cancelledAction = action && action.status === "awaiting_confirmation" ? await actionService.cancel(action, context.actor?.id || null) : null;
@@ -374,7 +392,11 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
       metadata: { workflow_id: workflow.workflow_id, action_id: actionId || null },
     };
   }
-  if ((community || visitor || scene || automation || notification || message || maintenance) && (action.actor_id !== context.actor?.id || action.workflow_id !== workflow.workflow_id || action.capability_key !== capability.key || action.target.canonical_id !== workflow.target?.canonical_id || action.target.home_id !== context.oisContext?.home_id || action.target.estate_id !== context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at) <= Date.now())) return {status:"permission_restricted",answer:"This confirmation is no longer valid.",presentation_policy:resultPresentation("text")};
+  if ((community || visitor || scene || automation || notification || message || maintenance) && (action.actor_id !== context.actor?.id || action.workflow_id !== workflow.workflow_id || action.capability_key !== capability.key || action.target.canonical_id !== workflow.target?.canonical_id || (facilityPause ? (action.target.home_id ?? null) !== (context.oisContext?.home_id ?? null) : action.target.home_id !== context.oisContext?.home_id) || action.target.estate_id !== context.oisContext?.estate_id || !workflow.expires_at || Date.parse(workflow.expires_at) <= Date.now())) return {status:"permission_restricted",answer:"This confirmation is no longer valid.",presentation_policy:resultPresentation("text")};
+  if (facilityPause && (action.thread_id !== context.input.thread_id || action.action_id !== workflow.action_id ||
+      !facilityDecision || action.action_id !== facilityDecision.actionId)) {
+    return { status: "permission_restricted", answer: "This confirmation no longer matches the reviewed event rule.", presentation_policy: resultPresentation("text") };
+  }
   const authority = capabilityService.canUse(capability.key, {
     actor: context.actor,
     oisContext: context.oisContext,
@@ -396,7 +418,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   }
   const approved = await actionService.approve(action, context.actor?.id || null);
   tracer.stage("execution_started");
-  const executed = await actionService.executeWithAdapter(approved, community ? new CommunityPublishAdapter(context) : visitor ? new ConsumerVisitorCreateAdapter(context) : scene ? new ConsumerSceneLifecycleAdapter(context) : automation ? new ConsumerAutomationLifecycleAdapter(context) : message ? new MessageSendAdapter(context) : notification ? new NotificationAckAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
+  const executed = await actionService.executeWithAdapter(approved, community ? new CommunityPublishAdapter(context) : visitor ? new ConsumerVisitorCreateAdapter(context) : scene ? new ConsumerSceneLifecycleAdapter(context) : facilityPause ? new FacilityEventRulePauseAdapter(context) : automation ? new ConsumerAutomationLifecycleAdapter(context) : message ? new MessageSendAdapter(context) : notification ? new NotificationAckAdapter(context) : maintenance ? new MaintenanceAppointmentAdapter(context) : new DeviceConversationActionAdapter(context.actor as any, {
     estateId: authority.scope.estate_id,
     homeId: authority.scope.home_id,
     roomId: authority.scope.room_id,
@@ -3669,7 +3691,8 @@ export class ConversationOrchestrator {
     // Explicit read-only host request; still passes the normal capability
     // permission/evidence gate. It cannot turn into a device/action request.
     const memoryRecall = context.input.surface === "consumer" && isMemoryRecallRequest(context.input.message);
-    const frame = namedSchedule ? { ...parsedFrame, domain: "automations" as const, operation: "automation.create" as const, mutationIntent: true, references: [], primaryEntity: null } : planReview ? { ...parsedFrame, domain: "office_development" as const, operation: "plan.review" as const, mutationIntent: false, references: [], primaryEntity: null }
+    const facilityPauseRequested = context.input.surface === "facility" && Boolean(facilityEventRulePauseName(context.input.message));
+    const frame = facilityPauseRequested ? { ...parsedFrame, domain: "automations" as const, operation: "automation.pause" as const, mutationIntent: true, references: [], primaryEntity: null } : namedSchedule ? { ...parsedFrame, domain: "automations" as const, operation: "automation.create" as const, mutationIntent: true, references: [], primaryEntity: null } : planReview ? { ...parsedFrame, domain: "office_development" as const, operation: "plan.review" as const, mutationIntent: false, references: [], primaryEntity: null }
       : automationSuggestion ? { ...parsedFrame, domain: "automations" as const, operation: "automation.suggest" as any, mutationIntent: false, references: [], primaryEntity: null }
       : memoryRecall ? { ...parsedFrame, domain: "global" as const, operation: "memory.recall" as const, mutationIntent: false, references: [], primaryEntity: null } : parsedFrame;
     // Explicit workspace reads are not answers to a pending action’s clarification.
@@ -3810,7 +3833,9 @@ export class ConversationOrchestrator {
         } else if (activeWorkflow.capability_key === automationLifecycleCapabilityKey && activeWorkflow.status === "awaiting_clarification" && !isCancellationText(context.input.message)) {
           continuation = await continueAutomationClarification(workflowContext, activeWorkflow);
         } else if (isConfirmationText(context.input.message) || isCancellationText(context.input.message)) {
-          continuation = await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer);
+          continuation = facilityDecisionReference(context) && workflowCapability.key !== facilityEventRulePauseKey
+            ? { status: "permission_restricted", answer: "This Facility review no longer matches the active action.", presentation_policy: resultPresentation("text") }
+            : await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer);
         } else if (activeWorkflow.status === "awaiting_clarification") {
           continuation = activeWorkflow.capability_key === automationLifecycleCapabilityKey ? await continueAutomationClarification(workflowContext, activeWorkflow) : await continueDeviceActionWorkflow(workflowContext, activeWorkflow);
         } else if (isContinueText(context.input.message)) {
