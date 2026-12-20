@@ -1,3 +1,5 @@
+import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
+import { buildFacilityAutomationInventoryAnswer, loadFacilityAutomationInventory } from "../domains/automations/facilityAutomationRead";
 import { consumerElectricityRead, isMaintenanceOpenSelectionQuestion } from "../interpretation/consumerStatusQuestions";
 import { facilityContactIds } from "../../controllers/messagesController";
 import { namedConversationRead } from "../interpretation/SemanticFrameParser";
@@ -1088,6 +1090,22 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
         }
         return { status: facts.length ? "answered" : "empty", answer: buildSceneAutomationReadAnswer(facts.map((fact) => fact.value as Record<string, unknown>), "scenes"), presentation_policy: resultPresentation("list") };
       },
+      primary: "list",
+    }),
+    readModule({
+      key: "facility.automations.list.read",
+      domain: "automations",
+      operations: ["list", "inspect", "inform"],
+      supportedSurfaces: ["facility"],
+      permissions: ["devices.read"],
+      scopeRequirements: estateScope,
+      evidenceRequirements: [readRequirement("automations", "facility_automation_rule")],
+      supports: (frame) => !frame.mutationIntent && Boolean(facilityAutomationInventoryIntent(frame.normalizedText)),
+      collect: async (context) => (await loadFacilityAutomationInventory(context)).map(evidenceFromFact),
+      answer: (context, evidence) => ({
+        ...buildFacilityAutomationInventoryAnswer(factsFromEvidence(evidence), facilityAutomationInventoryIntent(context.resolvedTurn.semantic_frame.normalizedText) ?? "all"),
+        presentation_policy: resultPresentation("list"),
+      }),
       primary: "list",
     }),
     readModule({
