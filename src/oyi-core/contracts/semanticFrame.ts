@@ -22,6 +22,7 @@ export type SemanticOperation =
   | "automation.delete"
   | "facility.occupancy"
   | "communications.unread_counts"
+  | "facility.assets.inventory"
   | "notifications.acknowledge"
   | "messages.send"
   | "community.post.create"
