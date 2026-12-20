@@ -84,7 +84,7 @@ export async function listEventRules(estateId: string) {
   return (data || []) as FacilityAutomationEventRule[];
 }
 
-export async function updateEventRule(id: string, estateId: string, patch: Partial<{ name: string; triggerEventType: string; conditions: AutomationCondition[]; actionId: string; actionParams: Record<string, unknown>; enabled: boolean }>) {
+export async function updateEventRule(id: string, estateId: string, patch: Partial<{ name: string; triggerEventType: string; conditions: AutomationCondition[]; actionId: string; actionParams: Record<string, unknown>; enabled: boolean }>, expectedUpdatedAt?: string) {
   if (patch.triggerEventType && !isRegisteredTriggerEventType(patch.triggerEventType)) throw new Error(`"${patch.triggerEventType}" is not a registered trigger event type.`);
   if (patch.actionId) {
     const action = getRegisteredExecutionAction(patch.actionId);
@@ -99,13 +99,13 @@ export async function updateEventRule(id: string, estateId: string, patch: Parti
   if (patch.actionParams !== undefined) dbPatch.action_params = patch.actionParams;
   if (patch.enabled !== undefined) dbPatch.enabled = patch.enabled;
 
-  const { data, error } = await supabaseAdmin
+  let mutation = supabaseAdmin
     .from("facility_automation_event_rules")
     .update(dbPatch)
     .eq("id", id)
-    .eq("estate_id", estateId)
-    .select("*")
-    .maybeSingle();
+    .eq("estate_id", estateId);
+  if (expectedUpdatedAt !== undefined) mutation = mutation.eq("updated_at", expectedUpdatedAt).eq("enabled", true);
+  const { data, error } = await mutation.select("*").maybeSingle();
   if (error) throw error;
   if (!data) return null;
   emitFacilityAutomationRealtime(estateId, patch.enabled !== undefined ? (patch.enabled ? "rule.enabled" : "rule.disabled") : "rule.updated", { rule_id: data.id, name: data.name });

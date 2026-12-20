@@ -171,6 +171,7 @@ jobs:
           node scripts/facility-unread-notifications-regression.mjs
           node scripts/facility-automation-conversation-inventory-smoke.mjs
           node scripts/facility-pending-automation-approvals-smoke.mjs
+          node scripts/facility-event-rule-pause-smoke.mjs
           node scripts/facility-occupancy-conversation-smoke.mjs
           node scripts/facility-operational-report-conversation-smoke.mjs
           node scripts/report-analytics-domain-extraction-smoke.mjs
