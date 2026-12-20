@@ -237,6 +237,53 @@ await check("active utility account wording uses scoped read evidence on Facilit
   }
 });
 
+await check("Facility attention counts unresolved work and never labels unavailable sources zero", async () => {
+  const operator = { id: "ops-1", role: "facility_manager", estate_id: "estate-1", permissions: ["maintenance.read", "security.read"] };
+  const ctx = { ...context, actor_id: operator.id, surface: "facility", role: operator.role, permissions: operator.permissions, home_id: null };
+  const runFacility = (message) => orchestratorModule.conversationOrchestrator.run({
+    actor: operator, oisContext: ctx, input: { message, surface: "facility", estate_id: operator.estate_id, home_id: null, context: ctx },
+  });
+  const makeRequest = (i, title, status, estate_id = "estate-1") => ({ id: `job-${i}`, title, status, estate_id, home_id: "home-1", priority: "medium", created_at: now.toISOString() });
+  fakeSupabase.db.maintenance_requests = [
+    makeRequest(1, "Bathroom fan completed", "VERIFIED"),
+    makeRequest(2, "Kitchen sink closed", "closed"),
+    makeRequest(3, "Duplicate work cancelled", "cancelled"),
+    makeRequest(4, "Open lift work", "open"),
+    makeRequest(5, "Assigned plumbing work", "assigned"),
+    makeRequest(6, "Accepted electrical work", "accepted"),
+    makeRequest(7, "In-progress repainting", "in_progress"),
+    makeRequest(8, "Foreign estate work", "open", "estate-2"),
+  ];
+  fakeSupabase.db.facility_incidents = [{ id: "incident-1", title: "Investigating an alarm", status: "investigating", estate_id: "estate-1" }, { id: "incident-2", title: "Closed perimeter alert", status: "closed", estate_id: "estate-1" }];
+  for (const prompt of ["What needs attention today?", "What operational information can you verify about this facility right now?"]) {
+    const response = await runFacility(prompt);
+    assert.equal(response.execution.orchestrator_v2.capability_key, "facility.overview.read", prompt);
+    assert.match(response.answer, /4 unresolved maintenance requests/i);
+    assert.match(response.answer, /1 unresolved security incident/i);
+    assert.match(response.answer, /Open lift work/i);
+    assert.doesNotMatch(response.answer, /Bathroom fan|Kitchen sink|Duplicate work|Foreign estate|Closed perimeter/i);
+  }
+  const maintenance = await runFacility("Show current maintenance requests.");
+  assert.match(maintenance.answer, /7 maintenance requests are on record, 4 still unresolved/i);
+  fakeSupabase.db.maintenance_requests = Array.from({ length: 55 }, (_, i) => makeRequest(i, `Capped work ${i}`, i % 2 ? "open" : "unknown"));
+  const limited = await runFacility("What needs attention today?");
+  assert.match(limited.answer, /25 unresolved maintenance requests among the latest 50 records reviewed/i);
+  const originalFrom = supabaseModule.supabaseAdmin.from;
+  supabaseModule.supabaseAdmin.from = (table) => {
+    if (table === "facility_incidents") throw new Error("simulated unavailable incident source");
+    return originalFrom(table);
+  };
+  try {
+    const partial = await runFacility("What needs attention today?");
+    assert.match(partial.answer, /Security incidents: evidence unavailable/i);
+    assert.doesNotMatch(partial.answer, /0 unresolved security incidents/i);
+  } finally {
+    supabaseModule.supabaseAdmin.from = originalFrom;
+    fakeSupabase.db.maintenance_requests = [];
+    fakeSupabase.db.facility_incidents = [];
+  }
+});
+
 await check("maintenance capability answers directly for another domain", async () => {
   // This assertion predates the maintenance direct-evidence pass (ca170bd),
   // which converted maintenance.requests.read from a declared/"implemented"

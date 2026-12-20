@@ -17,7 +17,7 @@ import { buildDeviceFailureHistoryAnswer, buildDeviceDiagnosisAnswer, buildDevic
 import { loadWalletTransactionFacts, loadWalletBalanceFacts } from "../domains/wallet/walletEvidence";
 import { loadUtilitySpendingFacts, loadServiceAccountFacts, loadUtilityTariffFacts, loadUtilityPurchaseFacts, UTILITY_SERVICE_KEYS } from "../domains/utilities/utilityEvidence";
 import { buildUtilitySpendingAnswer, buildUtilityActiveAnswer, buildElectricityAccountAnswer, buildUtilityTariffAnswer, buildUtilityPurchasesAnswer } from "../domains/utilities/utilityConversationAnswers";
-import { loadMaintenanceRequestFacts } from "../domains/maintenance/maintenanceEvidence";
+import { isUnresolvedMaintenanceStatus, loadMaintenanceRequestFacts } from "../domains/maintenance/maintenanceEvidence";
 import { loadVisitorAccessFacts, requestsPendingVisitorAccess } from "../domains/visitors/visitorEvidence";
 import { selectMaintenanceDetailFact, buildMaintenanceDetailAnswer, buildMaintenanceRequestsAnswer, buildOpenMaintenanceRequestsAnswer, buildVisitorAccessAnswer, buildWalletBalanceAnswer } from "../presentation/conversationAnswerPresentation";
 import { loadSecurityIncidentFacts } from "../domains/security/securityEvidence";
@@ -562,8 +562,11 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       permissions: ["maintenance.read", "security.read"],
       scopeRequirements: estateScope,
       evidenceRequirements: [readRequirement("maintenance", "maintenance_request"), readRequirement("security", "security_incident")],
-      supports: (frame) => /\b(?:estate|building|what needs attention|anything wrong|(?:i should|should i) deal with|what needs my attention)\b/i.test(frame.normalizedText)
-        && /\b(?:happening|overview|status|wrong|attention|issues?|deal with)\b/i.test(frame.normalizedText),
+      supports: (frame) => !frame.mutationIntent && (
+        (/\b(?:estate|building|what needs attention|anything wrong|(?:i should|should i) deal with|what needs my attention)\b/i.test(frame.normalizedText)
+          && /\b(?:happening|overview|status|wrong|attention|issues?|deal with)\b/i.test(frame.normalizedText))
+        || /^(?:oyi[,:]?\s+)?(?:please\s+)?what (?:operational information can you verify|can you verify) about (?:this|the|my|our) (?:facility|estate)(?: right now)?[?.!]*$/i.test(frame.normalizedText)
+      ),
       collect: async (context) => {
         const contract = requestContract(context);
         const [maintenance, incidents] = await Promise.all([
@@ -574,13 +577,27 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       },
       answer: (_context, evidence) => {
         const facts = factsFromEvidence(evidence);
-        const unavailable = facts.filter((fact) => fact.truth_state === "unavailable").map((fact) => fact.domain);
-        const open = facts.filter((fact) => fact.truth_state === "confirmed" && !/^(?:resolved|closed|completed)$/i.test(text(recordOf(fact.value).status)));
-        const maintenance = open.filter((fact) => fact.domain === "maintenance");
-        const incidents = open.filter((fact) => fact.domain === "security");
-        const detail = open.slice(0, 3).map((fact) => fact.statement).join(" ");
-        const answer = `From the available maintenance and security records: ${maintenance.length} open maintenance request${maintenance.length === 1 ? "" : "s"} and ${incidents.length} open security incident${incidents.length === 1 ? "" : "s"}.${detail ? ` Priority items: ${detail}` : ""}${unavailable.length ? ` ${Array.from(new Set(unavailable)).join(" and ")} evidence is unavailable; this is not a complete estate-health verdict.` : " This covers those two sources only, not every estate system."}`;
-        return { status: unavailable.length ? "unavailable" : open.length ? "answered" : "empty", answer, presentation_policy: resultPresentation("list") };
+        const unresolved: IntelligenceFact[] = [];
+        const unavailable: string[] = [];
+        const sourceReadouts = (["maintenance", "security"] as const).map((domain) => {
+          const source = facts.filter((fact) => fact.domain === domain);
+          if (source.some((fact) => fact.truth_state === "unavailable")) {
+            unavailable.push(domain);
+            return `${domain === "maintenance" ? "Maintenance requests" : "Security incidents"}: evidence unavailable.`;
+          }
+          const confirmed = source.filter((fact) => fact.truth_state === "confirmed");
+          const actionable = confirmed.filter((fact) => {
+            const status = recordOf(fact.value).status;
+            return domain === "maintenance" ? isUnresolvedMaintenanceStatus(status) : /^(?:open|acknowledged|assigned|investigating)$/i.test(text(status));
+          });
+          unresolved.push(...actionable);
+          const label = domain === "maintenance" ? "maintenance request" : "security incident";
+          const bound = confirmed.length >= 50 ? " among the latest 50 records reviewed" : "";
+          return `${actionable.length} unresolved ${label}${actionable.length === 1 ? "" : "s"}${bound}.`;
+        });
+        const detail = unresolved.slice(0, 3).map((fact) => fact.statement).join(" ");
+        const answer = `${sourceReadouts.join(" ")}${detail ? ` Items to review: ${detail}` : ""} This covers maintenance and security records only, not every estate system.`;
+        return { status: unavailable.length ? "unavailable" : unresolved.length ? "answered" : "empty", answer, presentation_policy: resultPresentation("list") };
       },
       primary: "list",
     }),
