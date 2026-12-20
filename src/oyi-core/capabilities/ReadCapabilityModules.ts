@@ -1,3 +1,7 @@
+import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
+import { buildFacilityOperationalReportAnswer, loadFacilityOperationalReport } from "../domains/reports/facilityOperationalReport";
+import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
+import { buildFacilityAutomationInventoryAnswer, loadFacilityAutomationInventory } from "../domains/automations/facilityAutomationRead";
 import { consumerElectricityRead, isMaintenanceOpenSelectionQuestion } from "../interpretation/consumerStatusQuestions";
 import { facilityContactIds } from "../../controllers/messagesController";
 import { namedConversationRead } from "../interpretation/SemanticFrameParser";
@@ -1091,6 +1095,22 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       primary: "list",
     }),
     readModule({
+      key: "facility.automations.list.read",
+      domain: "automations",
+      operations: ["list", "inspect", "inform"],
+      supportedSurfaces: ["facility"],
+      permissions: ["devices.read"],
+      scopeRequirements: estateScope,
+      evidenceRequirements: [readRequirement("automations", "facility_automation_rule")],
+      supports: (frame) => !frame.mutationIntent && Boolean(facilityAutomationInventoryIntent(frame.normalizedText)),
+      collect: async (context) => (await loadFacilityAutomationInventory(context)).map(evidenceFromFact),
+      answer: (context, evidence) => ({
+        ...buildFacilityAutomationInventoryAnswer(factsFromEvidence(evidence), facilityAutomationInventoryIntent(context.resolvedTurn.semantic_frame.normalizedText) ?? "all"),
+        presentation_policy: resultPresentation("list"),
+      }),
+      primary: "list",
+    }),
+    readModule({
       key: "automations.list.read",
       domain: "automations",
       operations: ["list", "inspect"],
@@ -1138,6 +1158,21 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
         return { status: facts.length ? "answered" : "empty", answer: buildAutomationRunsAnswer(facts), presentation_policy: resultPresentation("list") };
       },
       primary: "list",
+    }),
+    readModule({
+      key: "facility.reports.operational.read",
+      domain: "reports",
+      operations: ["summarize"],
+      supportedSurfaces: ["facility"],
+      permissions: ["support.read"],
+      scopeRequirements: estateScope,
+      evidenceRequirements: [readRequirement("reports", "facility_period_count")],
+      supports: (frame) => !frame.mutationIntent && frame.domain === "reports" && Boolean(facilityOperationalReportIntent(frame.normalizedText)),
+      collect: async (context) => (await loadFacilityOperationalReport(context)).map(evidenceFromFact),
+      answer: (_context, evidence) => ({
+        ...buildFacilityOperationalReportAnswer(factsFromEvidence(evidence)),
+        presentation_policy: resultPresentation("text"),
+      }),
     }),
     declaredModule({ key: "reports.period_summary.read", domain: "reports", operations: ["summarize", "inspect"], supportedSurfaces: ["consumer", "facility"], status: "shadow", permissions: [], evidence: [readRequirement("reports", "cross_domain_summary")] }),
     // home.summary.read / rooms.inventory.read were declared/shadow stubs —

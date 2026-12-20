@@ -1,3 +1,6 @@
+import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
+import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
+import { buildFacilityOccupancyCapability } from "../capabilities/FacilityOccupancyCapability";
 import { utilityTelemetryUnavailable } from "../interpretation/utilityTelemetryIntent";
 import { factsFromEvidence } from "../capabilities/ReadCapabilityModules";
 import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp, maintenanceContextSubject, resolveMaintenanceContextSubject } from "../domains/maintenance/maintenanceTargetResolver";
@@ -25,6 +28,8 @@ import { buildCapabilityAdvertisingResult } from "../capabilities/CapabilityAdve
 import { capabilityDomainResultToConversationResponse } from "../capabilities/CapabilityResponseAdapter";
 import { buildDeviceActionCapabilities, continueDeviceActionWorkflow } from "../capabilities/DeviceActionCapabilityModules";
 import { buildPhaseBReadCapabilities, resultPresentation } from "../capabilities/ReadCapabilityModules";
+import { buildFacilityAssetInventoryCapability } from "../capabilities/FacilityAssetInventoryCapability";
+import { buildFacilityUnreadNotificationsCapability, isFacilityUnreadNotificationRead } from "../capabilities/FacilityUnreadNotificationsCapability";
 import { buildCombinedUnreadCountsCapability } from "../capabilities/CombinedUnreadCountsCapability";
 import { buildOfficeInternalReadCapabilities, buildPublicCorporateReadCapabilities, taskBatchContextSlot, officeSnapshot } from "../capabilities/OfficeCorporateCapabilityModules";
 import { buildOfficeActionCapabilities } from "../capabilities/OfficeActionCapabilityModules";
@@ -150,6 +155,9 @@ export function ensureRegistered() {
   capabilityRegistry.register(buildCommunityPublishCapability());
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildCombinedUnreadCountsCapability());
+  capabilityRegistry.register(buildFacilityUnreadNotificationsCapability());
+  capabilityRegistry.register(buildFacilityOccupancyCapability());
+  capabilityRegistry.register(buildFacilityAssetInventoryCapability());
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildMaintenanceAppointmentCapability());
   capabilityRegistry.register(buildNotificationAckCapability());
@@ -3663,6 +3671,14 @@ export class ConversationOrchestrator {
     const frame = namedSchedule ? { ...parsedFrame, domain: "automations" as const, operation: "automation.create" as const, mutationIntent: true, references: [], primaryEntity: null } : planReview ? { ...parsedFrame, domain: "office_development" as const, operation: "plan.review" as const, mutationIntent: false, references: [], primaryEntity: null }
       : automationSuggestion ? { ...parsedFrame, domain: "automations" as const, operation: "automation.suggest" as any, mutationIntent: false, references: [], primaryEntity: null }
       : memoryRecall ? { ...parsedFrame, domain: "global" as const, operation: "memory.recall" as const, mutationIntent: false, references: [], primaryEntity: null } : parsedFrame;
+    // Explicit workspace reads are not answers to a pending action’s clarification.
+    // Keep the stored workflow untouched and resolve the read under its own authority.
+    const facilityWorkspaceRead = context.input.surface === "facility" && !frame.mutationIntent && (
+      frame.operation === "facility.occupancy" || frame.operation === "facility.assets.inventory" ||
+      isFacilityUnreadNotificationRead(frame) ||
+      (frame.domain === "automations" && Boolean(facilityAutomationInventoryIntent(frame.normalizedText))) ||
+      (frame.domain === "reports" && Boolean(facilityOperationalReportIntent(frame.normalizedText)))
+    );
     const tracer = new ConversationTracer({
       requestId: String((context.input.context as any)?.request_id || "") || undefined,
       correlationId: String((context.input.context as any)?.correlation_id || "") || undefined,
@@ -3729,7 +3745,7 @@ export class ConversationOrchestrator {
       oisContext: context.oisContext,
       request: context.input,
       frame,
-      activeWorkflowId: namedSchedule ? null : activeWorkflow?.workflow_id || null,
+      activeWorkflowId: namedSchedule || facilityWorkspaceRead ? null : activeWorkflow?.workflow_id || null,
       requestId: tracer.requestId,
       correlationId: tracer.correlationId,
       runtimeId: tracer.runtimeId,
@@ -3781,7 +3797,7 @@ export class ConversationOrchestrator {
       tracer.finish({ thread_id: guardedResponse.thread_id || null, response_state: guardedResponse.persistence_saved === false ? "unsaved" : "returned" });
       return guardedResponse;
     }
-    if (activeWorkflow && !namedSchedule) {
+    if (activeWorkflow && !namedSchedule && !facilityWorkspaceRead) {
       const workflowCapability = capabilityRegistry.get(activeWorkflow.capability_key);
       if (workflowCapability) {
         let continuation: DomainResult | null = null;
@@ -4022,7 +4038,7 @@ export class ConversationOrchestrator {
     // an ordinal/pronoun/temporal follow-up against the previous turn's
     // result set is tried next, before falling through to fresh semantic
     // routing. Returns null (never throws) when there's nothing to resolve.
-    const followUpResponse = namedSchedule || frame.operation === "communications.unread_counts" ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
+    const followUpResponse = namedSchedule || frame.operation === "communications.unread_counts" || facilityWorkspaceRead ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
       logger.warn("oyi_followup_resolution_failed", {
         request_id: tracer.requestId,
         correlation_id: tracer.correlationId,

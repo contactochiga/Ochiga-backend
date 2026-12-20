@@ -1,3 +1,6 @@
+import { facilityOccupancyIntent } from "./facilityOccupancyIntent";
+import { facilityOperationalReportIntent } from "./facilityOperationalReportIntent";
+import { facilityAutomationInventoryIntent } from "./facilityAutomationInventoryIntent";
 import { consumerElectricityRead, isMaintenanceIssueStatusQuestion, isMaintenanceOpenSelectionQuestion } from "./consumerStatusQuestions";
 import { consumerTimedPowerRequest, implicitRecurringRoomLighting } from "../../services/consumerAutomationProposal";
 import { communityPublishIntent, parseCommunityInteraction } from "./communityMutation";
@@ -155,6 +158,7 @@ export function parseSemanticFrame(rawText: unknown, surface?: string): Semantic
   const inboxRead = !isBusinessDomain(normalized.domain) && !normalized.mutation_intent &&
     !/\b(?:and then|and\s+(?:turn|switch|send|delete|mark|unlock|open|close|enable|disable|approve)|send|delete|dismiss|acknowledge|mark|reply|turn|switch|unlock|enable|disable|approve|cancel)\b/i.test(inboxText) &&
     /^(?:show|list|check|what|which|how many|do i have|have i received|any|summari[sz]e)\b/i.test(inboxText);
+  const facilityAssets = surface === "facility" && !isBusinessDomain(normalized.domain) && !normalized.mutation_intent && /^(?:show(?: me)?|list|check) +(?:(?:the|our|my) +)?(?:current +)?(?:facility +)?(?:asset inventory|registered facility assets|registered assets)(?: +(?:for|in) +(?:this|the active) +(?:estate|facility))?[?.!]?$/i.test(inboxText.replace(/\s+/g, " "));
   const combinedUnreadCount = consumerRead && isCombinedUnreadCount(inboxText);
   const inboxDomain: OyiDomain | null = (combinedUnreadCount || inboxRead && /\bnotifications?\b/i.test(inboxText)) ? "notifications" :
     inboxRead && (namedConversationRead(inboxText) || /\b(?:(?:unread|new|recent|latest) messages?|messages? (?:are )?(?:unread|new))\b/i.test(inboxText)) ? "messages" : null;
@@ -167,11 +171,15 @@ export function parseSemanticFrame(rawText: unknown, surface?: string): Semantic
   const statusTarget = !contextualReply && !isBusinessDomain(normalized.domain) && !sceneOperation && !automationOperation && !maintenance && !electricityRead ? explicitDeviceStatusQuestion(normalized.raw_text) : null;
   const telemetry = !isBusinessDomain(normalized.domain) ? utilityTelemetryIntent(normalized.raw_text) : null;
   const activeUtilityAccounts = normalized.domain === "utilities" && !normalized.mutation_intent && activeUtilityAccountsRead(normalized.normalized_text);
+  // Generic "status" otherwise becomes device.status before domain routing.
+  const facilityAutomationRead = surface === "facility" && !normalized.mutation_intent && !isBusinessDomain(normalized.domain) && Boolean(facilityAutomationInventoryIntent(normalized.normalized_text));
+  const facilityReportRead = surface === "facility" && !normalized.mutation_intent && !isBusinessDomain(normalized.domain) && Boolean(facilityOperationalReportIntent(normalized.normalized_text));
+  const facilityOccupancy = surface === "facility" && !normalized.mutation_intent && facilityOccupancyIntent(normalized.raw_text);
   const communityInteraction=parseCommunityInteraction(normalized.raw_text);
   const communityPublish=communityPublishIntent(normalized.raw_text);
-  const operation = communityPublish ? "community.post.create" : communityInteraction ? communityInteraction.operation : visitorDecision ? visitorDecision.operation : visitorCreate ? "visitor.create" : statusTarget ? "device.status" : messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : combinedUnreadCount ? "communications.unread_counts" : inboxDomain ? "list" : integrationRead ? "integrations.status" : (electricityRead || activeUtilityAccounts) ? "utilities.active" : maintenanceDetail ? "inspect" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : telemetry || operationFor(normalized.normalized_text, normalized.operation)));
-  const domain = communityPublish || communityInteraction ? "community" : visitorCreate || visitorDecision ? "visitors" : statusTarget ? "devices" : messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : sceneOperation ? "scenes" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
-  const primaryEntity: SemanticEntity | null = statusTarget ? {type:"device",text:statusTarget,normalizedText:statusTarget.toLowerCase(),confidence:0.95} : entityFor(normalized.normalized_text, domain);
+  const operation = communityPublish ? "community.post.create" : communityInteraction ? communityInteraction.operation : visitorDecision ? visitorDecision.operation : visitorCreate ? "visitor.create" : facilityReportRead ? "summarize" : facilityOccupancy ? "facility.occupancy" : facilityAutomationRead ? (normalized.operation === "list" ? "list" : "inspect") : facilityAssets ? "facility.assets.inventory" : statusTarget ? "device.status" : messageSend ? "messages.send" : notificationAck ? "notifications.acknowledge" : combinedUnreadCount ? "communications.unread_counts" : inboxDomain ? "list" : integrationRead ? "integrations.status" : (electricityRead || activeUtilityAccounts) ? "utilities.active" : maintenanceDetail ? "inspect" : sceneOperation || automationOperation || (suggestAutomation ? "automation.suggest" : appointmentInstruction || (maintenance ? normalized.operation as SemanticOperation : telemetry || operationFor(normalized.normalized_text, normalized.operation)));
+  const domain = communityPublish || communityInteraction ? "community" : visitorCreate || visitorDecision ? "visitors" : facilityReportRead ? "reports" : facilityOccupancy ? "global" : facilityAutomationRead ? "automations" : facilityAssets ? "devices" : statusTarget ? "devices" : messageSend ? "messages" : notificationAck ? "notifications" : inboxDomain || (integrationRead ? "devices" : sceneOperation ? "scenes" : (automationOperation || suggestAutomation) ? "automations" : maintenance ? "maintenance" : domainFor(normalized.normalized_text, normalized.domain, operation));
+  const primaryEntity: SemanticEntity | null = !facilityAssets && !facilityReportRead && !facilityOccupancy && !facilityAutomationRead && statusTarget ? {type:"device",text:statusTarget,normalizedText:statusTarget.toLowerCase(),confidence:0.95} : entityFor(normalized.normalized_text, domain);
   const constraints = constraintsFor(normalized.normalized_text, domain);
   return {
     rawText: normalized.raw_text,
