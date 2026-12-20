@@ -25,6 +25,7 @@ import { buildCapabilityAdvertisingResult } from "../capabilities/CapabilityAdve
 import { capabilityDomainResultToConversationResponse } from "../capabilities/CapabilityResponseAdapter";
 import { buildDeviceActionCapabilities, continueDeviceActionWorkflow } from "../capabilities/DeviceActionCapabilityModules";
 import { buildPhaseBReadCapabilities, resultPresentation } from "../capabilities/ReadCapabilityModules";
+import { buildFacilityUnreadNotificationsCapability, isFacilityUnreadNotificationRead } from "../capabilities/FacilityUnreadNotificationsCapability";
 import { buildCombinedUnreadCountsCapability } from "../capabilities/CombinedUnreadCountsCapability";
 import { buildOfficeInternalReadCapabilities, buildPublicCorporateReadCapabilities, taskBatchContextSlot, officeSnapshot } from "../capabilities/OfficeCorporateCapabilityModules";
 import { buildOfficeActionCapabilities } from "../capabilities/OfficeActionCapabilityModules";
@@ -150,6 +151,7 @@ export function ensureRegistered() {
   capabilityRegistry.register(buildCommunityPublishCapability());
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildCombinedUnreadCountsCapability());
+  capabilityRegistry.register(buildFacilityUnreadNotificationsCapability());
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildMaintenanceAppointmentCapability());
   capabilityRegistry.register(buildNotificationAckCapability());
@@ -4022,7 +4024,7 @@ export class ConversationOrchestrator {
     // an ordinal/pronoun/temporal follow-up against the previous turn's
     // result set is tried next, before falling through to fresh semantic
     // routing. Returns null (never throws) when there's nothing to resolve.
-    const followUpResponse = namedSchedule || frame.operation === "communications.unread_counts" ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
+    const followUpResponse = namedSchedule || frame.operation === "communications.unread_counts" || (context.input.surface === "facility" && isFacilityUnreadNotificationRead(frame)) ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
       logger.warn("oyi_followup_resolution_failed", {
         request_id: tracer.requestId,
         correlation_id: tracer.correlationId,
