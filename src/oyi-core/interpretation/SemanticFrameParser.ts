@@ -1,6 +1,7 @@
 import { facilityOccupancyIntent } from "./facilityOccupancyIntent";
 import { facilityOperationalReportIntent } from "./facilityOperationalReportIntent";
 import { facilityAutomationInventoryIntent } from "./facilityAutomationInventoryIntent";
+import { facilityAutomationApprovalsIntent } from "./facilityAutomationApprovalsIntent";
 import { consumerElectricityRead, isMaintenanceIssueStatusQuestion, isMaintenanceOpenSelectionQuestion } from "./consumerStatusQuestions";
 import { consumerTimedPowerRequest, implicitRecurringRoomLighting } from "../../services/consumerAutomationProposal";
 import { communityPublishIntent, parseCommunityInteraction } from "./communityMutation";
@@ -172,7 +173,7 @@ export function parseSemanticFrame(rawText: unknown, surface?: string): Semantic
   const telemetry = !isBusinessDomain(normalized.domain) ? utilityTelemetryIntent(normalized.raw_text) : null;
   const activeUtilityAccounts = normalized.domain === "utilities" && !normalized.mutation_intent && activeUtilityAccountsRead(normalized.normalized_text);
   // Generic "status" otherwise becomes device.status before domain routing.
-  const facilityAutomationRead = surface === "facility" && !normalized.mutation_intent && !isBusinessDomain(normalized.domain) && Boolean(facilityAutomationInventoryIntent(normalized.normalized_text));
+  const facilityAutomationRead = surface === "facility" && !normalized.mutation_intent && !isBusinessDomain(normalized.domain) && (Boolean(facilityAutomationInventoryIntent(normalized.normalized_text)) || facilityAutomationApprovalsIntent(normalized.normalized_text));
   const facilityReportRead = surface === "facility" && !normalized.mutation_intent && !isBusinessDomain(normalized.domain) && Boolean(facilityOperationalReportIntent(normalized.normalized_text));
   const facilityOccupancy = surface === "facility" && !normalized.mutation_intent && facilityOccupancyIntent(normalized.raw_text);
   const communityInteraction=parseCommunityInteraction(normalized.raw_text);

@@ -162,6 +162,30 @@ function fakeFrom(table) {
 const originalFrom = supabaseModule.supabaseAdmin.from.bind(supabaseModule.supabaseAdmin);
 supabaseModule.supabaseAdmin.from = fakeFrom;
 
+// Use fixture storage for the real runtime's durable persistence boundary.
+const originalRpc = supabaseModule.supabaseAdmin.rpc;
+const registeredSignals = [];
+supabaseModule.supabaseAdmin.rpc = async (name, args) => {
+  if (name === "oyi_register_materialization") {
+    registeredSignals.push(args);
+    const rows = genericTables.get("operational_signals") || [];
+    const row = { ...args.p_signal, id: "fixture-signal-1", materialization: { state: "pending", claim_token: "fixture-claim" } };
+    rows.push(row);
+    genericTables.set("operational_signals", rows);
+    return { data: { signal_id: row.id, state: "pending" }, error: null };
+  }
+  if (name === "oyi_claim_materialization") {
+    return { data: (genericTables.get("operational_signals") || []).filter((r) => r.id === args.p_signal_id && r.materialization.state === "pending"), error: null };
+  }
+  if (name === "oyi_complete_materialization") {
+    const row = (genericTables.get("operational_signals") || []).find((r) => r.id === args.p_signal_id && r.materialization.claim_token === args.p_token);
+    if (!row) throw new Error("invalid fixture materialization claim");
+    row.materialization.state = "materialized";
+    return { data: { complete: true }, error: null };
+  }
+  throw new Error("Unexpected fixture RPC: " + name);
+};
+
 const cameraCanonicalSignalModule = await import(path.join(root, "dist/oyi-core/domains/camera/cameraCanonicalSignal.js"));
 const { classifyCameraHealthTransition, submitCameraDetectionCanonicalSignal, submitCameraHealthCanonicalSignal } = cameraCanonicalSignalModule;
 const cameraDetectionServiceModule = await import(path.join(root, "dist/modules/cameras/cameraDetection.service.js"));
@@ -500,6 +524,9 @@ await check("golden journey: typed camera security event still reaches real Core
   });
 
   need(!!envelope, "the real Core runtime must return a non-null envelope");
+  need(registeredSignals.length === 1, "camera signal must register one materialization");
+  need(registeredSignals[0].p_signal.estate_id === ESTATE_ID, "registered signal must retain estate scope");
+  need(envelope.materialization.materializationComplete, "the fixture claim must complete");
   need(envelope.receipt.accepted === true, "the signal must be accepted by Core's real runtime");
   need(envelope.operational_signal.estateId === ESTATE_ID, "the estate scope must reach real Core awareness");
   need(envelope.operational_signal.unitId === HOME_ID, "the home scope must reach real Core awareness");
@@ -524,6 +551,7 @@ await check("structural: cameraCanonicalSignal.ts never imports NotificationServ
 });
 
 supabaseModule.supabaseAdmin.from = originalFrom;
+supabaseModule.supabaseAdmin.rpc = originalRpc;
 
 if (failures.length) {
   console.error(`FAIL oyi-camera-intelligence-convergence-smoke (${failures.length} failure(s)):`);

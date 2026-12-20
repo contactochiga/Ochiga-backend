@@ -3,7 +3,7 @@ import type {
   IntelligenceFact,
   OperationalObject,
 } from "../../contracts/canonicalConversation";
-import type { IntelligenceRequestContract } from "../../interpretation/conversationIntentRouting";
+import { maintenanceAppointmentInstruction, type IntelligenceRequestContract } from "../../interpretation/conversationIntentRouting";
 
 export type ReportEvidenceLoaders = {
   loadRecentChangeFacts: (
@@ -24,6 +24,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 }
 
 export function isBroadReportRequest(message: string, currentTurnDomain?: string | null) {
+  if (maintenanceAppointmentInstruction(message)) return false;
   const lower = text(message).toLowerCase();
   if (/\breport\b[\s\S]{0,24}\b(problem|issue|fault|repair|broken|not working)\b/i.test(lower)) return false;
   if (!/\b(report|analytics?|trend|compare|comparison|summary|performance)\b/i.test(lower)) return false;

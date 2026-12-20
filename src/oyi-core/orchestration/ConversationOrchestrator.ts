@@ -1,4 +1,5 @@
 import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
+import { facilityAutomationApprovalsIntent } from "../interpretation/facilityAutomationApprovalsIntent";
 import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
 import { buildFacilityOccupancyCapability } from "../capabilities/FacilityOccupancyCapability";
 import { utilityTelemetryUnavailable } from "../interpretation/utilityTelemetryIntent";
@@ -3676,7 +3677,7 @@ export class ConversationOrchestrator {
     const facilityWorkspaceRead = context.input.surface === "facility" && !frame.mutationIntent && (
       frame.operation === "facility.occupancy" || frame.operation === "facility.assets.inventory" ||
       isFacilityUnreadNotificationRead(frame) ||
-      (frame.domain === "automations" && Boolean(facilityAutomationInventoryIntent(frame.normalizedText))) ||
+      (frame.domain === "automations" && (Boolean(facilityAutomationInventoryIntent(frame.normalizedText)) || facilityAutomationApprovalsIntent(frame.normalizedText))) ||
       (frame.domain === "reports" && Boolean(facilityOperationalReportIntent(frame.normalizedText)))
     );
     const tracer = new ConversationTracer({

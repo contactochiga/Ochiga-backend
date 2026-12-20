@@ -36,14 +36,15 @@ const failures = [];
 // 1. notification.notify is real, registered, and reuses NotificationService.
 if (!registry.includes('{ id: "notification.notify", domain: "notifications", confirmation_required: true, available: true }')) fail(failures, "notification.notify not registered as available in EXECUTION_REGISTRY");
 if (!registry.includes('await import("../services/NotificationService")')) fail(failures, "notification.notify branch does not reuse the real NotificationService");
-if (!registry.includes('action.id !== "notification.notify"')) fail(failures, "entity_id guard was not relaxed for notification.notify");
+if (!/const ENTITY_LESS_ACTIONS = \[[^\]]*"notification\.notify"[^\]]*\]/.test(registry) || !registry.includes('!input.entity_id && !ENTITY_LESS_ACTIONS.includes(action.id)')) fail(failures, "entity_id guard was not relaxed for notification.notify");
 if (!registry.includes("NotificationService.sendToRole") || !registry.includes("NotificationService.sendToEstate") || !registry.includes("NotificationService.sendToUser") || !registry.includes("NotificationService.sendToHome")) fail(failures, "notification.notify does not cover all four real NotificationService send targets");
 if (!scenes.includes('"notification.notify",')) fail(failures, "notification.notify missing from FACILITY_REGISTERED_ACTION_IDS");
 
 // 2. Governance gating: every registered_action run is policy-checked
 // before executeRegisteredActionBatch is ever called.
 const executeFnIndex = scenes.indexOf("export async function executeConsumerAutomation");
-const executeFnBody = scenes.slice(executeFnIndex, executeFnIndex + 12000);
+const registeredActionDispatch = scenes.indexOf("results = await executeRegisteredActionBatch({", executeFnIndex);
+const executeFnBody = scenes.slice(executeFnIndex, registeredActionDispatch + 100);
 if (!executeFnBody.includes("resolveAutomationPolicy({ estateId: automation.estate_id, actorRole: null, actionId })")) fail(failures, "executeConsumerAutomation does not resolve policy for registered_action items");
 if (!executeFnBody.includes('resolution.executionLevel !== "auto_allowed"') && !executeFnBody.includes('!== "auto_allowed"')) fail(failures, "executeConsumerAutomation does not gate on execution level before executing");
 if (!executeFnBody.includes("proposeAutomationApproval({")) fail(failures, "executeConsumerAutomation does not create an approval for approval_required actions instead of executing them");
