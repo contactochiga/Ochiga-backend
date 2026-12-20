@@ -200,6 +200,43 @@ await check("active utility capability is enabled and answers directly (Programm
   assert.match(response.answer, /do not see any registered utility accounts/i);
 });
 
+await check("active utility account wording uses scoped read evidence on Facility and Consumer", async () => {
+  const operator = { id: "ops-1", role: "facility_manager", estate_id: "estate-1", permissions: ["utilities.read"] };
+  const seed = (estate_id, home_id, service_key) => ({ estate_id, home_id, service_key, enabled: true, linked: true, status: "active", updated_at: now.toISOString() });
+  fakeSupabase.db.home_service_assignments = [
+    seed("estate-1", "home-1", "utility_token"),
+    seed("estate-1", "home-2", "water_service"),
+    seed("estate-2", "home-3", "gas_service"),
+  ];
+  fakeSupabase.db.home_service_accounts = [...fakeSupabase.db.home_service_assignments];
+  const evidence = async (actor, surface, message) => {
+    const ctx = { ...context, actor_id: actor.id, surface, role: actor.role, permissions: actor.permissions, home_id: actor.home_id || null };
+    return orchestratorModule.conversationOrchestrator.run({
+      actor, oisContext: ctx, input: { message, surface, estate_id: actor.estate_id, home_id: ctx.home_id, context: ctx },
+    });
+  };
+  const outputs = await Promise.all([
+    evidence(operator, "facility", "Show active utility accounts"),
+    evidence(operator, "facility", "Which utilities are active?"),
+    evidence(resident, "consumer", "Show active utility accounts"),
+  ]);
+  for (const response of outputs) {
+    assert.equal(response.execution.orchestrator_v2.capability_key, "utilities.active.read");
+    assert.equal(response.execution.orchestrator_v2.capability_rollout_status, "enabled");
+    assert.doesNotMatch(response.answer, /gas_service/);
+  }
+  assert.equal(outputs[0].answer, outputs[1].answer);
+  assert.match(outputs[0].answer, /2 of 2 registered utilities are active/i);
+  assert.match(outputs[2].answer, /1 of 1 registered utilities are active/i);
+  assert.doesNotMatch(outputs[2].answer, /water_service/);
+  for (const prompt of ["Pay my active utility account", "Buy electricity for my active utility account", "Show active utility accounts and pay the first bill"]) {
+    const frame = parser.parseSemanticFrame(prompt, "facility");
+    assert.equal(frame.mutationIntent, true, prompt);
+    assert.notEqual(frame.operation, "utilities.active", prompt);
+    assert.equal(registryModule.capabilityRegistry.get("utilities.active.read")?.supports(frame), false, prompt);
+  }
+});
+
 await check("maintenance capability answers directly for another domain", async () => {
   // This assertion predates the maintenance direct-evidence pass (ca170bd),
   // which converted maintenance.requests.read from a declared/"implemented"
