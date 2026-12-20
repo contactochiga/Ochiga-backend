@@ -22,10 +22,10 @@ const selection = capabilityService.resolve(ctx);
 assert.equal(selection.capability?.key, capabilityKey);
 assert.ok(selection.authority.allowed);
 assert.equal(capabilityService.resolve(context(prompt, "facility", {...actor, permissions: []})).authority.reason, "missing_permission");
-for (const phrase of ["Show my unread notifications", "Any unread notifications for this facility?"]) {
+for (const phrase of ["Show recent unread notifications.", "Show my unread notifications", "Any unread notifications for this facility?"]) {
   assert.equal(capabilityService.resolve(context(phrase)).capability?.key, capabilityKey, phrase);
 }
-for (const phrase of ["Show unread notifications and mark them read", "Show me Sara's unread notifications", "Show unread messages and notifications", "Show my unread notifications for another estate"]) {
+for (const phrase of ["Show recent unread notifications for another estate", "Show recent unread notifications and mark them read", "Show unread notifications and mark them read", "Show me Sara's unread notifications", "Show unread messages and notifications", "Show my unread notifications for another estate"]) {
   assert.notEqual(capabilityService.resolve(context(phrase)).capability?.key, capabilityKey, phrase);
 }
 assert.notEqual(capabilityService.resolve(context(prompt, "consumer")).capability?.key, capabilityKey);
