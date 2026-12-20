@@ -77,7 +77,8 @@ for (const [prompt, expected] of [
   assert.doesNotMatch(response.answer, /Other estate|Private household/);
   assert.deepEqual(response.presentation_policy.allowed_action_types, []);
 }
-for (const prompt of ["Run the automation", "Enable the automation", "Show automations and cancel the first one", "Approve automation approvals", "Show automation approvals", "Show failed automations"]) {
+assert.equal(capabilityService.resolve(callArgs("List the facility’s active automations.")).capability?.key, "facility.automations.list.read");
+for (const prompt of ["List another estate’s active automations", "List the facility’s active automations and run the first one", "Run the automation", "Enable the automation", "Show automations and cancel the first one", "Approve automation approvals", "Show automation approvals", "Show failed automations"]) {
   const resolved = capabilityService.resolve(callArgs(prompt));
   assert.notEqual(resolved.capability?.key, "facility.automations.list.read", prompt);
 }
