@@ -1,6 +1,8 @@
+import { loadFacilityAutomationApprovals } from "../domains/automations/facilityAutomationApprovalsRead";
 import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
 import { buildFacilityOperationalReportAnswer, loadFacilityOperationalReport } from "../domains/reports/facilityOperationalReport";
 import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
+import { facilityAutomationApprovalsIntent } from "../interpretation/facilityAutomationApprovalsIntent";
 import { buildFacilityAutomationInventoryAnswer, loadFacilityAutomationInventory } from "../domains/automations/facilityAutomationRead";
 import { consumerElectricityRead, isMaintenanceOpenSelectionQuestion } from "../interpretation/consumerStatusQuestions";
 import { facilityContactIds } from "../../controllers/messagesController";
@@ -1093,6 +1095,26 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
         return { status: facts.length ? "answered" : "empty", answer: buildSceneAutomationReadAnswer(facts.map((fact) => fact.value as Record<string, unknown>), "scenes"), presentation_policy: resultPresentation("list") };
       },
       primary: "list",
+    }),
+    readModule({
+      key: "facility.automations.approvals.read",
+      domain: "automations",
+      operations: ["list", "inspect", "inform"],
+      supportedSurfaces: ["facility"],
+      permissions: [], // Workspace read requires authentication and the operator's own estate, not one action permission.
+      scopeRequirements: estateScope,
+      evidenceRequirements: [readRequirement("automations", "facility_pending_automation_approvals")],
+      supports: (frame) => !frame.mutationIntent && facilityAutomationApprovalsIntent(frame.normalizedText),
+      collect: async (context) => [evidenceFromFact(await loadFacilityAutomationApprovals(context))],
+      answer: (_context, evidence) => {
+        const fact = factsFromEvidence(evidence)[0];
+        return {
+          status: !fact || fact.truth_state === "unavailable" ? "unavailable" : (fact.value as { count: number }).count === 0 ? "empty" : "answered",
+          answer: fact?.statement || "The pending Facility automation approval count is unavailable.",
+          presentation_policy: resultPresentation("text"),
+        };
+      },
+      primary: "text",
     }),
     readModule({
       key: "facility.automations.list.read",

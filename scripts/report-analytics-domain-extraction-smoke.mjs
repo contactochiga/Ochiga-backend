@@ -227,6 +227,28 @@ check("thread continuity supports comparison follow-up while cross-domain report
   assert.notEqual(maintenance.contract.target.object_type, "meter");
 });
 
+check("maintenance report format remains read-only and reporting a fault remains a maintenance draft", () => {
+  for (const surface of ["facility", "consumer"]) {
+    const request = { estate_id: "estate-1", ...(surface === "consumer" ? { home_id: "home-1" } : {}) };
+    const resolved = (message) => runtime.canonicalResolvedTurnForTest({
+      message, object: null, surface, request,
+    });
+    const report = resolved("Please list overdue maintenance as a report.");
+    assert.equal(report.resolved_turn.domain, "reports");
+    assert.equal(report.contract.intent, "report");
+
+    const list = resolved("Show all open maintenance requests.");
+    assert.equal(list.resolved_turn.domain, "maintenance");
+    assert.equal(list.contract.intent, "domain_list");
+
+    for (const message of ["Report a maintenance issue.", "Could you report that my sink is leaking?"]) {
+      const draft = resolved(message);
+      assert.equal(draft.resolved_turn.domain, "maintenance");
+      assert.equal(draft.contract.intent, "maintenance_operation");
+    }
+  }
+});
+
 check("report intent safety keeps utility actions and command retries outside reports", () => {
   const buy = runtime.canonicalResolvedTurnForTest({
     message: "Buy ₦20,000 electricity.",

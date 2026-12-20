@@ -161,13 +161,22 @@ jobs:
       - name: Consumer communication execution regression
         run: node scripts/consumer-communication-execution-regression.mjs
 
+      - name: Electricity purchase lifecycle and reconciliation regressions
+        run: |
+          node scripts/electricity-purchase-lifecycle-smoke.mjs
+          node scripts/electricity-purchase-reconciliation-regression.mjs
+
       - name: Facility workspace conversation regressions
         run: |
           node scripts/facility-unread-notifications-regression.mjs
           node scripts/facility-automation-conversation-inventory-smoke.mjs
+          node scripts/facility-pending-automation-approvals-smoke.mjs
           node scripts/facility-occupancy-conversation-smoke.mjs
           node scripts/facility-operational-report-conversation-smoke.mjs
+          node scripts/report-analytics-domain-extraction-smoke.mjs
           node scripts/facility-asset-inventory-regression.mjs
+          node scripts/cross-domain-automation-smoke.mjs
+          node scripts/oyi-camera-intelligence-convergence-smoke.mjs
 
       - name: Settings workspace guidance regression
         run: node scripts/settings-workspace-guidance-smoke.mjs

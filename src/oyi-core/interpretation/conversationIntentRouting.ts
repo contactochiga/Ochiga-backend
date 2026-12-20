@@ -274,6 +274,8 @@ export function maintenanceAppointmentInstruction(message: string) {
 
 export function domainForCurrentTurn(message: string) {
   const lower = text(message).toLowerCase();
+  // A requested report format is a read, even when its subject is maintenance.
+  if (/^(?:(?:oyi[, :]?\s+|please\s+|now\s+|(?:can|could|would) you\s+))*(?:show|list|summari[sz]e|present|give)\b[\s\S]{0,160}\b(?:in|as)\s+(?:an?\s+|the\s+)?report(?:\s+please)?[.!?]*$/i.test(lower)) return "reports";
   if (isExplicitMaintenanceTurn(message)) return "maintenance";
   if (/\breport\b[\s\S]{0,24}\b(problem|issue|fault|repair|broken|not working)\b/i.test(lower)) return "maintenance";
   if (/\b(report|analytics?|trend|trends|comparison|compare|performance summary)\b/i.test(lower)) return "reports";

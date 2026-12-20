@@ -2549,12 +2549,44 @@ export async function quoteElectricityPurchase(req: Request, res: Response) {
   }
 }
 
+function replyToRecordedElectricityPurchase(res: Response, transaction: any) {
+  const receipt = transaction.receipt || transaction.metadata?.receipt || null;
+  if (transaction.status === "completed" && receipt) {
+    return res.json({
+      ok: true, transaction, receipt, wallet_charged: true, idempotent: true,
+      message: "This electricity purchase was already recorded.",
+    });
+  }
+  if (transaction.status === "pending_provider" && transaction.metadata?.wallet_charged === false) {
+    return res.status(409).json({
+      ok: false, code: transaction.failure_code || "electricity_purchase_unavailable",
+      error: "Electricity purchase is temporarily unavailable. Your wallet has not been charged.",
+      wallet_charged: false, transaction, quote: transaction.metadata?.quote, idempotent: true,
+    });
+  }
+  return replyElectricityPurchaseUnconfirmed(res, transaction, transaction.metadata?.wallet_charged === true ? true : null, true);
+}
+
+function replyElectricityPurchaseUnconfirmed(res: Response, transaction: any, charged: true | null, idempotent: boolean) {
+  return res.status(409).json({
+    ok: false, code: "electricity_purchase_reconciliation_required",
+    error: charged === true
+      ? "Your wallet was charged, but we could not confirm your electricity receipt. Check your wallet activity or contact support before retrying."
+      : "We could not verify whether your wallet was charged or a token was issued. Check your wallet activity or contact support before retrying.",
+    wallet_charged: charged, transaction_id: transaction?.id || null,
+    reference: transaction?.receipt_reference || null, idempotent,
+  });
+}
+
 export async function confirmElectricityPurchase(req: Request, res: Response) {
   const user = req.user;
   if (!user?.id) return res.status(401).json({ ok: false, code: "service_auth_required", error: "Not authenticated" });
 
   let context: Awaited<ReturnType<typeof resolveElectricityPurchaseContext>> | null = null;
   let transaction: any = null;
+  let debitState: "not_attempted" | "uncertain" | "confirmed" = "not_attempted";
+  let durableReceipt: any = null;
+  let completedBalance: number | undefined;
   const idempotencyKey = String(req.body?.idempotency_key || req.headers["x-idempotency-key"] || "").trim() || null;
 
   try {
@@ -2570,15 +2602,7 @@ export async function confirmElectricityPurchase(req: Request, res: Response) {
       userId: String(user.id),
       idempotencyKey,
     });
-    if (existing?.id) {
-      return res.json({
-        ok: true,
-        transaction: existing,
-        receipt: existing.receipt || existing.metadata?.receipt || null,
-        idempotent: true,
-        message: "This electricity purchase was already recorded.",
-      });
-    }
+    if (existing?.id) return replyToRecordedElectricityPurchase(res, existing);
 
     const quote = buildElectricityQuote({
       amount,
@@ -2677,6 +2701,7 @@ export async function confirmElectricityPurchase(req: Request, res: Response) {
       },
     });
 
+    debitState = "uncertain";
     const debit = await debitHomeWallet({
       walletId: String(context.wallet.id),
       userId: String(user.id),
@@ -2686,6 +2711,7 @@ export async function confirmElectricityPurchase(req: Request, res: Response) {
       reason: "electricity_purchase",
     });
 
+    debitState = "confirmed";
     const testToken = quote.fulfilment.test_mode
       ? `TEST-${randomBytes(2).toString("hex").toUpperCase()}-${randomBytes(2).toString("hex").toUpperCase()}-${randomBytes(2).toString("hex").toUpperCase()}`
       : null;
@@ -2724,8 +2750,12 @@ export async function confirmElectricityPurchase(req: Request, res: Response) {
       .eq("id", transaction.id)
       .select("*")
       .single();
-    if (updateError) throw Object.assign(new Error(updateError.message), { statusCode: tableMissing(updateError) ? 503 : 500, cause: updateError });
-    transaction = completed || transaction;
+    if (updateError || !completed || completed.status !== "completed" || !(completed.receipt || completed.metadata?.receipt)) {
+      throw new Error("Unable to verify the completed electricity transaction");
+    }
+    transaction = completed;
+    durableReceipt = transaction.receipt || transaction.metadata?.receipt;
+    completedBalance = debit.balance;
 
     if (debit.transaction_id) {
       await supabaseAdmin
@@ -2817,7 +2847,19 @@ export async function confirmElectricityPurchase(req: Request, res: Response) {
         : "Electricity purchase completed.",
     });
   } catch (error: any) {
-    return serviceTransactionErrorResponse(req, res, error, "Electricity purchase is temporarily unavailable. Your wallet has not been charged.", {
+    if (durableReceipt || debitState !== "not_attempted") {
+      logger.error("electricity_purchase_after_debit_error", {
+        request_id: req.requestId || null, transaction_id: transaction?.id || null,
+        debit_state: debitState, receipt_confirmed: Boolean(durableReceipt), error,
+      });
+      // A later notification/telemetry failure cannot undo a stored receipt.
+      if (durableReceipt) return res.json({
+        ok: true, wallet_charged: true, balance: completedBalance, transaction, receipt: durableReceipt,
+        message: durableReceipt.test_mode ? "Test electricity token generated. This token is not valid for a live meter." : "Electricity purchase completed.",
+      });
+      return replyElectricityPurchaseUnconfirmed(res, transaction, debitState === "confirmed" ? true : null, false);
+    }
+    return serviceTransactionErrorResponse(req, res, error, "Electricity purchase is temporarily unavailable. Check your wallet activity before retrying.", {
       user_id: String(user.id),
       membership_id: context?.walletScope?.membershipId || (req as any).oisContext?.membership_id || null,
       estate_id: context?.estateId || (req as any).oisContext?.estate_id || null,
