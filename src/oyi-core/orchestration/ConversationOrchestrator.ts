@@ -1,3 +1,4 @@
+import { buildFacilityOccupancyCapability } from "../capabilities/FacilityOccupancyCapability";
 import { utilityTelemetryUnavailable } from "../interpretation/utilityTelemetryIntent";
 import { factsFromEvidence } from "../capabilities/ReadCapabilityModules";
 import { isMaintenanceNamedRead, isMaintenanceLifecycleFollowUp, maintenanceContextSubject, resolveMaintenanceContextSubject } from "../domains/maintenance/maintenanceTargetResolver";
@@ -152,6 +153,7 @@ export function ensureRegistered() {
   for (const capability of buildPhaseBReadCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildCombinedUnreadCountsCapability());
   capabilityRegistry.register(buildFacilityUnreadNotificationsCapability());
+  capabilityRegistry.register(buildFacilityOccupancyCapability());
   for (const capability of buildDeviceActionCapabilities()) capabilityRegistry.register(capability);
   capabilityRegistry.register(buildMaintenanceAppointmentCapability());
   capabilityRegistry.register(buildNotificationAckCapability());
@@ -4024,7 +4026,7 @@ export class ConversationOrchestrator {
     // an ordinal/pronoun/temporal follow-up against the previous turn's
     // result set is tried next, before falling through to fresh semantic
     // routing. Returns null (never throws) when there's nothing to resolve.
-    const followUpResponse = namedSchedule || frame.operation === "communications.unread_counts" || (context.input.surface === "facility" && isFacilityUnreadNotificationRead(frame)) ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
+    const followUpResponse = namedSchedule || frame.operation === "communications.unread_counts" || frame.operation === "facility.occupancy" || (context.input.surface === "facility" && isFacilityUnreadNotificationRead(frame)) ? null : await attemptFollowUpResolution(context, resolvedTurn, tracer).catch((error) => {
       logger.warn("oyi_followup_resolution_failed", {
         request_id: tracer.requestId,
         correlation_id: tracer.correlationId,

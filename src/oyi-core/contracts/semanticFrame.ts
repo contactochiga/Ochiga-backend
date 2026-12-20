@@ -20,6 +20,7 @@ export type SemanticOperation =
   | "automation.resume"
   | "automation.test"
   | "automation.delete"
+  | "facility.occupancy"
   | "communications.unread_counts"
   | "notifications.acknowledge"
   | "messages.send"
