@@ -8,6 +8,7 @@ import { authorizeThreadVoiceFromStore } from "./threadVoiceAuthorityStore";
 import { persistStandardVoiceHistory } from "./threadVoiceHistoryStore";
 import { ThreadVoiceRuntime, type ThreadVoiceRuntimePorts } from "./threadVoiceRuntime";
 import { nativeVoiceDeploymentOptions } from "./standardVoiceNativeDeployment";
+import { resolvePrivateNativeVoiceIdentity } from "./privateNativeVoiceIdentityStore";
 import { createStandardNativeComposition } from "./standardVoiceNativeComposition";
 import { attachThreadVoiceV1, standardThreadVoicePacket } from "./threadVoiceV1";
 
@@ -62,7 +63,7 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
     },
   },env);
   if(nativeOptions){
-    native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime});
+    native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime,callerIdentity:resolvePrivateNativeVoiceIdentity});
     if(!native)logger.warn("private_native_voice_startup_blocked",{stage:"composition"});
   }
   return {

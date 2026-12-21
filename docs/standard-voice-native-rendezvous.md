@@ -300,3 +300,11 @@ HTTP 200 means acceptance, never proof of ringing or answer. No retries.
 Deployment and code are distinct: even if all fixtures are green, prove true
 sandbox ringing on one signed handset and two-way audible media using the exact
 scope; process health or a timer advancing is not proof of audible media.
+
+Optional caller display is emitted only inside the authenticated `bound`
+response for the cryptographically admitted exact native seat. The server
+rechecks the authorized direct conversation and reads only the caller's
+same-estate display name and active estate membership. Failed or timed-out
+lookups retain the generic label; unknown roles are omitted. The generic APNs
+wake is unchanged. The current iPhone initiates this binding when the user
+answers, so this does not name calls on initial ring or calls never answered.

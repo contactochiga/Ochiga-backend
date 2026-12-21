@@ -13,7 +13,10 @@ const events=["accept","signal","media","hangup"] as const;
 type Frame=Record<string,unknown>;
 type Bound={callId:string;threadId:string;homeId:string;estateId:string;expires:number};
 type Wire={send(frame:Frame):void;close():void;isOpen():boolean};
+export type NativeCallerIdentityScope={threadId:string;estateId:string;homeId:string;callerId:string;recipientId:string};
+type NativeCallerIdentity={displayName:string;estateRoleLabel?:string};
 type Ports={
+  callerIdentity?:(scope:NativeCallerIdentityScope,signal:AbortSignal)=>Promise<NativeCallerIdentity|null>;
   generation:Pick<StandardVoiceNativeGeneration,"authenticate"|"isCurrent">;
   enrollment:Pick<StandardVoiceInstallProof,"verifyRegistered">;
   rendezvous:Pick<StandardVoiceNativeRendezvous,"redeemAndAttach">;
@@ -97,16 +100,34 @@ export async function openStandardVoiceNativeHandshake(input:Open,ports:Ports,no
              !await sessionCurrent(g)||!await ports.enrollment.verifyRegistered(proof)||!active()||now()>=deadline){
             rejected(requestId);close();return;
           }
+          let admittedCaller:string|undefined;
           const res=await ports.rendezvous.redeemAndAttach(proof,f.callId,f.handoff,claim=>{
             if(!active()||now()>=deadline||claim.callee.actorId!==g.actorId||claim.callee.sessionId!==g.sessionId||
               claim.callee.installationId!==input.installationId)return false;
             boundRuntime=ports.runtime.bindNativeRinging(claim,input.socketId,g.actorId,active);
+            if(boundRuntime)admittedCaller=claim.callerActorId;
             return boundRuntime;
           });
           if(!res||!active()||now()>=deadline){rejected(requestId);close();return;}
           bound=res;
           clearTimeout(proofTimer);
-          send({t:"bound",requestId,callId:res.callId,threadId:res.threadId,homeId:res.homeId,expiresAt:new Date(res.expires).toISOString()});
+          let callerIdentity:NativeCallerIdentity|null=null;
+          if(ports.callerIdentity&&admittedCaller&&res.expires-now()>500){
+            const lookup=ports.callerIdentity, callerId=admittedCaller;
+            const abort=new AbortController();
+            let timer:ReturnType<typeof setTimeout>|undefined;
+            try{
+              const value=await Promise.race([
+                lookup({threadId:res.threadId,homeId:res.homeId,estateId:res.estateId,callerId,recipientId:g.actorId},abort.signal),
+                new Promise<null>(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(null);},200);})
+              ]);
+              if(value)callerIdentity={displayName:value.displayName,...(value.estateRoleLabel?{estateRoleLabel:value.estateRoleLabel}:{})};
+            }catch{/* identity fallback must not block or end a call */}
+            finally{if(timer)clearTimeout(timer);}
+          }
+          if(!active()||res.expires<=now()){close();return;}
+          send({t:"bound",requestId,callId:res.callId,threadId:res.threadId,homeId:res.homeId,expiresAt:new Date(res.expires).toISOString(),
+            ...(callerIdentity?{callerIdentity}:{})});
           return;
         }
         const body=object(f.body), state=bound;
