@@ -27,7 +27,7 @@ assert.equal(integratedThreadVoiceEnabled({...env,OYI_INTERNAL_CALL_PILOT_ENABLE
 const registrar=createThreadVoiceSocketRegistrar(server,{env,testPorts:{
   authorize:async scope=>{const proof=[a,b].find(row=>row.threadId===scope.threadId)?.proof;return proof?verifyThreadVoiceEvidence(scope,proof):null;},
   iceConfig:async()=>({iceServers:[],iceTransportPolicy:"all"}),
-  persist:async (grant,entry)=>{seen.push({grant,entry});return false;},
+  persist:async (grant,entry)=>{seen.push({grant,entry});return true;},
 }});
 const known=new Set([a.o,a.r,b.o,b.r,id(55)]);
 server.use((s,next)=>{
@@ -74,6 +74,18 @@ try {
   assert.deepEqual((await Promise.all([ringA,ringB])).map(r=>[r.threadId,r.homeId,r.callerId]),[[a.threadId,a.homeId,a.o],[b.threadId,b.homeId,b.r]]);
   assert.equal((await emit(phone,"accept",{threadId:a.threadId,callId:y.callId})).ok,false);
   assert.equal((await emit(phone,"accept",{threadId:a.threadId,callId:x.callId})).ok,true);
+  const reverse={threadId:b.threadId,callId:y.callId};
+  const reverseSignal=(socket,kind)=>emit(socket,"signal",{...reverse,kind,data:{type:kind,sdp:"v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}});
+  assert.equal((await emit(otherPhone,"accept",reverse)).ok,false,"caller cannot answer on behalf of operator");
+  assert.equal((await emit(otherDesk,"accept",reverse)).ok,true);
+  const reverseOffer=once(otherDesk,"signal");
+  assert.equal((await reverseSignal(otherPhone,"offer")).ok,true);
+  assert.equal((await reverseOffer).homeId,b.homeId);
+  const reverseAnswer=once(otherPhone,"signal");
+  assert.equal((await reverseSignal(otherDesk,"answer")).ok,true);
+  assert.equal((await reverseAnswer).threadId,b.threadId);
+  await Promise.all([otherPhone,otherDesk].map(async socket=>
+    assert.equal((await emit(socket,"media",{...reverse,state:"connected"})).ok,true)));
   const offerDelivery=once(phone,"signal");
   assert.equal((await emit(desk,"signal",{threadId:a.threadId,callId:x.callId,kind:"offer",data:{type:"offer",sdp:"v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}})).ok,true);
   assert.equal((await offerDelivery).homeId,a.homeId);
@@ -93,12 +105,21 @@ try {
   desk.emit("fixture:scope");
   assert.equal((await endA).state,"ended");
   assert.equal((await emit(desk,"start",{threadId:a.threadId})).ok,false);
-  assert.equal((await emit(otherPhone,"hangup",{threadId:b.threadId,callId:y.callId})).ok,true);
+  const reverseHistory=[once(otherDesk,"history"),once(otherPhone,"history")];
+  let crossHistory=0;
+  phone.on(VOICE_V1+"history",entry=>{if(entry.callId===y.callId)crossHistory++;});
+  assert.equal((await emit(otherPhone,"hangup",reverse)).ok,true);
+  for(const event of await Promise.all(reverseHistory)) {
+    assert.equal(event.callId,y.callId);
+    assert.equal(event.threadId,b.threadId);
+    assert.equal(event.homeId,b.homeId);
+  }
+  assert.equal(crossHistory,0);
   await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(leaks,0);
-  assert.deepEqual(seen.map(i=>[i.grant.threadId,i.entry.outcome]).sort(),[[a.threadId,"interrupted"],[b.threadId,"cancelled"]]);
+  assert.deepEqual(seen.map(i=>[i.grant.threadId,i.entry.outcome]).sort(),[[a.threadId,"interrupted"],[b.threadId,"accepted"]]);
   assert.equal(seen.find(i=>i.grant.threadId===a.threadId).entry.durationSeconds,1);
-  assert.equal(seen.find(i=>i.grant.threadId===b.threadId).entry.durationSeconds,undefined);
+  assert.ok(seen.find(i=>i.grant.threadId===b.threadId).entry.durationSeconds>=3);
   console.log("Loopback Socket.IO registrar passed: two parallel homes, authenticated origin/context, exact canonical SDP and scope teardown.");
 } finally {
   for(const s of clients)s.disconnect();
