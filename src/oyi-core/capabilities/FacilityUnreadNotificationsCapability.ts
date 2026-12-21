@@ -5,7 +5,7 @@ import { estateScope, evidenceFromFact, factsFromEvidence, readModule, readRequi
 
 export function isFacilityUnreadNotificationRead(frame: SemanticFrame): boolean {
   return frame.domain === "notifications" && frame.operation === "list" && !frame.mutationIntent &&
-    /^(?:(?:oyi[,:]?|please) +)*(?:how many|show(?: me)?|list|check|what are|do i have any|any) +(?:my +)?unread +notifications?(?: +do i have| +are there| +(?:in|for) (?:this|the active|my) (?:estate|facility))?[?.!]?$/i
+    /^(?:(?:oyi[,:]?|please) +)*(?:how many|show(?: me)?|list|check|what are|do i have any|any) +(?:my +)?(?:recent +)?unread +notifications?(?: +do i have| +are there| +(?:in|for) (?:this|the active|my) (?:estate|facility))?[?.!]?$/i
       .test(frame.rawText.trim().replace(/\s+/g, " "));
 }
 
@@ -67,7 +67,7 @@ export function buildFacilityUnreadNotificationsCapability() {
       return {
         status: count !== null ? "answered" : fact ? "unavailable" : "permission_restricted",
         answer: count !== null
-          ? `You have ${count} unread notification${count === 1 ? "" : "s"} in your Facility inbox. Nothing was marked as read.`
+          ? `You have ${count} unread notification${count === 1 ? "" : "s"} in your Facility inbox. Nothing was marked as read. Open Notifications for individual items.`
           : fact ? "I couldn’t verify your unread Facility notifications. Nothing was marked as read."
           : "Select an authorized facility to check your unread notifications.",
         presentation_policy: resultPresentation("text"),

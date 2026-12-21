@@ -55,7 +55,12 @@ assert.equal((await loadFacilityAutomationApprovals({ ...intent, actor: { ...act
 assert.equal(reads, before);
 outage = true;
 assert.deepEqual((await loadFacilityAutomationApprovals(intent, now)).value, { count: null });
-for (const example of ["Approve pending automation approvals", "Show pending automation approvals and approve the first one"]) {
+for (const phrase of ["Show pending approvals for this facility.", "How many automation approvals are pending for this facility?"]) {
+  const candidate = capabilityService.resolve(args(phrase));
+  assert.equal(candidate.capability?.key, "facility.automations.approvals.read", phrase);
+  assert.equal(candidate.authority?.allowed, true, phrase);
+}
+for (const example of ["Show pending approvals", "Show pending approvals for another estate", "Show pending maintenance approvals for this facility", "Show pending approvals for this facility and approve one", "Approve pending automation approvals", "Show pending automation approvals and approve the first one"]) {
   assert.notEqual(capabilityService.resolve(args(example)).capability?.key, selection.capability.key);
 }
 assert.equal(capabilityService.resolve(args("Show pending automation approvals", "consumer")).authority.allowed, false);
