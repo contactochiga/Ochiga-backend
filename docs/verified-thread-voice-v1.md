@@ -32,3 +32,13 @@ not proof that speech was audible. Calls with no mutual connected report,
 including older clients, keep the existing history without duration. The v2
 writer must be migrated before enabling duration-reporting clients; no change
 to the pilot or release guard.
+
+### Private answer diagnostics
+For a controlled acceptance run only, set
+`OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS=true` with the already-approved
+exact live device canary. Default off; a mismatched or stale scope never emits.
+At most 64 aggregate events per process: accept result (fixed enum), or
+terminal reason (fixed enum), accepted and both-media-observed booleans.
+No identifiers, duration, socket headers, SDP/ICE, tokens or provider
+credentials. Both-media-observed means the two verified clients reported
+connected, not that audio was audible. Turn the option off after testing.

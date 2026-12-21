@@ -19,6 +19,7 @@ type PilotOptions = {
   persistHistory?: (pair: PilotPair, record: CallHistoryEntry) => Promise<boolean>;
   iceConfig: () => Promise<CommunicationRtcConfig>;
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
+  diagnoseEnd?: (reason: string, accepted: boolean, bothMediaObserved: boolean) => void;
   measureDuration?: boolean;
   allowNativePendingSeat?: boolean;
   ringMs?: number;
@@ -112,6 +113,7 @@ export class InternalCallPilot {
     if (!call) return;
     this.call = null;
     clearTimeout(call.timer);
+    try { this.options.diagnoseEnd?.(reason,call.phase==="accepted",call.media?.observed===true); } catch {}
     this.notify(call, { state: "ended", reason });
     if (call.threadId && this.options.persistHistory) {
       const outcome = reason === "unanswered" && !call.nativePending ? "missed" : reason === "cancelled" ? "cancelled"
