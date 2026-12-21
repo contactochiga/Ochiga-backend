@@ -24,7 +24,7 @@ assert.equal(facilityReportWindow("today", now, "Africa/Lagos").from, "2026-12-2
 assert.equal(facilityReportWindow("this week", now, "Africa/Lagos").from, "2026-12-20T23:00:00.000Z");
 assert.equal(facilityReportWindow("last 7 days", now, "Africa/Lagos").from, "2026-12-14T23:00:00.000Z");
 assert.equal(facilityReportWindow("last 7 days", new Date("2026-03-10T15:00:00.000Z"), "America/New_York").from, "2026-03-04T05:00:00.000Z");
-const actor = { id: "operator", role:"facility_manager", estate_id:"e1", permissions:["support.read"] };
+const actor = { id: "operator", role:"facility_manager", estate_id:"e1", permissions:["support.read","maintenance.read"] };
 const monthOld = "2026-11-30T12:00:00.000Z";
 const atStart = "2026-12-20T23:00:00.000Z";
 const atEnd = now.toISOString();
@@ -106,6 +106,11 @@ for (const [prompt, expectedDomain] of [
     assert.match(result.answer, /Security incidents opened: 1/);
   }
 }
+const maintenanceDenied = args("Show a weekly maintenance report for this facility.");
+maintenanceDenied.actor = { ...actor, permissions: ["support.read"] };
+const beforeDenied = reads.length;
+assert.ok((await loadFacilityOperationalReport(maintenanceDenied, now)).every(fact => fact.truth_state === "unavailable"));
+assert.equal(reads.length, beforeDenied, "A maintenance report without maintenance.read must not query any source");
 const denied = args(message);
 denied.actor = null;
 assert.equal(capabilityService.resolve(denied).authority?.allowed, false);
