@@ -321,3 +321,16 @@ topic, permission and exact route are independently validated.
 
 Phone Recents is the system's own record of a genuine CallKit call. The alert
 path does not use CallKit, synthesize a new incoming call, or backfill Recents.
+
+The draft ordinary alert enrollment reuses the existing short dedicated native
+generation and already verified exact sandbox installation, not the generic
+push registration API. Its independent challenge uses a P-256 DER signature
+over UTF-8 LF-joined fields: `oyi-native-apns-alert-register-v1`, challenge
+ID, challenge nonce, install UUID, `com.ochiga.oyios`, `sandbox`, lowercase
+ordinary APNs hex token (no trailing LF). It rejects the already enrolled
+PushKit token; different bytes alone are not proof of Apple token type.
+Trusted iOS must source the token only from the ordinary notification
+registration callback with the current signed sandbox build. No route mounts
+this contract yet. It returns only status/binding metadata, not the token.
+Changing native generation, disabling the private switches, token rotation
+and server restart must not resurrect an earlier alert registration.

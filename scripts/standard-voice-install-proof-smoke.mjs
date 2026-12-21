@@ -38,6 +38,27 @@ const c3=await enrollment.issue(session,installationId);
 assert.deepEqual(await enrollment.register(session,signed(c3)),{ok:true,expiresAt:new Date(session.expires).toISOString()});
 assert.equal(await enrollment.register(session,signed(c3)),null);
 assert.equal(await enrollment.verifyRegistered(proof),true);
+assert.equal(await enrollment.issueOrdinarySandboxAlert(session,installationId),null,"off by default");
+env.OYI_PRIVATE_MISSED_VOICE_ALERT_ENABLED="true";
+const alertToken="cd".repeat(32);
+const alertSigned=(challenge,value=alertToken,secret=privateKey)=>({
+  installationId,challengeId:challenge.challengeId,publicKeySpki:spki.toString("base64url"),token:value,
+  signature:sign("sha256",Buffer.from(["oyi-native-apns-alert-register-v1",challenge.challengeId,challenge.challenge,
+    installationId,"com.ochiga.oyios","sandbox",value].join("\n")),secret).toString("base64url")
+});
+assert.equal(await enrollment.issueOrdinarySandboxAlert(session,id(999)),null);
+const alert1=await enrollment.issueOrdinarySandboxAlert(session,installationId);
+assert.equal(await enrollment.registerOrdinarySandboxAlert(session,alertSigned(alert1,token)),false,"PushKit token reuse denied");
+now+=2100;
+const alert2=await enrollment.issueOrdinarySandboxAlert(session,installationId);
+assert.equal(await enrollment.registerOrdinarySandboxAlert(session,alertSigned(alert2,alertToken,wrong)),false);
+assert.equal(await enrollment.registerOrdinarySandboxAlert(session,alertSigned(alert2)),false,"replay denied");
+now+=2100;
+const alert3=await enrollment.issueOrdinarySandboxAlert(session,installationId);
+assert.equal(await enrollment.registerOrdinarySandboxAlert(session,alertSigned(alert3)),true);
+assert.deepEqual(await enrollment.ordinarySandboxAlertBinding(proof),{kind:"ordinary_apns_alert",topic:"com.ochiga.oyios",
+  environment:"sandbox",actorId:resident,installationId,activeUntil:session.expires});
+assert.equal(await enrollment.ordinarySandboxAlertBinding({...proof,actorId:facility}),null);
 const packet=await rendezvous.issue(scope,callId,now+15_000);
 assert.equal(packet.payload.callId,callId);
 valid=false;
@@ -45,6 +66,7 @@ assert.equal(await enrollment.verifyRegistered(proof),false);
 assert.equal(await rendezvous.redeemAndAttach(proof,callId,packet.payload.handoff,()=>true),null);
 enrollment.revoke(session);
 valid=true;
+assert.equal(await enrollment.ordinarySandboxAlertBinding(proof),null);
 assert.equal(await enrollment.verifyRegistered(proof),false);
 now+=2100;
 const expired=await enrollment.issue(session,installationId);
