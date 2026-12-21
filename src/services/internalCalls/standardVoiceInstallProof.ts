@@ -28,7 +28,11 @@ function decode(x:unknown,max:number) {
 
 export class StandardVoiceInstallProof {
   private challenge?:Challenge;
-  private verified?:{session:NativeSession;proof:NativeInstallation};
+  private verified?:{session:NativeSession;proof:NativeInstallation;voipDigest:Buffer};
+  private alertChallenge?:Challenge;
+  private alert?:{owner:NonNullable<StandardVoiceInstallProof["verified"]>;token:string};
+  private lastAlertChallenge=-Infinity;
+  private alertRegistering=false;
   private inFlight=false;
   private lastStart=-Infinity;
   private generation=0;
@@ -84,7 +88,8 @@ export class StandardVoiceInstallProof {
       if(!await this.ports.sessionIsCurrent(session) || gen!==this.generation ||
          !this.gate(session,c.installationId) || this.now()>=c.expires) return null;
       if(previous && !same(previous.session,session)) this.ports.rendezvous.remove(previous.proof);
-      this.verified={session,proof};
+      this.alert=undefined; this.alertChallenge=undefined;
+      this.verified={session,proof,voipDigest:createHash("sha256").update(candidate.token).digest()};
       const registered=await this.ports.rendezvous.register(proof,candidate.token);
       const gate=this.gate(session,c.installationId);
       if(!registered || gen!==this.generation || !gate || this.now()>=c.expires){
@@ -97,6 +102,62 @@ export class StandardVoiceInstallProof {
       if(gen===this.generation) this.verified=undefined;
       this.ports.rendezvous.remove(proof);throw error;
     }finally{this.inFlight=false;}
+  }
+
+  private alertAllowed(session:NativeSession,installationId:string){
+    const owner=this.verified;
+    return this.env.OYI_PRIVATE_MISSED_VOICE_ALERT_ENABLED==="true"&&owner&&same(owner.session,session)&&
+      owner.proof.installationId===installationId&&!!this.gate(session,installationId) ? owner : null;
+  }
+
+  // Dormant; connect only to the existing dedicated native auth (never
+  // Consumer JWT or generic /push registration). No raw token in the result.
+  async issueOrdinarySandboxAlert(session:NativeSession,installationId:string) {
+    const owner=this.alertAllowed(session,installationId),now=this.now();
+    if(!owner||this.alertRegistering||this.alertChallenge&&this.alertChallenge.expires>now||now-this.lastAlertChallenge<RETRY_MS)return null;
+    this.lastAlertChallenge=now;
+    if(!await this.ports.sessionIsCurrent(session)||this.alertAllowed(session,installationId)!==owner)return null;
+    const expires=Math.min(session.expires,now+CHALLENGE_TTL);
+    if(expires<=this.now())return null;
+    const c={session:{...session},installationId,challengeId:randomUUID(),challenge:randomBytes(32).toString("base64url"),expires};
+    this.alertChallenge=c;
+    return {challengeId:c.challengeId,challenge:c.challenge,expiresAt:new Date(expires).toISOString()};
+  }
+
+  async registerOrdinarySandboxAlert(session:NativeSession,input:Enroll) {
+    const candidate={...input};
+    const owner=this.alertAllowed(session,candidate.installationId),c=this.alertChallenge;
+    if(!owner||this.alertRegistering||!c||!same(c.session,session)||c.installationId!==candidate.installationId||
+       c.challengeId!==candidate.challengeId||c.expires<=this.now())return false;
+    this.alertChallenge=undefined;
+    const spki=decode(candidate.publicKeySpki,160),sig=decode(candidate.signature,100);
+    if(!spki||!sig||!TOKEN.test(candidate.token)||timingSafeEqual(owner.voipDigest,createHash("sha256").update(candidate.token).digest()))return false;
+    if(createHash("sha256").update(spki).digest("hex")!==this.env.OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256)return false;
+    try{
+      const key=createPublicKey({key:spki,type:"spki",format:"der"});
+      if(key.asymmetricKeyType!=="ec"||key.asymmetricKeyDetails?.namedCurve!=="prime256v1"||
+         !Buffer.from(key.export({type:"spki",format:"der"})).equals(spki))return false;
+      const transcript=["oyi-native-apns-alert-register-v1",c.challengeId,c.challenge,c.installationId,
+        "com.ochiga.oyios","sandbox",candidate.token].join("\n");
+      if(!verify("sha256",Buffer.from(transcript,"utf8"),{key,dsaEncoding:"der"},sig))return false;
+    }catch{return false;}
+    this.alertRegistering=true;
+    try{
+      if(!await this.ports.sessionIsCurrent(session)||this.alertAllowed(session,c.installationId)!==owner||this.now()>=c.expires)return false;
+      this.alert={owner,token:candidate.token};
+      return true;
+    }finally{this.alertRegistering=false;}
+  }
+
+  // Trusted sender only. Revalidate using the same short generation as the
+  // exact native handoff. Never expose raw token to JSON, queue, or log sink.
+  async ordinarySandboxAlertBinding(proof:NativeInstallation){
+    const bound=this.alert;
+    if(!bound||!await this.verifyRegistered(proof)||this.alert!==bound||
+      this.alertAllowed(bound.owner.session,proof.installationId)!==bound.owner||
+      !same(bound.owner.session,{...bound.owner.session,actorId:proof.actorId,sessionId:proof.sessionId}))return null;
+    return {kind:"ordinary_apns_alert" as const,topic:"com.ochiga.oyios" as const,environment:"sandbox" as const,
+      actorId:proof.actorId,installationId:proof.installationId,activeUntil:bound.owner.session.expires};
   }
 
   registeredUntil(){
@@ -117,6 +178,8 @@ export class StandardVoiceInstallProof {
   // Trusted auth generation revocation (never exposed as a token-only endpoint).
   revoke(session:NativeSession) {
     if(this.challenge && same(this.challenge.session,session)) this.challenge=undefined;
+    if(this.alertChallenge&&same(this.alertChallenge.session,session))this.alertChallenge=undefined;
+    if(this.alert&&same(this.alert.owner.session,session))this.alert=undefined;
     if(this.verified && same(this.verified.session,session)){
       this.ports.rendezvous.remove(this.verified.proof);
       this.verified=undefined;
