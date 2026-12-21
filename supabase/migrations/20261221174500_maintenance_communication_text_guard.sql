@@ -29,7 +29,7 @@ begin
   select * into b from public.maintenance_communication_bindings
     where thread_id=t.id and request_id=job.id and estate_id=t.estate_id and home_id=t.home_id
       and resident_id=job.resident_id and resident_id=t.user_a_id
-      and technician_id=job.assigned_to and technician_id=t.user_b_id and revoked_at is null;
+      and technician_id::text=job.assigned_to::text and technician_id=t.user_b_id and revoked_at is null;
   if not found
      or not exists(select 1 from public.users where id=b.resident_id and account_status='active')
      or not exists(select 1 from public.users where id=b.technician_id and account_status='active')

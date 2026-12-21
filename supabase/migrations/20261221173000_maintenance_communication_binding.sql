@@ -59,11 +59,11 @@ create function public.accept_maintenance_communication_binding(
 declare job public.maintenance_requests%rowtype; accepted_id uuid;
 begin
   select * into job from public.maintenance_requests where id=p_request and estate_id=p_estate and home_id=p_home for update;
-  if not found or job.assigned_to is distinct from p_technician or job.resident_id is null
+  if not found or job.assigned_to::text is distinct from p_technician::text or job.resident_id is null
      or job.resident_id=p_technician or coalesce(job.status::text,'') not in ('accepted','in_progress','blocked','overdue')
      or not exists (select 1 from public.homes where id=p_home and estate_id=p_estate)
      or not exists (select 1 from public.users where id=job.resident_id and account_status='active')
-     or not exists (select 1 from public.users where id=job.assigned_to and account_status='active')
+     or not exists (select 1 from public.users where id::text=job.assigned_to::text and account_status='active')
      or not exists (select 1 from public.estate_memberships where
        user_id=p_technician and estate_id=p_estate and status='active' and role::text in
        ('owner','admin','manager','estate_admin','facility_manager','maintenance_operator'))
@@ -93,12 +93,12 @@ begin
   if not found or coalesce(job.status::text,'') not in ('accepted','in_progress','blocked','overdue') then return null; end if;
   select * into binding from public.maintenance_communication_bindings
     where assignment_id=p_assignment and request_id=p_request and estate_id=p_estate and home_id=p_home
-      and resident_id=job.resident_id and technician_id=job.assigned_to and revoked_at is null;
+      and resident_id=job.resident_id and technician_id::text=job.assigned_to::text and revoked_at is null;
   if not found or p_actor is null or p_actor not in (binding.resident_id,binding.technician_id)
      or not exists (select 1 from public.home_memberships where user_id=binding.resident_id and home_id=p_home and status='active')
      or not exists (select 1 from public.homes where id=p_home and estate_id=p_estate)
      or not exists (select 1 from public.users where id=job.resident_id and account_status='active')
-     or not exists (select 1 from public.users where id=job.assigned_to and account_status='active')
+     or not exists (select 1 from public.users where id::text=job.assigned_to::text and account_status='active')
      or not exists (select 1 from public.estate_memberships where
        user_id=binding.technician_id and estate_id=p_estate and status='active' and role::text in
        ('owner','admin','manager','estate_admin','facility_manager','maintenance_operator'))

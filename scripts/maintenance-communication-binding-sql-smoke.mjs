@@ -12,7 +12,7 @@ try {
   await db.exec(`
     create role anon; create role authenticated; create role service_role;
     create table maintenance_requests (id uuid primary key, estate_id uuid, home_id uuid,
-      resident_id uuid, assigned_to uuid, status text, title text);
+      resident_id uuid, assigned_to text, status text, title text);
     create table users (id uuid primary key, account_status text);
     create table homes (id uuid primary key, estate_id uuid);
     create table home_memberships (home_id uuid, user_id uuid, status text);
