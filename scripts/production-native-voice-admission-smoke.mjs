@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import {admitProductionNativeVoice} from "../dist/services/internalCalls/productionNativeVoiceAdmission.js";
+import {nativeVoiceCallerDisplay} from "../dist/services/internalCalls/nativeVoiceCallerDisplay.js";
+const uuid=n=>"01234567-0000-4000-a000-"+String(n).padStart(12,"0");
+const now=Date.now();
+const s={actorId:uuid(1),sessionId:uuid(2),expiresAt:now+90000};
+const p={installationId:uuid(3),challengeId:uuid(4),keyId:"A".repeat(44),assertion:"B".repeat(100),voipToken:"cd".repeat(32)};
+const l={actorId:s.actorId,sessionId:s.sessionId,installationId:p.installationId,challengeId:p.challengeId,expiresAt:now+45000};
+const v={environment:"production",bundleId:"com.ochiga.oyios",counter:1,keyId:p.keyId};
+let claimed=false;
+const defaultPorts={sessionIsCurrent:async()=>true,lease:async()=>l,verifyAppleAssertion:async()=>v,
+ compareAndRegister:async()=>{if(claimed)return false;claimed=true;return true;}};
+const run=(ports={},env={OYI_PRODUCTION_NATIVE_VOICE_ENROLLMENT:"true"})=>admitProductionNativeVoice(s,p,env,{...defaultPorts,...ports},()=>now);
+assert.equal(await run({},{}),false);
+assert.equal(await run({lease:async()=>({...l,actorId:uuid(7)})}),false);
+assert.equal(await run({lease:async()=>({...l,expiresAt:now})}),false);
+for(const bad of [{environment:"development"},{bundleId:"other"},{counter:0},{keyId:"other"}])
+ assert.equal(await run({verifyAppleAssertion:async()=>({...v,...bad})}),false);
+let checks=0;
+assert.equal(await run({sessionIsCurrent:async()=>++checks===1}),false);
+assert.deepEqual((await Promise.all([run(),run()])).sort(),[false,true]);
+const grant={threadId:uuid(6),pair:{facilityActorId:s.actorId,residentActorId:uuid(5),estateId:uuid(8),homeId:uuid(9)}};
+const profile={actorId:s.actorId,displayName:"Test Operator",allowedForRecipient:true};
+const member={actorId:s.actorId,estateId:uuid(8),status:"active",role:"maintenance_operator"};
+const caller=(opts={})=>nativeVoiceCallerDisplay(grant,s.actorId,uuid(5),{profile,estateMembership:member,...opts});
+assert.deepEqual(caller(),{displayName:"Test Operator",estateRoleLabel:"Maintenance"});
+assert.deepEqual(caller({estateMembership:{...member,estateId:uuid(99),role:"technician"}}),{displayName:"Test Operator"});
+assert.equal(caller({profile:{...profile,displayName:"a@example.com"}}),null);
+assert.equal(caller({profile:{...profile,allowedForRecipient:false}}),null);
+assert.equal(nativeVoiceCallerDisplay(grant,s.actorId,uuid(99),{profile,estateMembership:member}),null);
+console.log("Production native foundation: default-off, exact lease, environment, revocation, replay contract and scoped caller identity passed.");
