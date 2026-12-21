@@ -96,7 +96,7 @@ for (const [prompt, expectedDomain] of [
   assert.equal(capabilityService.resolve(trial).capability?.key, capability.key, prompt);
   const before = reads.length;
   const facts = await loadFacilityOperationalReport(trial, now);
-  const result = capability.buildReadResponse(trial, facts.map(evidenceFromFact));
+  const result = await capability.buildReadResponse(trial, facts.map(evidenceFromFact));
   assert.equal(result.status, "answered", prompt);
   assert.match(result.answer, /this week:.*Maintenance requests created: 1\./);
   if (expectedDomain === "maintenance") {
