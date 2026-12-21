@@ -31,6 +31,7 @@ const rows = {
 };
 const reads = [];
 let unavailable = "";
+let noCustomRules = false;
 supabaseAdmin.rpc = () => { throw new Error("No RPC should be invoked"); };
 supabaseAdmin.from = (table) => {
   assert.ok(Object.hasOwn(rows, table), `Unexpected read or write on ${table}`);
@@ -43,7 +44,7 @@ supabaseAdmin.from = (table) => {
     limit(value) {
       query.limit = value;
       const filtered = rows[table].filter(row => Object.entries(query.filters).every(([key, expected]) => row[key] === expected));
-      return Promise.resolve(table === unavailable ? { data: null, error: new Error("test outage") } : { data: filtered.slice(0, value), error: null });
+      return Promise.resolve(table === unavailable ? { data: null, error: new Error("test outage") } : { data: noCustomRules ? [] : filtered.slice(0, value), error: null });
     },
   };
   return builder;
@@ -78,6 +79,16 @@ for (const [prompt, expected] of [
   assert.deepEqual(response.presentation_policy.allowed_action_types, []);
 }
 assert.equal(capabilityService.resolve(callArgs("List the facility’s active automations.")).capability?.key, "facility.automations.list.read");
+const activeArgs = callArgs("List the facility’s active automations.");
+const activeModule = capabilityService.resolve(activeArgs).capability;
+noCustomRules = true;
+const empty = await activeModule.buildReadResponse(activeArgs, await activeModule.collectEvidence(activeArgs));
+noCustomRules = false;
+assert.equal(empty.status, "empty");
+assert.match(empty.answer, /custom Facility rules only/);
+assert.match(empty.answer, /does not include the built-in rules labeled System-managed/);
+assert.match(empty.answer, /0 enabled scheduled rules.+0 enabled event-triggered rules/);
+assert.deepEqual(empty.presentation_policy.allowed_action_types, []);
 for (const prompt of ["List another estate’s active automations", "List the facility’s active automations and run the first one", "Run the automation", "Enable the automation", "Show automations and cancel the first one", "Approve automation approvals", "Show automation approvals", "Show failed automations"]) {
   const resolved = capabilityService.resolve(callArgs(prompt));
   assert.notEqual(resolved.capability?.key, "facility.automations.list.read", prompt);
@@ -96,6 +107,7 @@ unavailable = "facility_automation_event_rules";
 const partialArgs = callArgs("Show automations");
 const partial = await module.buildReadResponse(partialArgs, await module.collectEvidence(partialArgs));
 assert.equal(partial.status, "unavailable");
+assert.match(partial.answer, /does not include the built-in rules labeled System-managed/);
 assert.match(partial.answer, /2 scheduled rules.+Event-triggered rule records are unavailable/);
 for (const read of reads) {
   assert.equal(read.filters.estate_id, "e1");
