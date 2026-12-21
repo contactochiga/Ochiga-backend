@@ -57,11 +57,15 @@ async function wsDenied(pathSuffix,h){
   return new Promise((resolve,reject)=>{ws.on("error",()=>resolve());ws.on("open",()=>{ws.terminate();reject(new Error("unexpected websocket"));});});
 }
 let ws;
+const diagnostics=[],originalInfo=console.info;
+console.info=line=>diagnostics.push(JSON.parse(line));
 try {
   assert.equal((await fetch("http://"+host+"/unrelated")).status,200);
   const exchangeHeaders={"content-type":"application/json","x-oyi-native-installation":installationId};
   assert.equal((await post("/permit",{installationId,actorId:res})).status,400);
   assert.equal((await post("/permit",{installationId},{...exchangeHeaders,origin:"capacitor://localhost"})).status,403);
+  assert.deepEqual(diagnostics,[],"off by default");
+  env.OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS="true";
   await new Promise(resolve=>setTimeout(resolve,2050));
   assert.equal((await post("/permit",{installationId},{...headers,authorization:"Bearer "+jwt(fac)})).status,403);
   await new Promise(resolve=>setTimeout(resolve,2050));
@@ -122,7 +126,14 @@ try {
   assert.equal((await post("/challenge",{installationId},nativeHeaders)).status,403);
   actorAssertions.close();
   assert.equal(actorAssertions.verify(exchanged.nativeActorAssertion),null);
+  assert.ok(diagnostics.some(d=>d.stage==="permit"&&d.result==="issued"));
+  assert.ok(diagnostics.some(d=>d.stage==="exchange"&&d.result==="install_proof"));
+  assert.ok(diagnostics.some(d=>d.stage==="register"&&d.result==="issued"));
+  assert.ok(diagnostics.every(d=>Object.keys(d).sort().join(",")==="message,result,stage"));
+  assert.equal(JSON.stringify(diagnostics).includes(installationId),false);
+  assert.equal(JSON.stringify(diagnostics).includes(bootstrap),false);
 }finally{
+  console.info=originalInfo;
   ws?.terminate();transport.close();detach();runtime.close();
   await new Promise(resolve=>server.close(resolve));
 }
