@@ -82,6 +82,7 @@ export function buildFacilityAutomationInventoryAnswer(facts: IntelligenceFact[]
   }
   return {
     status: incomplete ? "unavailable" as const : found ? "answered" as const : "empty" as const,
-    answer: entries.join(" ") + " Enabled means configured to run, not that it has run successfully.",
+    answer: "This report covers custom Facility rules only. It does not include the built-in rules labeled System-managed in the Automation workspace. " +
+      entries.join(" ") + " Enabled means configured to run, not that it has run successfully.",
   };
 }
