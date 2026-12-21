@@ -31,9 +31,17 @@ try {
     return (await db.query(duration===undefined ? "select append_verified_thread_voice_history_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) recorded" : "select append_verified_thread_voice_history_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) recorded",
       [id(call),id(n+3),id(n+1),id(home),id(n+4),id(n+5),id(caller),reason,at,...(duration===undefined?[]:[duration])])).rows[0].recorded;
   }
+  await db.exec(readFileSync(new URL("../supabase/migrations/20261221120500_private_missed_voice_alert_outbox.sql",import.meta.url),"utf8"));
+  const qArgs=[100,3,1,2,5,201,202].map(id);
+  const enqueue=(args=qArgs)=>db.query("select public.queue_private_missed_voice_alert($1,$2,$3,$4,$5,$6,$7,now()+interval '5 minutes') ok",args).then(r=>r.rows[0].ok);
+  const claim=(args=qArgs,lease=203)=>db.query("select public.claim_private_missed_voice_alert($1,$2,$3,$4,$5,$6,$7,$8) ok",[...args,id(lease)]).then(r=>r.rows[0].ok);
+  const finish=(lease=203,outcome="unknown")=>db.query("select public.finish_private_missed_voice_alert($1,$2,$3) ok",[id(100),id(lease),outcome]).then(r=>r.rows[0].ok);
   for(const role of ["anon","authenticated"]){
     await db.exec("set role "+role);
     await assert.rejects(()=>append(),/permission denied/);
+    await assert.rejects(()=>enqueue(),/permission denied/);
+    await assert.rejects(()=>claim(),/permission denied/);
+    await assert.rejects(()=>finish(),/permission denied/);
     await assert.rejects(()=>append({reason:"accepted",duration:15}),/permission denied/);
     await db.exec("reset role");
   }
@@ -50,6 +58,20 @@ try {
   assert.equal(await append({call:105,reason:"accepted",duration:44}),false);
   assert.equal(await append({call:106,reason:"accepted",duration:301}),false);
   assert.equal(await append({call:106,reason:"missed",duration:10}),false);
+  await assert.rejects(()=>db.query("select * from public.private_missed_voice_alert_outbox"),/permission denied/);
+  assert.equal(await enqueue([105,...qArgs.slice(1)].map((x,i)=>i===0?id(x):x)),false,"answered call cannot enqueue");
+  assert.equal(await enqueue(qArgs.map((x,i)=>i===4?id(4):x)),false,"caller is not recipient");
+  assert.equal(await enqueue(qArgs.map((x,i)=>i===3?id(12):x)),false,"wrong home");
+  assert.deepEqual((await Promise.all([enqueue(),enqueue()])).sort(),[false,true]);
+  assert.equal(await claim(qArgs.map((x,i)=>i===5?id(500):x)),false,"wrong install");
+  assert.equal(await claim(qArgs.map((x,i)=>i===6?id(501):x)),false,"wrong generation");
+  assert.deepEqual((await Promise.all([claim(),claim(qArgs,204)])).sort(),[false,true]);
+  assert.equal(await finish(499),false);
+  assert.equal(await finish(203,"sensitive arbitrary error"),false);
+  assert.equal(await finish()||await finish(204),true);
+  assert.equal(await finish()||await finish(204),false,"ambiguous result never overwritten");
+  assert.equal(await claim(qArgs,205),false,"unknown provider outcome is never retried");
+
   assert.equal(await append({call:107,n:10,caller:15,reason:"accepted",duration:27}),true);
   assert.equal(await append({call:107,n:10,caller:15,reason:"accepted",duration:27}),false);
   assert.equal(await append({call:101,n:10,caller:15}),false);
