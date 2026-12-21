@@ -1,6 +1,6 @@
 import type { CommunicationRtcConfig } from "../communications/communicationContracts";
 import { InternalCallPilot, type CallHistoryEntry } from "./internalCallPilot";
-import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary, threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
+import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary, productionDeviceCanaryAllows, threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
 
 type Event = "start" | "accept" | "decline" | "hangup" | "signal" | "media";
 type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number };
@@ -14,9 +14,16 @@ export type ThreadVoiceRuntimePorts = {
   publish: (socketId: string, event: string, body: Record<string, unknown>) => void;
   // Must persist via an exact-thread, idempotent server-only writer and
   // mint the missed notice only for the actual recipient. No client writes.
+  diagnostic?: (event: VoiceDiagnostic) => void;
   wakeNative?: (socketId:string)=>Promise<{ok:true; callId:string; expiresAt:string}|null>;
   persist: (grant: VerifiedThreadVoice, entry: CallHistoryEntry) => Promise<boolean>;
 };
+const ACCEPT_RESULTS = new Set(["accepted","not_available","call_unavailable","thread_not_available","rtc_unavailable"]);
+const END_REASONS = new Set(["unanswered","cancelled","declined","hangup","disconnected","native_wake_unavailable",
+  "pilot_expired","pilot_timeout","no_longer_authorized","thread_not_available","rtc_unavailable"]);
+type VoiceDiagnostic =
+  | {stage:"accept";result:string}
+  | {stage:"end";reason:string;accepted:boolean;bothMediaObserved:boolean};
 const RATE_MS = 8_000;
 const RPC_MS = 4_500;
 const IDLE_MS = 5 * 60_000;
@@ -51,6 +58,7 @@ export class ThreadVoiceRuntime {
   private readonly rate = new Map<string, number>();
   private readonly refreshing = new Map<VerifiedThreadVoice, Promise<boolean>>();
   private readonly timer: ReturnType<typeof setInterval>;
+  private diagnosticCount = 0;
   private sweeping = false;
   private closed = false;
   private readonly enabled: boolean;
@@ -92,12 +100,27 @@ export class ThreadVoiceRuntime {
     if (seat.cell.pendingNative?.seat.key===seat.key) seat.cell.pendingNative=undefined;
   }
 
+  private diagnose(grant:VerifiedThreadVoice,event:VoiceDiagnostic) {
+    if(!this.ports.diagnostic || this.env.OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS!=="true" ||
+       this.diagnosticCount>=64 || !integratedThreadVoiceEnabled(this.env) ||
+       !productionDeviceCanaryAllows(this.grantScope(grant,"facility"),{...this.env,NODE_ENV:"production"}))return;
+    this.diagnosticCount++;
+    try{
+      const safe:VoiceDiagnostic=event.stage==="accept"
+        ? {stage:"accept",result:ACCEPT_RESULTS.has(event.result)?event.result:"other"}
+        : {stage:"end",reason:END_REASONS.has(event.reason)?event.reason:"other",
+          accepted:event.accepted===true,bothMediaObserved:event.bothMediaObserved===true};
+      this.ports.diagnostic(safe);
+    }catch{}
+  }
+
   private cellFor(grant: VerifiedThreadVoice): Cell | null {
     const prior = this.cells.get(grant.threadId);
     if (prior) return sameGrant(prior.grant, grant) ? prior : null;
     if (this.cells.size >= MAX_CELLS) return null;
     const cell: Cell = { grant, expiresAt: Date.now()+IDLE_MS, engine: new InternalCallPilot({
       pair: grant.pair, retryMs: 0, measureDuration: true, allowNativePendingSeat:this.nativeScope(this.grantScope(grant,"facility")),
+      diagnoseEnd:(reason,accepted,bothMediaObserved)=>this.diagnose(grant,{stage:"end",reason,accepted,bothMediaObserved}),
       eligible: async () => this.stillAuthorized(grant),
       verifyThread: async (_, threadId) => threadId === grant.threadId && await this.stillAuthorized(grant),
       iceConfig: () => this.ports.iceConfig(),
@@ -245,8 +268,14 @@ export class ThreadVoiceRuntime {
         if (!allowed) { this.disconnect(socketId,binding); return denied("not_available"); }
         if (cell.claim?.key !== seat.key || !this.live(binding)) return denied("not_available");
       }
-      try { return await cell.engine.dispatch(scope.actorId,socketId,event,body,()=>this.live(binding)); }
-      catch { this.disconnect(socketId,binding); return denied("not_available"); }
+      try {
+        const result=await cell.engine.dispatch(scope.actorId,socketId,event,body,()=>this.live(binding));
+        if(event==="accept")this.diagnose(cell.grant,{stage:"accept",result:result.ok?"accepted":result.error});
+        return result;
+      } catch {
+        if(event==="accept")this.diagnose(cell.grant,{stage:"accept",result:"not_available"});
+        this.disconnect(socketId,binding); return denied("not_available");
+      }
     }
     // Explicit start; request cannot override rail-scoped identities. No seat
     // or record if counterpart is unavailable; no querying other presence.

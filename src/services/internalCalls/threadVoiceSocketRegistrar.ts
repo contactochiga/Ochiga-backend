@@ -49,6 +49,10 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
   const authority=options.testPorts?.authorize??authorizeThreadVoiceFromStore;
   const runtime=new ThreadVoiceRuntime({
     ...(options.testPorts || {authorize:authorizeThreadVoiceFromStore, iceConfig:async () => requireStandardVoiceRelay(await getCommunicationRtcConfig()), persist:persistStandardVoiceHistory}),
+    diagnostic:options.testPorts?.diagnostic ?? (event=>{
+      // Deliberately avoid the ambient request logger: it adds identity fields.
+      console.info(JSON.stringify({message:"private_thread_voice_diagnostic",...event}));
+    }),
     wakeNative:socketId=>native?.wake(socketId)??Promise.resolve(null),
     publish:(socketId,event,body)=>{
       if(socketId.startsWith("voice-native:")){native?.dispatchEvent(socketId,event,body);return;}

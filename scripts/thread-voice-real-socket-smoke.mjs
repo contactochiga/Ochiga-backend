@@ -19,14 +19,17 @@ function make(n){
     household:[{user_id:r,home_id:homeId,role:"owner",status:"active"}],direct};
   return {o,r,threadId,estateId,homeId,proof};
 }
-const a=make(0),b=make(10), seen=[];
+const a=make(0),b=make(10), seen=[], diagnostics=[];
 const http=createServer(), server=new Server(http);
-const env={NODE_ENV:"test",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_TOPOLOGY:"single-instance"};
+const env={NODE_ENV:"test",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_TOPOLOGY:"single-instance",
+  OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS:"true",
+  OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY:[a.threadId,a.estateId,a.homeId,a.o,a.r,new Date(Date.now()+60_000).toISOString()].join(",")};
 assert.equal(integratedThreadVoiceEnabled({OYI_VERIFIED_THREAD_VOICE_ENABLED:"true"}),false);
 assert.equal(integratedThreadVoiceEnabled({...env,OYI_INTERNAL_CALL_PILOT_ENABLED:"true"}),false);
 const registrar=createThreadVoiceSocketRegistrar(server,{env,testPorts:{
   authorize:async scope=>{const proof=[a,b].find(row=>row.threadId===scope.threadId)?.proof;return proof?verifyThreadVoiceEvidence(scope,proof):null;},
   iceConfig:async()=>({iceServers:[],iceTransportPolicy:"all"}),
+  diagnostic:event=>diagnostics.push(event),
   persist:async (grant,entry)=>{seen.push({grant,entry});return true;},
 }});
 const known=new Set([a.o,a.r,b.o,b.r,id(55)]);
@@ -72,6 +75,10 @@ try {
   const [x,y]=await Promise.all([emit(desk,"start",{threadId:a.threadId}),emit(otherPhone,"start",{threadId:b.threadId})]);
   assert.ok(x.ok&&y.ok);
   assert.deepEqual((await Promise.all([ringA,ringB])).map(r=>[r.threadId,r.homeId,r.callerId]),[[a.threadId,a.homeId,a.o],[b.threadId,b.homeId,b.r]]);
+  env.OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS="false";
+  assert.equal((await emit(phone,"accept",{threadId:a.threadId,callId:y.callId})).ok,false);
+  assert.deepEqual(diagnostics,[],"default-off logging");
+  env.OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS="true";
   assert.equal((await emit(phone,"accept",{threadId:a.threadId,callId:y.callId})).ok,false);
   assert.equal((await emit(phone,"accept",{threadId:a.threadId,callId:x.callId})).ok,true);
   const reverse={threadId:b.threadId,callId:y.callId};
@@ -120,6 +127,11 @@ try {
   assert.deepEqual(seen.map(i=>[i.grant.threadId,i.entry.outcome]).sort(),[[a.threadId,"interrupted"],[b.threadId,"accepted"]]);
   assert.equal(seen.find(i=>i.grant.threadId===a.threadId).entry.durationSeconds,1);
   assert.ok(seen.find(i=>i.grant.threadId===b.threadId).entry.durationSeconds>=3);
+  assert.deepEqual(diagnostics,[
+    {stage:"accept",result:"call_unavailable"},
+    {stage:"accept",result:"accepted"},
+    {stage:"end",reason:"disconnected",accepted:true,bothMediaObserved:true}
+  ],"emit only a bounded sanitized record for the exact configured conversation; parallel home must not emit");
   console.log("Loopback Socket.IO registrar passed: two parallel homes, authenticated origin/context, exact canonical SDP and scope teardown.");
 } finally {
   for(const s of clients)s.disconnect();
