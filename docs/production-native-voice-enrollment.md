@@ -51,3 +51,11 @@ token. iOS signs the SHA-256 of those bytes with App Attest. An original
 attestation requires a separate durable one-use pre-install lease; do not
 accept a challenge read from an app request or substitute the post-install
 assertion challenge. Neither Apple API is mounted here.
+
+The pre-install draft now supplies the initial one-use transaction: a trusted
+current native session requests a random, DB-capped challenge; completion fetches
+it by exact session/actor/install, verifies Apple, rechecks session and uses a
+single SQL transaction to consume the nonce and create the verified install.
+The migration removes direct seeding privileges from the service role. This
+still requires a real authoritative session resolver; the test resolver and
+fixture verifier are not deployable auth.
