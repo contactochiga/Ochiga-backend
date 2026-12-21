@@ -50,15 +50,18 @@ try {
   assert.equal(await append({call:105,reason:"accepted",duration:44}),false);
   assert.equal(await append({call:106,reason:"accepted",duration:301}),false);
   assert.equal(await append({call:106,reason:"missed",duration:10}),false);
+  assert.equal(await append({call:107,n:10,caller:15,reason:"accepted",duration:27}),true);
+  assert.equal(await append({call:107,n:10,caller:15,reason:"accepted",duration:27}),false);
+  assert.equal(await append({call:101,n:10,caller:15}),false);
   await db.exec(`update estate_memberships set permissions='{"community.write":false}' where user_id='${id(4)}'`);
   assert.equal(await append({call:103}),false);
   await db.exec(`update home_memberships set status='suspended' where user_id='${id(15)}'`);
   assert.equal(await append({call:104,n:10}),false);
   const rows=(await db.query("select sender_id,metadata,message_type from dm_messages order by id")).rows;
   assert.deepEqual(rows.map(m=>[m.sender_id,m.message_type,m.metadata.call.mode,m.metadata.call.callerId,m.metadata.call.outcome]),[
-    [null,"system_call","standard",id(4),"missed"],[null,"system_call","standard",id(15),"missed"],[null,"system_call","standard",id(15),"cancelled"],[null,"system_call","standard",id(4),"accepted"],
+    [null,"system_call","standard",id(4),"missed"],[null,"system_call","standard",id(15),"missed"],[null,"system_call","standard",id(15),"cancelled"],[null,"system_call","standard",id(4),"accepted"],[null,"system_call","standard",id(15),"accepted"],
   ]);
-  assert.deepEqual(rows.map(m=>m.metadata.call.durationSeconds),[undefined,undefined,undefined,18]);
+  assert.deepEqual(rows.map(m=>m.metadata.call.durationSeconds),[undefined,undefined,undefined,18,27]);
   const notifications=(await db.query("select user_id,home_id,payload,notification_key,target from notifications order by user_id")).rows;
   assert.deepEqual(notifications.map(r=>[r.user_id,r.home_id,r.payload.home_id,r.target.target_id,r.payload.push_ready]),[
     [id(5),id(2),id(2),id(3),false],[id(14),null,id(12),id(13),false],
