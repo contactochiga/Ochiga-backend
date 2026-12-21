@@ -153,6 +153,11 @@ async function notifyUsers(userIds: string[], payload: Record<string, any>) {
         ...payload,
         request_id: payload.entity_id || payload.request_id || null,
         source_type: "maintenance",
+        ...(payload.completion_change_id && payload.entity_id ? {
+          // Scope a completion to the accepted transition, not to the
+          // submission notice for the same request. Retries keep the same key.
+          notification_key: `maintenance:${uid}:${payload.entity_id}:completed:${payload.completion_change_id}`,
+        } : {}),
       },
       entityId: payload.entity_id ? String(payload.entity_id) : undefined,
       routing: {
@@ -553,7 +558,7 @@ export async function updateMaintenance(req: AuthReq, res: Response) {
     const summary=retiringVisit?(status==="cancelled"?"Maintenance cancelled. The outstanding visit is no longer required.":"Maintenance work completed. The outstanding visit is no longer required."):appointmentChanged?"Maintenance appointment "+String(updated.appointment_status).replaceAll("_"," ")+".":assignmentChanged?"Maintenance professional updated.":"Maintenance request is now "+String(updated.status).replaceAll("_"," ")+".";
     void publishSourceIntelligenceEvent({source:"facility",surface:"facility",event_type:eventType,category:"maintenance",estate_id:estateId,home_id:updated.home_id,actor_id:userId,entity_type:"maintenance_request",entity_id:id,entity_label:updated.title||"Maintenance request",severity:"info",title:"Maintenance updated",summary,payload:{status:updated.status,assigned_to:updated.assigned_to||null,scheduled_at:updated.scheduled_at||null,scheduled_end_at:updated.scheduled_end_at||null,appointment_status:updated.appointment_status||null},occurred_at:now},{source_table:"maintenance_requests",source_event_id:id+":"+changeId});
     try{
-      if(existing.resident_id)await notifyUsers([existing.resident_id],{estate_id:estateId,home_id: existing.home_id,title:"Maintenance updated",message:summary,entity_type:"maintenance",entity_id:id,membership_id:existing.membership_id||null});
+      if(existing.resident_id)await notifyUsers([existing.resident_id],{estate_id:estateId,home_id: existing.home_id,title:"Maintenance updated",message:summary,entity_type:"maintenance",entity_id:id,membership_id:existing.membership_id||null,completion_change_id:statusChanged&&updated.status==="completed"?changeId:null});
       await notifyUsers(await listEstateOpsUserIds(estateId),{estate_id:estateId,home_id: existing.home_id,title:"Maintenance updated",message:summary,entity_type:"maintenance",entity_id:id});
     }catch{console.error("Maintenance notification delivery failed",id);}
     return res.json({message:"Updated",request:updated,applied:true,timeline_recorded:!timelineError});
