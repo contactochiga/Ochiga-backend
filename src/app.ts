@@ -5,7 +5,7 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { healthHandler, metricsHandler, requestContextMiddleware, requestLoggingMiddleware, runtimeHealthHandler, versionHandler } from "./observability/http";
 import { aiRateLimit, authRateLimit, runtimeRateLimit, signalIngressRateLimit } from "./middleware/rateLimit";
-import { httpCorsOptions, isPrivateNativePermitCors, privateNativePermitCorsOptions } from "./config/originPolicy";
+import { httpCorsOptions, isPrivateNativeBrowserRequest, isPrivateNativePermitCors, privateNativePermitCorsOptions } from "./config/originPolicy";
 import { attachUser } from "./middleware/auth";
 import { requireInternalAccess } from "./middleware/internalGuard";
 
@@ -99,9 +99,13 @@ const corsMiddleware = cors(httpCorsOptions);
 const privateNativePermitCors = cors(privateNativePermitCorsOptions);
 
 app.use((req, res, next) => {
-  if (isPrivateNativePermitCors(Boolean(nativeVoiceHttp), req.path, req.method, req.get("origin"))) {
+  const origin=req.get("origin");
+  if (isPrivateNativePermitCors(Boolean(nativeVoiceHttp), req.path, req.method, origin)) {
     return privateNativePermitCors(req, res, next);
   }
+  // Never fall through to general CORS (it allows broad Capacitor origins).
+  // Native URLSession and WSS keep their dedicated non-CORS auth path.
+  if (isPrivateNativeBrowserRequest(req.path,origin)) return res.sendStatus(403);
   return corsMiddleware(req, res, next);
 });
 app.options("*", corsMiddleware);

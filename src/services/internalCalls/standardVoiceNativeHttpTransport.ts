@@ -91,9 +91,18 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
     res.setHeader("Cache-Control","no-store");
     next();
   },json({limit:4096,strict:true}));
+  type Stage="permit"|"exchange"|"challenge"|"register";
+  type Result="envelope"|"busy"|"foreground_auth"|"permit"|"install_proof"|"voucher_or_authority"|"native_authority"|"issued"|"unavailable";
+  let diagnosticBudget=32;
+  const note=(req:IncomingMessage,stage:Stage,result:Result)=>{
+    if(env.OYI_VERIFIED_THREAD_VOICE_PRIVATE_DIAGNOSTICS!=="true"||closed||!enabled()||diagnosticBudget<=0||
+       onlyHeader(req,"x-oyi-native-installation",36)!==env.OYI_VOIP_SANDBOX_INSTALLATION_ID)return;
+    diagnosticBudget--;
+    try{console.info(JSON.stringify({message:"private_native_voice_pairing_stage",stage,result}));}catch{}
+  };
   router.post(PREFIX+"/permit",async(req,res)=>{
-    if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
-    if(exchangeBusy||Date.now()<nextPermit){res.status(429).json(unavailable);return;}
+    if(!allowedBody(req.body,["installationId"])){note(req,"permit","envelope");res.status(400).json(unavailable);return;}
+    if(exchangeBusy||Date.now()<nextPermit){note(req,"permit","busy");res.status(429).json(unavailable);return;}
     const installationId=req.body.installationId;
     exchangeBusy=true;
     nextPermit=Date.now()+2_000;
@@ -101,39 +110,42 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
       const p=await foregroundPermission(req);
       const gate=enabled();
       if(!gate||!p?.active()||p.installationId!==installationId||permit&&permit.expires>Date.now()){
+        note(req,"permit",gate&&p?.active()&&p.installationId===installationId?"busy":"foreground_auth");
         res.status(403).json(unavailable);return;
       }
       const value=randomBytes(32).toString("base64url"),expires=Math.min(gate.expires,Date.now()+60_000);
       permit={...p,value,expires};
+      note(req,"permit","issued");
       res.json({permit:value,expiresAt:new Date(expires).toISOString()});
-    }catch{res.status(503).json(unavailable);}
+    }catch{note(req,"permit","unavailable");res.status(503).json(unavailable);}
     finally{exchangeBusy=false;}
   });
   router.post(PREFIX+"/exchange",async(req,res)=>{
     const installation=onlyHeader(req,"x-oyi-native-installation",36);
     if(!allowedBody(req.body,["installationId","bootstrap","permit","signature"])||
       !SECRET.test(req.body.bootstrap)||!SECRET.test(req.body.permit)||!/^[A-Za-z0-9_-]{75,100}$/.test(req.body.signature)||
-      req.headers.authorization!==undefined){res.status(400).json(unavailable);return;}
+      req.headers.authorization!==undefined){note(req,"exchange","envelope");res.status(400).json(unavailable);return;}
     const body=req.body;
     const candidate=permit;
     if(exchangeBusy||!candidate||!candidate.active()||candidate.expires<=Date.now()||
       installation!==candidate.installationId||body.installationId!==installation||candidate.value!==body.permit){
-      res.status(403).json(unavailable);return;
+      note(req,"exchange","permit");res.status(403).json(unavailable);return;
     }
     const signature=Buffer.from(body.signature,"base64url");
     const proof=["oyi-native-voip-exchange-v1",body.permit,installation,body.bootstrap].join("\n");
     if(signature.toString("base64url")!==body.signature||!verify("sha256",Buffer.from(proof),key,signature)){
-      res.status(403).json(unavailable);return;
+      note(req,"exchange","install_proof");res.status(403).json(unavailable);return;
     }
     permit=undefined; // compare-and-consume before awaits, only after pinned proof
     exchangeBusy=true;
     try{
       const issued=await deps.generation.exchange(candidate.actorId,candidate.installationId,body.bootstrap);
-      if(!issued||!candidate.active()){res.status(403).json(unavailable);return;}
+      if(!issued||!candidate.active()){note(req,"exchange","voucher_or_authority");res.status(403).json(unavailable);return;}
       const nativeActorAssertion=deps.actorAssertions.issue(issued.session,candidate.installationId);
-      if(!nativeActorAssertion){res.status(503).json(unavailable);return;}
+      if(!nativeActorAssertion){note(req,"exchange","unavailable");res.status(503).json(unavailable);return;}
+      note(req,"exchange","issued");
       res.json({nativeToken:issued.nativeToken,nativeActorAssertion,expiresAt:new Date(issued.session.expires).toISOString()});
-    }catch{res.status(503).json(unavailable);}
+    }catch{note(req,"exchange","unavailable");res.status(503).json(unavailable);}
     finally{exchangeBusy=false;}
   });
   async function nativePermission(req:IncomingMessage, requestedInstall?:string){
@@ -150,23 +162,25 @@ export function createStandardVoiceNativeHttpTransport(env:NodeJS.ProcessEnv, de
     return {session,p:{actorId:actor.actorId,installationId,active}};
   }
   router.post(PREFIX+"/challenge",async(req,res)=>{
-    if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
+    if(!allowedBody(req.body,["installationId"])){note(req,"challenge","envelope");res.status(400).json(unavailable);return;}
     try{
       const auth=await nativePermission(req,req.body.installationId);
       const result=auth&&await deps.enrollment.issue(auth.session,auth.p.installationId);
-      if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
+      if(!result||!auth?.p.active()){note(req,"challenge","native_authority");res.status(403).json(unavailable);return;}
+      note(req,"challenge","issued");
       res.json(result);
-    }catch{res.status(503).json(unavailable);}
+    }catch{note(req,"challenge","unavailable");res.status(503).json(unavailable);}
   });
   router.post(PREFIX+"/register",async(req,res)=>{
-    if(!allowedBody(req.body,["installationId","challengeId","publicKeySpki","signature","token"])){res.status(400).json(unavailable);return;}
+    if(!allowedBody(req.body,["installationId","challengeId","publicKeySpki","signature","token"])){note(req,"register","envelope");res.status(400).json(unavailable);return;}
     const candidate={installationId:req.body.installationId,challengeId:req.body.challengeId,publicKeySpki:req.body.publicKeySpki,signature:req.body.signature,token:req.body.token};
     try{
       const auth=await nativePermission(req,candidate.installationId);
       const result=auth&&await deps.enrollment.register(auth.session,candidate);
-      if(!result||!auth?.p.active()){res.status(403).json(unavailable);return;}
+      if(!result||!auth?.p.active()){note(req,"register","native_authority");res.status(403).json(unavailable);return;}
+      note(req,"register","issued");
       res.json(result);
-    }catch{res.status(503).json(unavailable);}
+    }catch{note(req,"register","unavailable");res.status(503).json(unavailable);}
   });
   router.post(PREFIX+"/revoke",async(req,res)=>{
     if(!allowedBody(req.body,["installationId"])){res.status(400).json(unavailable);return;}
