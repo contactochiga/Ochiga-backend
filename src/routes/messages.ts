@@ -1,6 +1,7 @@
 import { hasPermission } from "../core/foundation/permissions";
 import { hasActiveMaintenanceAuthority } from "../services/maintenanceAuthority";
 import { jobMessageEnabled } from "../services/maintenanceCommunicationActions";
+import { maintenanceCommunicationPilot } from "../services/maintenanceCommunicationPilot";
 import type { RequestHandler } from "express";
 import { Router } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
@@ -29,10 +30,14 @@ function requireMessagesOrAssignedMaintenance(permission:"community.read"|"commu
   return async (req,res,next)=>{
     if(req.user&&hasPermission(req.user,permission))return normal(req,res,next);
     const estate=String(req.oisContext?.estate_id||"");
-    if(!jobMessageEnabled()||req.oisContext?.surface!=="facility"||!estate||!req.user?.id||
+    const pilot=maintenanceCommunicationPilot();
+    const home=String(req.oisContext?.home_id||"");
+    const actor=String(req.user?.id||"");
+    if(!jobMessageEnabled()||!pilot||req.oisContext?.surface!=="facility"||estate!==pilot.estate||
+       (home&&home!==pilot.home)||actor!==pilot.technician||
        !hasPermission(req.user,"support.read"))return normal(req,res,next);
     try{
-      if(!await hasActiveMaintenanceAuthority(estate,String(req.user.id)))return normal(req,res,next);
+      if(!await hasActiveMaintenanceAuthority(estate,actor))return normal(req,res,next);
       res.locals.maintenanceMessagesOnly=true;
       return next();
     }catch{return res.status(503).json({error:"Job communication is unavailable"});}

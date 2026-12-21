@@ -1,16 +1,19 @@
+import {maintenanceCommunicationPilot} from "./maintenanceCommunicationPilot";
 import {Request,Response} from "express";
 import {supabaseAdmin} from "../supabase/supabaseClient";
 
 type Job={id:string;estate_id:string;home_id:string|null;resident_id:string|null;assigned_to:string|null;status:string};
 export const jobMessageActive=(status:string)=>["accepted","in_progress","blocked","overdue"].includes(status);
 export const jobMessageEnabled=()=>process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED==="true" &&
-  process.env.OYI_MAINTENANCE_COMMUNICATION_MESSAGE_ENABLED==="true";
+  process.env.OYI_MAINTENANCE_COMMUNICATION_MESSAGE_ENABLED==="true" && maintenanceCommunicationPilot()!==null;
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 type Projection={can_accept:boolean;can_message:boolean;can_call:false};
 type Binding={assignment_id:string;request_id:string;estate_id:string;home_id:string;resident_id:string;technician_id:string;thread_id:string|null};
 
 function candidate(job:Job,actor:string,surface:unknown) {
-  return Boolean(job.home_id&&job.resident_id&&job.assigned_to&&job.resident_id!==job.assigned_to&&jobMessageActive(job.status)&&
+  const p=maintenanceCommunicationPilot();
+  return Boolean(p&&job.id===p.request&&job.estate_id===p.estate&&job.home_id===p.home&&
+    job.resident_id===p.resident&&job.assigned_to===p.technician&&jobMessageActive(job.status)&&
     ((surface==="facility"&&job.assigned_to===actor)||(surface==="consumer"&&job.resident_id===actor)));
 }
 function bindingMatches(job:Job,b:Binding) {
@@ -46,6 +49,10 @@ export function maintenanceCommunicationAction(operation:"accept"|"thread",expec
     const home=String(req.oisContext.home_id||""),request=String(req.params.id||"");
     if(!uuid.test(actor)||!uuid.test(estate)||!uuid.test(request)||(home&&!uuid.test(home))||
        (expectedSurface==="consumer"&&!home)|| (operation==="accept"&&expectedSurface!=="facility"))
+      return res.status(404).json({error:"Job communication is not available"});
+    const pilot=maintenanceCommunicationPilot();
+    if(!pilot||estate!==pilot.estate||request!==pilot.request||(home&&home!==pilot.home)||
+      actor!==(expectedSurface==="consumer"?pilot.resident:pilot.technician))
       return res.status(404).json({error:"Job communication is not available"});
     try{
       let read=supabaseAdmin.from("maintenance_requests").select("id,estate_id,home_id,resident_id,assigned_to,status")

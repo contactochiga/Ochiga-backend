@@ -131,6 +131,8 @@ try{
   await expect(request("resident",base,{}),404);
   process.env.OYI_MAINTENANCE_COMMUNICATION_MESSAGE_ENABLED="true";
   process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED="true";
+const pilotFor=(seat,from=Date.now()-60000,to=Date.now()+60000)=>[estate,home,job,resident,seat,new Date(from).toISOString(),new Date(to).toISOString()].join(",");
+process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(tech);
   await expect(request("resident",base,{}),409);
   await expect(request("intruder",staff+"accept",{}),404);
   await db.query("update maintenance_requests set assigned_to=$2 where id=$1",[job,"Old Technician Display Name"]);
@@ -160,6 +162,10 @@ try{
   await expect(send("resident","Do not deliver this to the former technician."),409);
   await expect(send("technician","Former technician cannot send."),409);
   assert.equal((await expect(request("resident","/messages/inbox"),200)).threads.find(t=>t.id===a).context.contact_state,"history_only");
+  await expect(request("replacement",staff+"accept",{}),404);
+  await expect(request("resident",base,{}),404);
+  // An independent, explicitly authorized test window is required for a new technician.
+  process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(replacement);
   await expect(request("replacement",staff+"accept",{}),200);
   const next=(await expect(request("resident",base,{}),200)).thread_id;
   assert.notEqual(next,a);

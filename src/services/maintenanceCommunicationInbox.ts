@@ -1,3 +1,4 @@
+import {maintenanceCommunicationPilot} from "./maintenanceCommunicationPilot";
 import {supabaseAdmin} from "../supabase/supabaseClient";
 import {jobMessageEnabled} from "./maintenanceCommunicationActions";
 import {hasActiveMaintenanceAuthority} from "./maintenanceAuthority";
@@ -18,7 +19,10 @@ export async function readMaintenanceInboxContext(input: {
   actorId: string; estateId: string; activeHomeId: string | null; surface: unknown;
 }): Promise<MaintenanceInboxContext | null> {
   const {thread,actorId,estateId,activeHomeId,surface}=input;
-  if(process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED!=="true" || thread.kind!=="maintenance" ||
+  const pilot=maintenanceCommunicationPilot();
+  if(!pilot||estateId!==pilot.estate||thread.home_id!==pilot.home||
+    thread.user_a_id!==pilot.resident||thread.user_b_id!==pilot.technician||
+    actorId!==(surface==="consumer"?pilot.resident:pilot.technician)||process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED!=="true" || thread.kind!=="maintenance" ||
       !thread.home_id || thread.estate_id!==estateId || !["consumer","facility"].includes(String(surface)))return null;
   if(surface==="consumer" ? activeHomeId!==thread.home_id : activeHomeId && activeHomeId!==thread.home_id)return null;
   const [bind,home,member]=await Promise.all([
@@ -30,7 +34,7 @@ export async function readMaintenanceInboxContext(input: {
   ]);
   if(bind.error||home.error||member.error)throw Object.assign(new Error("Job conversation availability could not be verified"),{statusCode:503});
   const b=bind.data;
-  if(!b||!home.data||!member.data||b.resident_id!==thread.user_a_id||b.technician_id!==thread.user_b_id)return null;
+  if(!b||b.request_id!==pilot.request||!home.data||!member.data||b.resident_id!==thread.user_a_id||b.technician_id!==thread.user_b_id)return null;
   if(surface==="facility"){
     if(actorId!==b.technician_id||!await hasActiveMaintenanceAuthority(estateId,actorId))return null;
   }else{

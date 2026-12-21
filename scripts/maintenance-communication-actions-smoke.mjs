@@ -21,6 +21,8 @@ const run=async(handler,input)=>{const res={code:200,result:null,status(n){this.
 const open=maintenanceCommunicationAction("thread","consumer"),accept=maintenanceCommunicationAction("accept","facility");
 assert.equal((await run(open,req("consumer",resident)))[0],404);
 process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED="true";
+const pilotFor=(seat,from=Date.now()-60000,to=Date.now()+60000)=>[estate,home,job,resident,seat,new Date(from).toISOString(),new Date(to).toISOString()].join(",");
+process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(technician);
 process.env.OYI_MAINTENANCE_COMMUNICATION_MESSAGE_ENABLED="true";
 assert.equal((await run(open,req("consumer",resident)))[0],409);
 assert.equal((await run(open,req("consumer",outsider)))[0],404);
@@ -34,8 +36,21 @@ assert.equal(calls[0].args.p_technician,technician);
 assert.deepEqual((await run(open,req("consumer",resident)))[1],{thread_id:thread,estate_id:estate,home_id:home,request_id:job});
 assert.equal(calls[1].args.p_actor,resident);
 assert.deepEqual((await projectMaintenanceCommunication([current],resident,estate,"consumer")).get(job),{can_accept:false,can_message:true,can_call:false});
+// No activation with missing, malformed, expired or oversized authorization.
+for(const gate of ["",pilotFor(technician,Date.now()-120000,Date.now()-60000),
+  pilotFor(technician,Date.now()-1000,Date.now()+3*3600000),pilotFor(technician)+","+outsider]){
+  process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=gate;
+  assert.equal((await run(open,req("consumer",resident)))[0],404);
+  assert.equal((await projectMaintenanceCommunication([current],resident,estate,"consumer")).size,0);
+}
+process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(technician);
+for(const override of [{id:outsider},{home_id:outsider},{estate_id:outsider},{resident_id:outsider},{assigned_to:outsider}]){
+  const wrong={...current,...override};
+  assert.equal((await projectMaintenanceCommunication([wrong],resident,estate,"consumer")).size,0);
+}
+assert.equal((await run(open,{...req("consumer",resident),params:{id:outsider}}))[0],404);
 current.assigned_to=outsider;
-assert.equal((await run(open,req("consumer",resident)))[0],409);
+assert.equal((await run(open,req("consumer",resident)))[0],404);
 current.status="closed";
 assert.equal((await run(open,req("consumer",resident)))[0],404);
 assert.equal(calls.length,2);

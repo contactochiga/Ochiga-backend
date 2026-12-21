@@ -27,6 +27,8 @@ delete process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED;
 assert.equal(await readMaintenanceInboxContext(base),null);
 assert.equal(calls,0);
 process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED="true";
+const pilotFor=(seat,from=Date.now()-60000,to=Date.now()+60000)=>[estate,home,job,resident,seat,new Date(from).toISOString(),new Date(to).toISOString()].join(",");
+process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(technician);
 const expected={kind:"maintenance",request_id:job,title:"Electrical fault",contact_state:"history_only"};
 assert.deepEqual(await readMaintenanceInboxContext(base),expected);
 const facility={...base,actorId:technician,activeHomeId:null,surface:"facility"};
