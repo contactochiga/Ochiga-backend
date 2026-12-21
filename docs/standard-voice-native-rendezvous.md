@@ -300,3 +300,24 @@ HTTP 200 means acceptance, never proof of ringing or answer. No retries.
 Deployment and code are distinct: even if all fixtures are green, prove true
 sandbox ringing on one signed handset and two-way audible media using the exact
 scope; process health or a timer advancing is not proof of audible media.
+
+### Ordinary missed-call alert is a separate delivery
+A missed-call row is already durable, recipient-specific and deduplicated, but
+remains in-app. The dormant sandbox alert contract is not mounted and does not
+create database rights, a token endpoint, a sender, or a CallKit entry.
+
+Before a private Consumer push can run, verify a distinct ordinary APNs alert
+token (not PushKit) on the exact enrolled signed installation, honor the
+recipient's existing Messages push policy, and bind an atomic server-only
+outbox claim to the canonical missed receipt and permission. The outbox worker
+must recheck device generation, current proof and policy at send time; exact
+unique claim and ambiguous provider outcomes must never fan out or auto-replay.
+The lock-screen alert has generic copy and an opaque call reference. On tap,
+resolve the thread from a server-authenticated recipient-owned receipt; never
+navigate to a thread from an untrusted payload. No names, estate labels,
+phone numbers or scope IDs may appear on the lock screen. Reverse calls to a
+Facility operator are excluded until the equivalent Facility native install,
+topic, permission and exact route are independently validated.
+
+Phone Recents is the system's own record of a genuine CallKit call. The alert
+path does not use CallKit, synthesize a new incoming call, or backfill Recents.
