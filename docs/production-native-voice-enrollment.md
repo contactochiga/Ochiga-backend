@@ -41,3 +41,13 @@ vectors with authorized fixtures; never ship mocked verification. A mounted
 bridge must bind the signed bytes exactly to app ID, production environment,
 nonce, current actor/install, and the PushKit token registration request.
 Physical rollout also needs real device rotation/sign-out and APNs acceptance.
+
+The unmounted Apple composition supports the verifier's implementation-neutral
+attestation and assertion interfaces. For assertion registration the exact UTF-8
+LF-joined transcript (no trailing LF) is: `oyi-production-voip-register-v1`,
+bundle ID, `production`, challenge UUID, nonce, authenticated actor UUID,
+authenticated session UUID, install UUID, Apple key ID, lowercase PushKit
+token. iOS signs the SHA-256 of those bytes with App Attest. An original
+attestation requires a separate durable one-use pre-install lease; do not
+accept a challenge read from an app request or substitute the post-install
+assertion challenge. Neither Apple API is mounted here.
