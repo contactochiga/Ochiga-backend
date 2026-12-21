@@ -84,6 +84,33 @@ assert.match((await response()).answer, /default timezone; no verified estate ti
 const readCount = reads.length;
 assert.ok((await loadFacilityOperationalReport(args(message, "facility", "e2"), now)).every(x => x.truth_state === "unavailable"));
 assert.equal(reads.length, readCount);
+fail = "";
+configuredTimezone = "Africa/Lagos";
+for (const [prompt, expectedDomain] of [
+  ["Show an operational report for this week for this facility.", "operations"],
+  ["Show a read-only summary of maintenance, security, and utilities for this week.", "operations"],
+  ["Show a weekly maintenance report for this facility.", "maintenance"],
+  ["Show a maintenance report for this facility for this week.", "maintenance"],
+]) {
+  const trial = args(prompt);
+  assert.equal(capabilityService.resolve(trial).capability?.key, capability.key, prompt);
+  const before = reads.length;
+  const facts = await loadFacilityOperationalReport(trial, now);
+  const result = await capability.buildReadResponse(trial, facts.map(evidenceFromFact));
+  assert.equal(result.status, "answered", prompt);
+  assert.match(result.answer, /this week:.*Maintenance requests created: 1\./);
+  if (expectedDomain === "maintenance") {
+    assert.deepEqual(reads.slice(before), ["estates", "maintenance_requests"]);
+    assert.doesNotMatch(result.answer, /Security incidents|Utility activity/);
+  } else {
+    assert.match(result.answer, /Security incidents opened: 1/);
+  }
+}
+const maintenanceDenied = args("Show a weekly maintenance report for this facility.");
+maintenanceDenied.actor = { ...actor, permissions: [], household_denied_permissions: ["support.read", "maintenance.read"] };
+const beforeDenied = reads.length;
+assert.ok((await loadFacilityOperationalReport(maintenanceDenied, now)).every(fact => fact.truth_state === "unavailable"));
+assert.equal(reads.length, beforeDenied, "A maintenance report without maintenance.read must not query any source");
 const denied = args(message);
 denied.actor = null;
 assert.equal(capabilityService.resolve(denied).authority?.allowed, false);
@@ -93,6 +120,8 @@ for (const prompt of [
   "Show an operational report for North Estate today",
   "Show an operational report today and send it to the manager",
   "Export this week's operational report",
+  "Show an operational report for this week for North Estate.",
+  "Show a weekly maintenance report for this facility and email it.",
 ]) assert.notEqual(capabilityService.resolve(args(prompt)).capability?.key, capability.key, prompt);
 assert.notEqual(capabilityService.resolve(args(message, "consumer")).capability?.key, capability.key);
 console.log("Facility operational report: exact scopes and date boundaries, no unsupported data, writes or exports, honest partials.");
