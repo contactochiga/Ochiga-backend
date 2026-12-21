@@ -1,3 +1,4 @@
+import { maintenanceCommunicationAction } from "../services/maintenanceCommunicationActions";
 // src/routes/facilityMaintenanceRoutes.ts
 import { Router } from "express";
 import {
@@ -35,6 +36,9 @@ router.get("/:id/timeline", requirePermission("support.read"), getMaintenanceTim
 
 // PATCH /facility/maintenance/:id
 router.patch("/:id", requirePermission("support.assign"), auditOnSuccess("support.ticket.assigned", "support_ticket", "id"), updateMaintenance);
+
+router.post("/:id/communication/accept", requirePermission("support.read"), maintenanceCommunicationAction("accept","facility"));
+router.post("/:id/communication/thread", requirePermission("support.read"), maintenanceCommunicationAction("thread","facility"));
 
 router.post("/:id/media", requirePermission("support.assign"), uploadFacilityMaintenanceMedia);
 

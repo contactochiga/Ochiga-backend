@@ -1,3 +1,4 @@
+import { projectMaintenanceCommunication } from "../services/maintenanceCommunicationActions";
 // src/controllers/maintenance.controller.ts
 import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -475,7 +476,9 @@ export async function listFacilityMaintenance(req: AuthReq, res: Response) {
 
     if (error) return res.status(500).json({ error: error.message });
 
-    return res.json({ requests: data || [] });
+    const jobs=data||[];
+    const communication=await projectMaintenanceCommunication(jobs,String(userId),estateId,req.oisContext?.surface);
+    return res.json({requests:jobs.map(job=>communication.has(job.id)?{...job,communication:communication.get(job.id)}:job)});
   } catch (e: any) {
     console.error("listFacilityMaintenance error:", e?.message || e);
     return res.status(500).json({ error: e.message || "Server error" });
@@ -651,7 +654,9 @@ export async function getResidentMaintenanceDetail(req: AuthReq, res: Response) 
     let room: {id:string;name:string}|null=null;
     if(row.room_id){const result=await supabaseAdmin.from("rooms").select("id,name").eq("id",row.room_id).eq("estate_id",estateId).eq("home_id",homeId).maybeSingle();if(result.error)return res.status(503).json({error:"Unable to load request room"});room=result.data||null;}
     const technician=await verifiedMaintenanceAssignee(estateId,row.assigned_to);
+    const communication=(await projectMaintenanceCommunication([row],String(userId),estateId,req.oisContext?.surface)).get(row.id);
     return res.json({ request: {
+      ...(communication ? {communication} : {}),
       room,technician,scheduled_at:row.scheduled_at||null,scheduled_end_at:row.scheduled_end_at||null,appointment_status:row.appointment_status||null,
       id:row.id, title:row.title, description:row.description, category:row.category, priority:row.priority, status:row.status, created_at:row.created_at, updated_at:row.updated_at,
       assigned: Boolean(row.assigned_to), accepted_at:row.accepted_at || null, completed_at:row.completed_at || null, verified_at:row.verified_at || null, closed_at:row.closed_at || null, cancelled_at:row.cancelled_at || null,

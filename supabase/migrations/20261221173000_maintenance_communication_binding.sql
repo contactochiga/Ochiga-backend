@@ -62,6 +62,8 @@ begin
   if not found or job.assigned_to is distinct from p_technician or job.resident_id is null
      or job.resident_id=p_technician or coalesce(job.status::text,'') not in ('accepted','in_progress','blocked','overdue')
      or not exists (select 1 from public.homes where id=p_home and estate_id=p_estate)
+     or not exists (select 1 from public.users where id=job.resident_id and account_status='active')
+     or not exists (select 1 from public.users where id=job.assigned_to and account_status='active')
      or not exists (select 1 from public.estate_memberships where
        user_id=p_technician and estate_id=p_estate and status='active' and role::text in
        ('owner','admin','manager','estate_admin','facility_manager','maintenance_operator'))
@@ -95,6 +97,8 @@ begin
   if not found or p_actor is null or p_actor not in (binding.resident_id,binding.technician_id)
      or not exists (select 1 from public.home_memberships where user_id=binding.resident_id and home_id=p_home and status='active')
      or not exists (select 1 from public.homes where id=p_home and estate_id=p_estate)
+     or not exists (select 1 from public.users where id=job.resident_id and account_status='active')
+     or not exists (select 1 from public.users where id=job.assigned_to and account_status='active')
      or not exists (select 1 from public.estate_memberships where
        user_id=binding.technician_id and estate_id=p_estate and status='active' and role::text in
        ('owner','admin','manager','estate_admin','facility_manager','maintenance_operator'))

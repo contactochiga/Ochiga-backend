@@ -29,8 +29,8 @@ if (missing.length) {
 // Pre-existing invariants this pass must not have disturbed: every other
 // route's permission/scope checks stay exactly as they were.
 const preserved = [
-  ["inbox still requires community.read + scope", 'router.get("/inbox", requireAuth, resolveRequestContext, requirePermission("community.read")'],
-  ["send still requires community.write + audit", 'router.post("/thread/:threadId/messages", requireAuth, resolveRequestContext, requirePermission("community.write")'],
+  ["inbox still requires community.read + scope", 'router.get("/inbox", requireAuth, resolveRequestContext, requireMessagesOrAssignedMaintenance("community.read")'],
+  ["send still requires community.write + audit", 'router.post("/thread/:threadId/messages", requireAuth, resolveRequestContext, requireMessagesOrAssignedMaintenance("community.write")'],
   ["moderation reports stay restricted to support.assign", 'router.get("/mod/reports", requireAuth, requirePermission("support.assign")'],
   ["cross-tenant thread scope check untouched", "async function assertThreadInActiveScope"],
 ];

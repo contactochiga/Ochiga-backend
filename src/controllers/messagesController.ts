@@ -450,6 +450,7 @@ export async function listInbox(req: Request, res: Response) {
     .eq("is_archived", false)
     .order("last_message_at", { ascending: false, nullsFirst: false });
   if(!facilityInbox) threadQuery = homeId ? threadQuery.eq("home_id", homeId) : threadQuery.is("home_id", null);
+  if(res.locals?.maintenanceMessagesOnly===true)threadQuery=threadQuery.eq("kind","maintenance");
   const { data: candidates, error: tErr } = await threadQuery;
 
   if (tErr) return res.status(500).json({ error: tErr.message });
@@ -626,6 +627,7 @@ export async function listThreadMessages(req: Request, res: Response) {
   const { data: thread, error: threadErr } = await getThreadById(threadId);
   if (threadErr) return res.status(500).json({ error: threadErr.message });
   if (!thread?.id) return res.status(404).json({ error: "Thread not found" });
+  if(res.locals?.maintenanceMessagesOnly===true&&thread.kind!=="maintenance")return res.status(404).json({error:"Thread not found"});
   try {
     await assertThreadInActiveScope(req, user, thread, true);
   } catch (error: any) {
@@ -708,11 +710,11 @@ export async function persistAndDeliverDirectMessage(input: {user:any;thread:any
   const senderName = clean(user.username || "");
   const title = senderName ? `New message from ${senderName}` : "New message";
   const io = getIO();
-  io?.to(`thread:${threadId}`).emit("dm:new", msg);
+  if(thread.kind!=="maintenance")io?.to(`thread:${threadId}`).emit("dm:new", msg);
   io?.to(`user:${user.id}`).emit("dm:new", msg);
   for (const r of recipients || []) {
     const uid = String((r as any).user_id || "");
-    if (!uid) continue;
+    if (!uid || (thread.kind==="maintenance" && ![thread.user_a_id,thread.user_b_id].includes(uid))) continue;
     io?.to(`user:${uid}`).emit("dm:new", msg);
     await NotificationService.sendToUser(uid, {
       title,
@@ -783,8 +785,14 @@ export async function sendMessage(req: Request, res: Response) {
   const { data: thread, error: tErr } = await getThreadById(threadId);
   if (tErr) return res.status(500).json({ error: tErr.message });
   if (!thread?.id) return res.status(404).json({ error: "Thread not found" });
+  if(res.locals?.maintenanceMessagesOnly===true&&thread.kind!=="maintenance")return res.status(404).json({error:"Thread not found"});
   try {
-    await assertThreadInActiveScope(req, user, thread);
+    if(thread.kind==="maintenance"){
+      const context=await assertThreadInActiveScope(req,user,thread,true);
+      if(context?.contact_state!=="active")return res.status(409).json({error:"This job conversation is now read-only"});
+      if(messageType!=="text"||!body||Object.keys(metadata).length)
+        return res.status(400).json({error:"Job conversations currently support text only"});
+    }else await assertThreadInActiveScope(req, user, thread);
   } catch (error: any) {
     return res.status(error?.statusCode || 403).json({ error: error?.message || "Unauthorized" });
   }
@@ -800,7 +808,7 @@ export async function sendMessage(req: Request, res: Response) {
   try {
     const msg=await persistAndDeliverDirectMessage({user,thread,threadId,body,caption,messageType,metadata});
     return res.json({ok:true,message:msg});
-  }catch(error:any){return res.status(500).json({error:error?.message||"Message send failed"});}
+  }catch(error:any){if(thread.kind==="maintenance")return res.status(error?.code==="42501"?409:503).json({error:error?.code==="42501"?"Job assignment changed":"Could not send job message"});return res.status(500).json({error:error?.message||"Message send failed"});}
 }
 
 export async function uploadMessageMedia(req: Request, res: Response) {
@@ -847,8 +855,9 @@ export async function markThreadRead(req: Request, res: Response) {
   const { data: thread, error: threadErr } = await getThreadById(threadId);
   if (threadErr) return res.status(500).json({ error: threadErr.message });
   if (!thread?.id) return res.status(404).json({ error: "Thread not found" });
+  if(res.locals?.maintenanceMessagesOnly===true&&thread.kind!=="maintenance")return res.status(404).json({error:"Thread not found"});
   try {
-    await assertThreadInActiveScope(req, user, thread);
+    await assertThreadInActiveScope(req, user, thread, true);
   } catch (error: any) {
     return res.status(error?.statusCode || 403).json({ error: error?.message || "Thread is outside the selected context" });
   }

@@ -1,3 +1,7 @@
+import { hasPermission } from "../core/foundation/permissions";
+import { hasActiveMaintenanceAuthority } from "../services/maintenanceAuthority";
+import { jobMessageEnabled } from "../services/maintenanceCommunicationActions";
+import type { RequestHandler } from "express";
 import { Router } from "express";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { auditOnSuccess } from "../middleware/audit";
@@ -19,14 +23,30 @@ import {
 
 const router = Router();
 
+// Technicians receive only exact job inbox threads, never a blanket Community grant.
+function requireMessagesOrAssignedMaintenance(permission:"community.read"|"community.write"):RequestHandler {
+  const normal=requirePermission(permission);
+  return async (req,res,next)=>{
+    if(req.user&&hasPermission(req.user,permission))return normal(req,res,next);
+    const estate=String(req.oisContext?.estate_id||"");
+    if(!jobMessageEnabled()||req.oisContext?.surface!=="facility"||!estate||!req.user?.id||
+       !hasPermission(req.user,"support.read"))return normal(req,res,next);
+    try{
+      if(!await hasActiveMaintenanceAuthority(estate,String(req.user.id)))return normal(req,res,next);
+      res.locals.maintenanceMessagesOnly=true;
+      return next();
+    }catch{return res.status(503).json({error:"Job communication is unavailable"});}
+  };
+}
+
 router.get("/residents", requireAuth, resolveRequestContext, requirePermission("community.read"), listResidents);
 router.post("/presence/ping", requireAuth, resolveRequestContext, requirePermission("community.read"), pingPresence);
-router.get("/inbox", requireAuth, resolveRequestContext, requirePermission("community.read"), listInbox);
+router.get("/inbox", requireAuth, resolveRequestContext, requireMessagesOrAssignedMaintenance("community.read"), listInbox);
 router.post("/thread/direct", requireAuth, resolveRequestContext, requirePermission("community.write"), createOrGetDirectThread);
 router.post("/media/upload", requireAuth, resolveRequestContext, requirePermission("community.write"), auditOnSuccess("document.generated", "message_media", "mediaId"), uploadMessageMedia);
-router.get("/thread/:threadId/messages", requireAuth, resolveRequestContext, requirePermission("community.read"), listThreadMessages);
-router.post("/thread/:threadId/messages", requireAuth, resolveRequestContext, requirePermission("community.write"), auditOnSuccess("message.sent", "thread", "threadId"), sendMessage);
-router.post("/thread/:threadId/read", requireAuth, resolveRequestContext, requirePermission("community.read"), markThreadRead);
+router.get("/thread/:threadId/messages", requireAuth, resolveRequestContext, requireMessagesOrAssignedMaintenance("community.read"), listThreadMessages);
+router.post("/thread/:threadId/messages", requireAuth, resolveRequestContext, requireMessagesOrAssignedMaintenance("community.write"), auditOnSuccess("message.sent", "thread", "threadId"), sendMessage);
+router.post("/thread/:threadId/read", requireAuth, resolveRequestContext, requireMessagesOrAssignedMaintenance("community.read"), markThreadRead);
 router.post("/thread/:threadId/archive", requireAuth, resolveRequestContext, requirePermission("community.write"), auditOnSuccess("message.thread_archived", "thread", "threadId"), setThreadArchived);
 
 router.post("/message/:messageId/report", requireAuth, resolveRequestContext, requirePermission("community.write"), auditOnSuccess("message.moderated", "message", "messageId"), reportMessage);

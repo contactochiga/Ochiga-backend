@@ -1,17 +1,18 @@
 import {supabaseAdmin} from "../supabase/supabaseClient";
+import {jobMessageEnabled} from "./maintenanceCommunicationActions";
 import {hasActiveMaintenanceAuthority} from "./maintenanceAuthority";
 
 export type MaintenanceInboxContext = {
-  kind: "maintenance"; request_id: string; title: string | null; contact_state: "history_only";
+  kind: "maintenance"; request_id: string; title: string | null; contact_state: "active" | "history_only";
 };
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-export function formatMaintenanceHistoryContext(requestId: string, title: unknown): MaintenanceInboxContext | null {
+export function formatMaintenanceHistoryContext(requestId: string, title: unknown, active=false): MaintenanceInboxContext | null {
   if (!uuid.test(requestId)) return null;
   const clean = typeof title === "string" ? title.replace(/[\p{Cc}\p{Cf}]+/gu," ").replace(/\s+/g," ").trim().slice(0,100) : "";
-  return {kind:"maintenance",request_id:requestId,title:clean || null,contact_state:"history_only"};
+  return {kind:"maintenance",request_id:requestId,title:clean || null,contact_state:active?"active":"history_only"};
 }
 
-/** Read-only pilot. Opening or sending is not enabled by this projection. */
+/** The UI state is advisory; message INSERT revalidates the exact assignment under lock. */
 export async function readMaintenanceInboxContext(input: {
   thread: { id: string; estate_id: string; home_id: string | null; kind: string; title?: unknown; user_a_id: string; user_b_id: string };
   actorId: string; estateId: string; activeHomeId: string | null; surface: unknown;
@@ -21,7 +22,7 @@ export async function readMaintenanceInboxContext(input: {
       !thread.home_id || thread.estate_id!==estateId || !["consumer","facility"].includes(String(surface)))return null;
   if(surface==="consumer" ? activeHomeId!==thread.home_id : activeHomeId && activeHomeId!==thread.home_id)return null;
   const [bind,home,member]=await Promise.all([
-    supabaseAdmin.from("maintenance_communication_bindings").select("request_id,resident_id,technician_id")
+    supabaseAdmin.from("maintenance_communication_bindings").select("request_id,resident_id,technician_id,revoked_at")
       .eq("thread_id",thread.id).eq("estate_id",estateId).eq("home_id",thread.home_id).maybeSingle(),
     supabaseAdmin.from("homes").select("id").eq("id",thread.home_id).eq("estate_id",estateId).maybeSingle(),
     supabaseAdmin.from("dm_thread_members").select("user_id").eq("thread_id",thread.id)
@@ -39,5 +40,5 @@ export async function readMaintenanceInboxContext(input: {
     if(resident.error)throw Object.assign(new Error("Home membership could not be verified"),{statusCode:503});
     if(!resident.data)return null;
   }
-  return formatMaintenanceHistoryContext(b.request_id,thread.title);
+  return formatMaintenanceHistoryContext(b.request_id,thread.title,jobMessageEnabled()&&b.revoked_at===null);
 }
