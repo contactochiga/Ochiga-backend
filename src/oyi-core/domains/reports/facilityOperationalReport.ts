@@ -65,7 +65,7 @@ export async function loadFacilityOperationalReport(context: CapabilityContext, 
   const request = parseFacilityReportRequest(context.resolvedTurn.semantic_frame.normalizedText);
   const selectedSources = request?.domain === "maintenance" ? sources.filter(source => source.kind === "maintenance") : sources;
   const estateId = estateFor(context);
-  if (!request || !estateId) return selectedSources.map(source => sourceFact(source, estateId, null, null));
+  if (!request || !estateId || (request.domain === "maintenance" && (!context.actor || !hasPermission(context.actor, "maintenance.read")))) return selectedSources.map(source => sourceFact(source, estateId, null, null));
   const { period } = request;
   let zone = DEFAULT_TIMEZONE;
   let timezoneFallback = true;
