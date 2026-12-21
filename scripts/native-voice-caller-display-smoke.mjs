@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import {nativeVoiceCallerDisplay} from "../dist/services/internalCalls/nativeVoiceCallerDisplay.js";
+const pair={facilityActorId:"desk",residentActorId:"resident",estateId:"estate",homeId:"home"};
+const grant={pair,threadId:"canonical"};
+const profile={actorId:"desk",displayName:"Assigned Person",allowedForRecipient:true};
+const estateMembership={actorId:"desk",estateId:"estate",status:"active",role:"maintenance_operator"};
+const run=(scope={},from="desk",to="resident")=>nativeVoiceCallerDisplay(grant,from,to,{profile,estateMembership,...scope});
+assert.deepEqual(run(),{displayName:"Assigned Person",estateRoleLabel:"Maintenance"});
+assert.deepEqual(run({estateMembership:{...estateMembership,role:"Technician"}}),{displayName:"Assigned Person"});
+assert.deepEqual(run({estateMembership:{...estateMembership,estateId:"other"}}),{displayName:"Assigned Person"});
+assert.deepEqual(run({estateMembership:{...estateMembership,status:"inactive"}}),{displayName:"Assigned Person"});
+assert.equal(run({profile:{...profile,allowedForRecipient:false}}),null);
+assert.equal(run({profile:{...profile,actorId:"other"}}),null);
+assert.equal(run({}, "desk","other"),null);
+assert.equal(run({profile:{...profile,displayName:"personal@email.example"}}),null);
+assert.equal(run({profile:{...profile,displayName:"+234 123 456 7890"}}),null);
+console.log("Caller identity privacy and current scoped role passed.");

@@ -30,7 +30,8 @@ const runtime=new ThreadVoiceRuntime({authorize,
   wakeNative:id=>transport?.wake(id)??Promise.resolve(null),persist:async()=>true},env);
 const actorAssertions=createNativeVoiceActorAssertions({keyId:"fixture",key:Buffer.alloc(32,9)});
 const bootstrap=randomBytes(32).toString("base64url");
-const adapters={actorAssertions,runtime,authorize,pinnedPublicKeySpki:spki,
+const identityCalls=[];
+const adapters={callerIdentity:async (scope)=>{identityCalls.push(scope);return {displayName:"Facility Test Operator",estateRoleLabel:"Facility Manager",unexpected:"never expose"};},actorAssertions,runtime,authorize,pinnedPublicKeySpki:spki,
   consumeApprovedVoucher:async (s,candidate)=>{if(candidate!==bootstrap||used||s.installationId!==installationId)return false;used=true;return true;},
   apns:{providerToken:async()=>jwt(fac),send:async request=>{delivery=request;deliveries++;return {status:200};}},
   verifyConsumerBearer:createNativeForegroundVerifier({appJwtKey:fixtureKey,residentActorId:res,deadline:Date.now()+120_000,
@@ -88,6 +89,7 @@ try {
   await wsDenied("/socket",headers);
   await wsDenied("/socket",oldBearer);
   await wsDenied("/socket?x=1",nativeHeaders);
+  assert.deepEqual(identityCalls,[],"unbound and unauthorized sockets must never look up identity");
   const started=await runtime.register(scope,"desk",()=>authorized);assert.ok(started.ok);
   assert.equal((await runtime.dispatch("desk","start",{threadId:id(404)})).ok,false);
   assert.equal(deliveries,0);
@@ -110,6 +112,8 @@ try {
     signature:signed(["oyi-native-voip-bind-v1",challenge.challenge,seat.callId,wake.payload.handoff,installationId])}));
   const bound=await wait(x=>x.t==="bound");
   assert.equal(bound.callId,seat.callId);
+  assert.deepEqual(identityCalls,[{threadId,homeId,estateId,callerId:fac,recipientId:res}]);
+  assert.deepEqual(bound.callerIdentity,{displayName:"Facility Test Operator",estateRoleLabel:"Facility Manager"});
   ws.send(JSON.stringify({v:1,t:"command",requestId:id(91),name:"accept",body:{threadId,callId:seat.callId}}));
   const accepted=await wait(x=>x.t==="event"&&x.name==="state"&&x.body.state==="accepted");
   assert.equal(accepted.body.callId,seat.callId);

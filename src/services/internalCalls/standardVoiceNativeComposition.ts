@@ -14,6 +14,7 @@ type Options={
   actorAssertions:NonNullable<ReturnType<typeof createNativeVoiceActorAssertions>>;
   apns:Parameters<typeof sendSandboxVoip>[1];
   pinnedPublicKeySpki:Buffer;
+  callerIdentity?:Parameters<typeof createStandardVoiceNativeHttpTransport>[1]["callerIdentity"];
 };
 
 export function createStandardNativeComposition(env:NodeJS.ProcessEnv,opts:Options) {
@@ -51,7 +52,7 @@ export function createStandardNativeComposition(env:NodeJS.ProcessEnv,opts:Optio
   });
   const enrollment:StandardVoiceInstallProof=new StandardVoiceInstallProof(snapshot,{sessionIsCurrent:session=>generation.isCurrent(session),rendezvous});
   const transport=createStandardVoiceNativeHttpTransport(env,{generation,enrollment,rendezvous,runtime,
-    actorAssertions:opts.actorAssertions,verifyConsumerBearer:opts.verifyConsumerBearer,
+    callerIdentity:opts.callerIdentity,actorAssertions:opts.actorAssertions,verifyConsumerBearer:opts.verifyConsumerBearer,
     pinnedPublicKeySpki:opts.pinnedPublicKeySpki,pinnedPublicKeySha256:env.OYI_VOIP_SANDBOX_INSTALLATION_SPKI_SHA256??""});
   if(!transport)return null;
 
