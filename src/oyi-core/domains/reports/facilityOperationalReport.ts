@@ -3,7 +3,7 @@ import { hasPermission } from "../../../core/foundation/permissions";
 import { actorHasFacilityReadScope } from "../../../intelligence-core/permissionEngine";
 import type { CapabilityContext } from "../../contracts/capability";
 import type { IntelligenceFact } from "../../contracts/canonicalConversation";
-import { facilityOperationalReportIntent, type FacilityReportPeriod } from "../../interpretation/facilityOperationalReportIntent";
+import { parseFacilityReportRequest, type FacilityReportPeriod } from "../../interpretation/facilityOperationalReportIntent";
 
 const DAY = 86_400_000;
 const DEFAULT_TIMEZONE = "Africa/Lagos"; // Existing Oyi scheduler default; identified as such in the answer.
@@ -62,9 +62,11 @@ function sourceFact(source: Source, estateId: string | null, window: ReportWindo
 }
 
 export async function loadFacilityOperationalReport(context: CapabilityContext, now = new Date()): Promise<IntelligenceFact[]> {
-  const period = facilityOperationalReportIntent(context.resolvedTurn.semantic_frame.normalizedText);
+  const request = parseFacilityReportRequest(context.resolvedTurn.semantic_frame.normalizedText);
+  const selectedSources = request?.domain === "maintenance" ? sources.filter(source => source.kind === "maintenance") : sources;
   const estateId = estateFor(context);
-  if (!period || !estateId) return sources.map(source => sourceFact(source, estateId, null, null));
+  if (!request || !estateId) return selectedSources.map(source => sourceFact(source, estateId, null, null));
+  const { period } = request;
   let zone = DEFAULT_TIMEZONE;
   let timezoneFallback = true;
   try {
@@ -80,7 +82,7 @@ export async function loadFacilityOperationalReport(context: CapabilityContext, 
     // An unavailable/invalid zone cannot silently be treated as configured.
   }
   const window = { ...facilityReportWindow(period, now, zone), zone, timezoneFallback, period };
-  return Promise.all(sources.map(async source => {
+  return Promise.all(selectedSources.map(async source => {
     try {
       const { error, count } = await supabaseAdmin.from(source.table)
         .select("id", { count: "exact", head: true }).eq("estate_id", estateId)
@@ -100,12 +102,14 @@ export function buildFacilityOperationalReportAnswer(facts: IntelligenceFact[]) 
   const from = window && format ? format.format(Date.parse(window.from)) : null;
   const to = window && format ? format.format(Date.parse(window.to)) : null;
   const timing = window ? `Facility report for ${window.period}: ${from} to ${to} (${window.zone}${window.timezoneFallback ? ", default timezone; no verified estate timezone available" : ""}). ` : "";
-  const parts = sources.map(source => {
+  const maintenanceOnly = observations.length === 1 && observations[0]?.source === "maintenance";
+  const expectedSources = maintenanceOnly ? sources.filter(source => source.kind === "maintenance") : sources;
+  const parts = expectedSources.map(source => {
     const count = observations.find(row => row.source === source.kind)?.count;
     return count == null ? `${source.label}: source unavailable.` : `${source.label}: ${count}.`;
   });
   return {
-    status: observations.filter(row => row.count !== null).length === 2 ? "answered" as const : "unavailable" as const,
-    answer: timing + parts.join(" ") + " Utility activity is not included. This is not a full estate report.",
+    status: expectedSources.every(source => observations.some(row => row.source === source.kind && row.count !== null)) ? "answered" as const : "unavailable" as const,
+    answer: timing + parts.join(" ") + (maintenanceOnly ? "" : " Utility activity is not included. This is not a full estate report."),
   };
 }
