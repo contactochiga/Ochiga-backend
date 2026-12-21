@@ -46,7 +46,8 @@ console.log("Messages archive smoke passed.");
 // Shared scope boundary: trust resolved nulls, never client hints; require exact thread membership.
 assertScope("resolved context is authoritative", "if (context) return { estateId: clean(context.estate_id), homeId: clean(context.home_id) }");
 assertScope("estate scope is mandatory", 'if (!estateId || String(thread?.estate_id || "") !== estateId)');
-assertScope("thread home scope is exact", "if (threadHomeId !== homeId)");
+assertScope("thread home scope is exact outside the separately authorized Facility pair", "if (threadHomeId !== homeId && !shared)");
+assertScope("Facility exception uses verified shared thread authority", "await sharedFacilityThreadAllowed(estateId,thread,String(user.id),true)");
 assertScope("membership scope is verified", "clean(member.data.estate_id) !== estateId || clean(member.data.home_id) !== threadHomeId");
 const inboxSource = controller.slice(controller.indexOf("export async function listInbox"), controller.indexOf("export async function listThreadMessages"));
 if ((inboxSource.match(/\.eq\("estate_id", estateId\)/g)||[]).length < 4) throw new Error("Inbox queries must be estate-scoped");
@@ -55,4 +56,4 @@ function assertScope(label, needle) { if (!controller.includes(needle)) throw ne
 assertScope("active facility membership is required", '.from("estate_memberships").select("user_id,role").eq("estate_id",estateId).eq("status","active")');
 assertScope("both participant identities are required", "ids.size===2&&ids.has(a)&&ids.has(b)");
 assertScope("staff cannot inspect household conversations", "!homeUsers.has(facilityId)");
-assertScope("facility inbox checks each candidate", "await assertThreadInActiveScope(req,user,thread);threads.push(thread)");
+assertScope("facility inbox checks each candidate", "const context=await assertThreadInActiveScope(req,user,thread,true);if(context)jobContextByThread.set(String(thread.id),context);threads.push(thread)");
