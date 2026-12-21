@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
+import { permissionAliases } from "../../capabilities/readPermissionPolicy";
 import { hasPermission } from "../../../core/foundation/permissions";
 import { actorHasFacilityReadScope } from "../../../intelligence-core/permissionEngine";
 import type { CapabilityContext } from "../../contracts/capability";
@@ -65,7 +66,7 @@ export async function loadFacilityOperationalReport(context: CapabilityContext, 
   const request = parseFacilityReportRequest(context.resolvedTurn.semantic_frame.normalizedText);
   const selectedSources = request?.domain === "maintenance" ? sources.filter(source => source.kind === "maintenance") : sources;
   const estateId = estateFor(context);
-  if (!request || !estateId || (request.domain === "maintenance" && (!context.actor || !hasPermission(context.actor, "maintenance.read")))) return selectedSources.map(source => sourceFact(source, estateId, null, null));
+  if (!request || !estateId || (request.domain === "maintenance" && !permissionAliases("maintenance.read").some(permission => hasPermission(context.actor, permission)))) return selectedSources.map(source => sourceFact(source, estateId, null, null));
   const { period } = request;
   let zone = DEFAULT_TIMEZONE;
   let timezoneFallback = true;
