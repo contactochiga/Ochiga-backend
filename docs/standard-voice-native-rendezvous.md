@@ -308,3 +308,22 @@ same-estate display name and active estate membership. Failed or timed-out
 lookups retain the generic label; unknown roles are omitted. The generic APNs
 wake is unchanged. The current iPhone initiates this binding when the user
 answers, so this does not name calls on initial ring or calls never answered.
+
+### Native-first routing inside the existing sandbox scope
+
+When Facility starts a call for the exact approved scope with a current native
+registration, reserve the native seat first even if the same Consumer thread
+has one idle foreground subscription. This does not displace an active call or
+a different-thread subscription. Only a successfully verified installation
+handoff parks that idle subscription; it cannot accept or receive the native
+ring. A normal reauthorization restores it when the native socket leaves.
+Foreground fallback is available when the native path is unavailable before
+APNs submission; an ambiguous submission keeps the same seat and never
+creates a parallel web ring. APNs submission is not proof of device ringing.
+
+The push still contains no caller identity. A future pre-answer name update must
+report the incoming CallKit UUID promptly, then update that same UUID from a
+bounded lookup authorized by the current install, generation, exact ringing
+call and separately domain-scoped proof. The lookup must not redeem the answer
+handoff, bind a media socket, or silently substitute a role/name. Late or failed
+lookup preserves the generic label. No pre-answer lookup is enabled here.
