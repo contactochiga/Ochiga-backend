@@ -1,4 +1,5 @@
 import {createHash,createPublicKey,randomBytes,randomUUID,verify} from "node:crypto";
+import type {VoiceMaterialEnvelope} from "./productionVoiceMaterialSeal";
 import {integratedThreadVoiceEnabled,parseThreadVoiceDeviceCanary} from "./threadVoiceAuthority";
 const ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
@@ -17,6 +18,8 @@ export type ProductionVoiceInstallPorts={
  freshLoginIsCurrent(seed:VoiceInstallSeed):Promise<boolean>;
  sessionIsCurrent(session:VoiceInstallSession):Promise<boolean>;
  verifyAppAttest(input:ProofInput):Promise<AttestationProof|null>;
+ /** Required by HTTP integration. Digest-only foundation tests must not use it as a ready registration. */
+ protectToken?(session:VoiceInstallSession,tokenDigest:string,token:Buffer):VoiceMaterialEnvelope|null;
  rpc(name:string,args:Record<string,unknown>):Promise<{data:unknown,error:unknown}>;
 };
 const digest=(x:Buffer|string)=>createHash("sha256").update(x).digest("hex");
@@ -83,7 +86,12 @@ export class ProductionVoiceInstallAuthority{
      const proof=await this.ports.verifyAppAttest({session:s,transcriptDigest,publicKeyDigest:keyDigest,attestation});
      if(!proof||proof.verified!==true||proof.transcriptDigest!==transcriptDigest||proof.publicKeyDigest!==keyDigest||
        proof.installationId!==s.installationId||!DIGEST.test(proof.attestedKeyDigest)||!await this.current(s))return null;
-     if(await this.rpc("finalize_production_voice_install",{p:s,c:input.challengeId,k:keyDigest,t:tokenDigest,att:proof.attestedKeyDigest})!==true)return null;
+     const tokenBytes=Buffer.from(input.token,"utf8");
+     let envelope:VoiceMaterialEnvelope|null=null;
+     try{if(this.ports.protectToken)envelope=this.ports.protectToken(s,tokenDigest,tokenBytes);}finally{tokenBytes.fill(0);}
+     if(this.ports.protectToken&&!envelope)return null;
+     if(await this.rpc(envelope?"finalize_production_voice_install_with_token":"finalize_production_voice_install",
+       {p:s,c:input.challengeId,k:keyDigest,t:tokenDigest,att:proof.attestedKeyDigest,...(envelope?{e:envelope}:{})})!==true)return null;
      if(!await this.current(s)){await this.revoke(s);return null;}
      return {registered:true as const,installationId:s.installationId,keyDigest,tokenDigest};
    }catch{return null;}

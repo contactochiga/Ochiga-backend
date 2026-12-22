@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {createHash,generateKeyPairSync,sign,X509Certificate} from "node:crypto";
+import {createHash,generateKeyPairSync,sign,X509Certificate,createDecipheriv} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -86,11 +86,11 @@ try{
  await db.query("insert into homes values($1,$2)",[home,estate]);
  await db.query("insert into estate_memberships values($1,$2,'resident','active','{}')",[actor,estate]);
  await db.query("insert into home_memberships values($1,$2,'resident','active','{}')",[actor,home]);
- for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
  await db.exec("set role authenticated");await assert.rejects(db.query("select * from production_voice_app_attest_keys"));await assert.rejects(db.query("select public.read_production_voice_attest_key('{}','x')"));
  await db.exec("reset role;set role service_role");
- const params={start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"]};
- const rpc=async(name,args)=>{try{assert.ok(params[name]);const r=await db.query("select public."+name+"("+params[name].map((_,i)=>"$"+(i+1)).join(",")+") result",params[name].map(k=>k==="p"?JSON.stringify(args[k]):args[k]));return {data:r.rows[0].result,error:null};}catch(error){return {data:null,error};}};
+ const params={start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"]};
+ const rpc=async(name,args)=>{try{assert.ok(params[name]);const r=await db.query("select public."+name+"("+params[name].map((_,i)=>"$"+(i+1)).join(",")+") result",params[name].map(k=>["p","e"].includes(k)?JSON.stringify(args[k]):args[k]));const result=r.rows[0].result;return {data:result instanceof Date?result.toISOString():result,error:null};}catch(error){return {data:null,error};}};
  const session={actorId:actor,estateId:estate,homeId:home,installationId:install,sessionId,surface:"consumer",expires:Date.now()+3600000};
  const other={...session,installationId:otherInstall,sessionId:secondSessionId};
  const start=async s=>assert.equal((await rpc("start_production_voice_session",{p:s,expires:new Date(s.expires).toISOString()})).data,true);
@@ -118,6 +118,108 @@ try{
  const next={...assInput,session:resumed,attestation:{kind:"assertion",keyId,object:a2.toString("base64url")}};
  assert.equal(await verifier({...assInput,session:resumed}),null,"counter survives logout/login");
  assert.equal((await verifier(next))?.attestedKeyDigest,proof.keyDigest);
+ // Actual HTTP route with signed generation, synthetic signed Apple chain,
+ // durable receipt/token ciphertext, and exact scope. No live APNs.
+ const {createProductionVoiceEnrollmentRouter}=require("../dist/routes/productionVoiceEnrollment.js");
+ const {productionVoiceInstallTranscript}=require("../dist/services/internalCalls/productionVoiceInstallAuthority.js");
+ const {productionVoiceMaterialAad}=require("../dist/services/internalCalls/productionVoiceMaterialSeal.js");
+ const {createOpenSslPathVerifier}=require("../dist/services/internalCalls/appleAppAttestTrust.js");
+ const express=require("express"),jwt=require("jsonwebtoken");
+ const secret="synthetic-test-login-issuer-not-real";
+ const material=Buffer.alloc(32,0x7a);
+ const nativeSession={...session,installationId:id(30),sessionId:id(31),expires:Math.floor(Date.now()/1000)*1000+3600_000};
+ await start(nativeSession);
+ env.OYI_PRODUCTION_VOICE_LOGIN_AUTHORITY_ENABLED="true";
+ env.OYI_PRODUCTION_VOICE_MATERIAL_KEY_ID="fixture-key";
+ env.OYI_PRODUCTION_VOICE_MATERIAL_KEY_BASE64URL=material.toString("base64url");
+ const receiptForHttp=Buffer.from("synthetic signed receipt retained for HTTP fixture");
+ const executable=execFileSync("which",["openssl"]).toString().trim();
+ const router=createProductionVoiceEnrollmentRouter({env,appJwtKey:secret,rpc,policyFactory:async(s,retain)=>({
+   ...policy,verifyCertificatePath:createOpenSslPathVerifier(executable),
+   verifyReceipt:async r=>r.receipt.equals(receiptForHttp)&&r.appId===appId&&await retain(r)
+ })});
+ const http=express().use("/auth/voice/production",router).listen(0,"127.0.0.1");
+ await new Promise(r=>http.once("listening",r));
+ try{
+ const token=jwt.sign({id:actor,oyiSessionPurpose:"interactive_password_login",oyiVoiceSession:nativeSession},secret,{expiresIn:"2h"});
+ const legacy=jwt.sign({id:actor,oyiSessionPurpose:"interactive_password_login"},secret,{expiresIn:"2h"});
+ const url="http://127.0.0.1:"+http.address().port+"/auth/voice/production/installations/";
+ const post=async(action,body={},bearer=token,installation=nativeSession.installationId,headers={})=>{
+  const r=await fetch(url+installation+"/"+action,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+bearer,...headers},body:JSON.stringify(body)});
+  return {status:r.status,body:await r.json()};
+ };
+ assert.equal((await post("challenge")).status,404);
+ env.OYI_PRODUCTION_VOICE_ENROLLMENT_HTTP_ENABLED="true";
+ assert.equal((await post("challenge",{},legacy)).status,401);assert.equal((await post("challenge",{},token,id(99))).status,401);
+ assert.equal((await post("challenge",{},token,nativeSession.installationId,{origin:"https://example.invalid"})).status,401);
+ assert.equal((await post("challenge",{},token,nativeSession.installationId,{"x-oyi-home-id":id(99)})).status,401);
+ assert.equal((await post("challenge",{actorId:id(99)})).status,400);
+ delete env.OYI_PRODUCTION_VOICE_MATERIAL_KEY_BASE64URL;assert.equal((await post("challenge")).status,503);env.OYI_PRODUCTION_VOICE_MATERIAL_KEY_BASE64URL=material.toString("base64url");
+ const challengeResult=await post("challenge");assert.equal(challengeResult.status,200,JSON.stringify(challengeResult));
+ const c=challengeResult.body,deviceKey=key(),httpAppleKey=key(),deviceSpki=Buffer.from(deviceKey.publicKey.export({type:"spki",format:"der"}));
+ const nativeToken="ab".repeat(32),tokenDigest=sha(nativeToken).toString("hex");
+ const transcript=productionVoiceInstallTranscript(nativeSession,c.challengeId,c.challenge,tokenDigest);
+ const clientDataHash=appleAppAttestRegistrationClientHash(sha(transcript).toString("hex"),sha(deviceSpki).toString("hex"));
+ const jj=httpAppleKey.publicKey.export({format:"jwk"}),xx=Buffer.from(jj.x,"base64url"),yy=Buffer.from(jj.y,"base64url"),pp=Buffer.concat([Buffer.from([4]),xx,yy]),kid=sha(pp).toString("base64");
+ const aauth=Buffer.concat([sha(appId),Buffer.from([0x40]),Buffer.alloc(4),Buffer.from("appattest"),Buffer.alloc(7),Buffer.from([0,32]),sha(pp),enc(new Map([[1,2],[3,-7],[-1,1],[-2,xx],[-3,yy]])),enc(ext)]);
+ const n=sha(Buffer.concat([aauth,clientDataHash]));
+ writeKey("http-leaf.key",httpAppleKey);
+ writeFileSync(join(dir,"http-leaf.cnf"),"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n1.2.840.113635.100.8.2=DER:3024A1220420"+n.toString("hex")+"\n");
+ openssl(["req","-new","-key","http-leaf.key","-subj","/CN=HTTP Fixture Device","-out","http-leaf.csr"]);
+ openssl(["x509","-req","-in","http-leaf.csr","-CA","intermediate.pem","-CAkey","intermediate.key","-set_serial","4","-out","http-leaf.pem","-days","2","-extfile","http-leaf.cnf"]);
+ const attObj=enc(m({fmt:"apple-appattest",attStmt:m({x5c:[derName("http-leaf.pem"),intermediate],receipt:receiptForHttp}),authData:aauth}));
+ const body={challengeId:c.challengeId,challenge:c.challenge,publicKeySpki:deviceSpki.toString("base64url"),signature:sign("sha256",Buffer.from(transcript),deviceKey.privateKey).toString("base64url"),token:nativeToken,attestation:{kind:"attestation",keyId:kid,object:attObj.toString("base64url")}};
+ assert.equal((await post("register",{...body,actorId:id(99)})).status,400);
+ const two=await Promise.all([post("register",body),post("register",body)]);
+ assert.equal(two.filter(r=>r.status===200).length,1,JSON.stringify(two));
+ assert.deepEqual(two.find(r=>r.status===200).body,{registered:true,installationId:nativeSession.installationId});
+ assert.equal((await post("register",body)).status,409);
+ // Verify durable authenticated encryption and exact AAD; no plaintext or
+ // decryption endpoint exists. Only synthetic test owner can inspect rows.
+ await assert.rejects(db.query("select * from production_voice_encrypted_tokens"));await db.exec("reset role");
+ const storedToken=(await db.query("select * from production_voice_encrypted_tokens where installation_id=$1",[nativeSession.installationId])).rows[0];
+ const storedReceipt=(await db.query("select * from production_voice_encrypted_receipts where installation_id=$1",[nativeSession.installationId])).rows[0];
+ assert.ok(storedToken&&storedReceipt);assert.equal(storedToken.token_digest,tokenDigest);
+ assert.ok(!JSON.stringify(storedToken).includes(nativeToken));assert.ok(!JSON.stringify(storedReceipt).includes(receiptForHttp.toString()));
+ const open=(purpose,digest,envelope,scope=nativeSession)=>{const d=createDecipheriv("aes-256-gcm",material,Buffer.from(envelope.nonce,"base64url"));d.setAAD(productionVoiceMaterialAad(purpose,scope,digest));d.setAuthTag(Buffer.from(envelope.tag,"base64url"));return Buffer.concat([d.update(Buffer.from(envelope.ciphertext,"base64url")),d.final()]);};
+ assert.equal(open("apns-production-token",tokenDigest,storedToken.envelope).toString(),nativeToken);
+ assert.deepEqual(open("apple-app-attest-receipt",storedReceipt.receipt_digest,storedReceipt.envelope),receiptForHttp);
+ assert.throws(()=>open("apns-production-token",tokenDigest,storedToken.envelope,{...nativeSession,homeId:id(99)}));
+ assert.throws(()=>open("apple-app-attest-receipt",tokenDigest,storedToken.envelope));
+ await db.exec("set role service_role");
+ env.OYI_PRODUCTION_VOICE_ENROLLMENT_HTTP_ENABLED="false";
+ assert.equal((await post("revoke",{},token,id(99))).status,401);
+ assert.deepEqual((await post("revoke")).body,{revoked:true});
+ env.OYI_PRODUCTION_VOICE_ENROLLMENT_HTTP_ENABLED="true";
+ assert.notEqual((await post("challenge")).status,200);
+ await db.exec("reset role");
+ assert.equal((await db.query("select count(*)::int n from production_voice_encrypted_tokens where installation_id=$1",[nativeSession.installationId])).rows[0].n,0);
+ assert.equal((await db.query("select count(*)::int n from production_voice_encrypted_receipts where installation_id=$1",[nativeSession.installationId])).rows[0].n,1);
+ await db.exec("set role service_role");
+ // Same physical installation, authenticated new login. Use a new
+ // one-use assertion with the already attested Apple key, no new pairing
+ // or receipt; token is sealed to the replacement session only.
+ const renewed={...nativeSession,sessionId:id(32),expires:Math.floor(Date.now()/1000)*1000+3600_000};
+ await start(renewed);
+ const renewedJwt=jwt.sign({id:actor,oyiSessionPurpose:"interactive_password_login",oyiVoiceSession:renewed},secret,{expiresIn:"2h"});
+ const fresh=await post("challenge",{},renewedJwt);assert.equal(fresh.status,200);
+ const c2=fresh.body,newToken="cd".repeat(32),newDigest=sha(newToken).toString("hex");
+ const nextTranscript=productionVoiceInstallTranscript(renewed,c2.challengeId,c2.challenge,newDigest);
+ const nextHash=appleAppAttestRegistrationClientHash(sha(nextTranscript).toString("hex"),sha(deviceSpki).toString("hex"));
+ const assertionAuth=Buffer.concat([sha(appId),Buffer.from([0x80]),Buffer.from([0,0,0,1]),enc(ext)]);
+ const assertionProof=enc(m({signature:sign("sha256",Buffer.concat([assertionAuth,nextHash]),httpAppleKey.privateKey),authenticatorData:assertionAuth}));
+ const renewalBody={challengeId:c2.challengeId,challenge:c2.challenge,publicKeySpki:deviceSpki.toString("base64url"),signature:sign("sha256",Buffer.from(nextTranscript),deviceKey.privateKey).toString("base64url"),token:newToken,attestation:{kind:"assertion",keyId:kid,object:assertionProof.toString("base64url")}};
+ assert.equal((await post("register",renewalBody,renewedJwt)).status,200);
+ assert.notEqual((await post("register",renewalBody,token)).status,200);
+ await db.exec("reset role");
+ const renewedToken=(await db.query("select * from production_voice_encrypted_tokens where installation_id=$1",[renewed.installationId])).rows[0];
+ assert.equal(renewedToken.session_id,renewed.sessionId);assert.equal(open("apns-production-token",newDigest,renewedToken.envelope,renewed).toString(),newToken);
+ assert.throws(()=>open("apns-production-token",newDigest,renewedToken.envelope,nativeSession));
+ assert.equal((await db.query("select count(*)::int n from production_voice_encrypted_receipts where installation_id=$1",[renewed.installationId])).rows[0].n,1);
+ await db.exec("set role service_role");
+ console.log("Production enrollment HTTP: default-off, signed exact session, synthetic Apple proof, atomic SQL encrypted token/receipt, concurrent replay and revocation passed.");
+ }finally{await new Promise(r=>http.close(r));}
+
  }finally{await db.close();}
  // Apple's published April 2026 sample has a 0x40 authenticator flag
  // and signed LE UInt32 extension bytes. Its receipt's input is a 24-byte

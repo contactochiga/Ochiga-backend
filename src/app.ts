@@ -1,3 +1,5 @@
+import {supabaseAdmin} from "./supabase/supabaseClient";
+import {createProductionVoiceEnrollmentRouter} from "./routes/productionVoiceEnrollment";
 // src/app.ts
 import express from "express";
 import cors from "cors";
@@ -143,6 +145,11 @@ app.use((req,res,next)=>{
   }
   next();
 });
+// Scoped production enrollment is mounted before generic JSON and request
+// logging, like private native voice. It is default-off and native-only.
+app.use("/auth/voice/production",authRateLimit,createProductionVoiceEnrollmentRouter({
+ env:process.env,appJwtKey:process.env.APP_JWT_SECRET,async rpc(name,args){return supabaseAdmin.rpc(name,args);}
+}));
 app.use(requestContextMiddleware);
 app.use(express.json({ limit: "20mb" }));
 app.use(express.urlencoded({ extended: true }));
