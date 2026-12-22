@@ -21,7 +21,8 @@ stub("../dist/middleware/contextResolver.js",{resolveRequestContext:(req,res,nex
   next();
 }});
 stub("../dist/middleware/audit.js",{auditOnSuccess:()=>allow});
-stub("../dist/services/maintenanceCommunicationActions.js",{jobMessageEnabled:()=>process.env.JOB_ROUTE_TEST==="on"});
+stub("../dist/services/maintenanceCommunicationActions.js",{jobTextProductionReadEnabled:()=>false,jobMessageEnabled:()=>process.env.JOB_ROUTE_TEST==="on"});
+stub("../dist/services/maintenanceCommunicationPilot.js",{maintenanceCommunicationPilot:()=>({estate:"test-estate",home:"home",technician:"staff"})});
 let authority=true;
 stub("../dist/services/maintenanceAuthority.js",{hasActiveMaintenanceAuthority:async()=>authority});
 const handlers=["createOrGetDirectThread","listInbox","listModerationReports","listResidents","listThreadMessages",
