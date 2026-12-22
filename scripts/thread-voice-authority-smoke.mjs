@@ -121,3 +121,25 @@ test("draft wire enforces current socket auth, a versioned bounded capability an
     handlers.get("disconnect")();
   } finally { runtime.close(); }
 });
+
+test("assignment generation changes fence previously registered Maintenance calls",async()=>{
+ const a=sample();const ordinary=verifyThreadVoiceEvidence(a.office,a.proof);
+ let marker={requestId:id(30),assignmentId:id(31)};
+ const history=[],events=[];
+ const runtime=new ThreadVoiceRuntime({
+  authorize:async()=>({...ordinary,maintenance:{...marker}}),
+  iceConfig:async()=>({iceServers:[],iceTransportPolicy:"all"}),
+  publish:(socketId,event,body)=>events.push({socketId,event,body}),
+  persist:async(grant,entry)=>{history.push({grant,entry});return true;}
+ },{OYI_VERIFIED_THREAD_VOICE_ENABLED:"true"});
+ try{
+  assert.equal((await runtime.register(a.office,"job-desk",()=>true)).ok,true);
+  assert.equal((await runtime.register(a.app,"job-phone",()=>true)).ok,true);
+  const ring=await runtime.dispatch("job-desk","start",{threadId:a.office.threadId});
+  assert.equal(ring.ok,true);
+  marker={requestId:id(30),assignmentId:id(32)};
+  assert.equal((await runtime.dispatch("job-phone","accept",{threadId:a.office.threadId,callId:ring.callId})).ok,false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(history.length,0);
+ }finally{runtime.close();}
+});

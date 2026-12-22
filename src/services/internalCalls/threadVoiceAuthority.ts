@@ -11,7 +11,7 @@ export type ThreadVoiceEvidence = {
   household: Array<Member & { home_id: string }>;
   direct: Array<{ user_id: string; thread_id: string; estate_id: string; home_id?: string | null; is_active: boolean }>;
 };
-export type VerifiedThreadVoice = { threadId: string; pair: PilotPair };
+export type VerifiedThreadVoice = { threadId: string; pair: PilotPair; maintenance?: { requestId:string; assignmentId:string } };
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const CONTACT_ROLES = new Set(["estate_admin", "facility_manager"]);
 const HOME_ROLES = new Set(["owner", "admin", "resident", "member"]);
