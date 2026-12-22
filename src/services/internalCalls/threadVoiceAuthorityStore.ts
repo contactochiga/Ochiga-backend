@@ -1,3 +1,5 @@
+import {productionVoiceRuntimeGate} from "./productionVoiceRuntimeGate";
+import {productionVoiceCapability} from "./productionVoiceCapability";
 import { maintenanceVoiceLease } from "./maintenanceThreadVoiceAuthority";
 import { authorizeMaintenanceThreadVoiceFromStore } from "./maintenanceThreadVoiceAuthorityStore";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
@@ -41,6 +43,7 @@ export async function standardThreadVoiceInboxCapability(input: {
   const scope: ThreadVoiceScope = {
     actorId:input.actorId, peerId, estateId:input.estateId, homeId:thread.home_id, threadId:thread.id, surface:input.surface,
   };
+  if(productionVoiceRuntimeGate(process.env))return productionVoiceCapability(scope);
   const { makeThreadVoiceCapability } = await import("./threadVoiceV1");
   return makeThreadVoiceCapability(scope,await authorizeThreadVoiceFromStore(scope).catch(()=>null));
 }

@@ -46,6 +46,7 @@ function managedRootPath(path:string):{path:string;stat:Stats}|null {
 const privateVoiceSecretSlots = new Map([
   ["/etc/secrets/oyi_voip_assertion","OYI_VOIP_SANDBOX_ASSERTION_FILE_SHA256"],
   ["/etc/secrets/oyi_voip_apns.p8","OYI_VOIP_APNS_SANDBOX_PRIVATE_KEY_FILE_SHA256"],
+  ["/etc/secrets/oyi_voip_production_apns.p8","OYI_PRODUCTION_VOICE_APNS_KEY_SHA256"],
 ]);
 
 export function secretFile(requested:string|undefined,expected:string,max:number,env:NodeJS.ProcessEnv):SecretFile {

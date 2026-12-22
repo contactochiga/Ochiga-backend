@@ -1,3 +1,5 @@
+import {supabaseAdmin} from "./supabase/supabaseClient";
+import {createProductionVoiceEnrollmentRouter} from "./routes/productionVoiceEnrollment";
 // src/app.ts
 import express from "express";
 import cors from "cors";
@@ -100,6 +102,13 @@ const privateNativePermitCors = cors(privateNativePermitCorsOptions);
 
 app.use((req, res, next) => {
   const origin=req.get("origin");
+  if(req.path.startsWith("/auth/voice/production/")&&origin){
+    if(process.env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED==="true"&&req.path==="/auth/voice/production/permit"&&origin==="capacitor://localhost"&&["POST","OPTIONS"].includes(req.method)){
+      return cors({origin:"capacitor://localhost",methods:["POST","OPTIONS"],allowedHeaders:["Authorization","Content-Type","X-Oyi-Estate-Id","X-Oyi-Home-Id"],credentials:false,maxAge:0})(req,res,next);
+    }
+    return res.sendStatus(403);
+  }
+
   if (isPrivateNativePermitCors(Boolean(nativeVoiceHttp), req.path, req.method, origin)) {
     return privateNativePermitCors(req, res, next);
   }
@@ -143,6 +152,11 @@ app.use((req,res,next)=>{
   }
   next();
 });
+// Scoped production enrollment is mounted before generic JSON and request
+// logging, like private native voice. It is default-off and native-only.
+app.use("/auth/voice/production",authRateLimit,createProductionVoiceEnrollmentRouter({
+ env:process.env,appJwtKey:process.env.APP_JWT_SECRET,async rpc(name,args){return supabaseAdmin.rpc(name,args);}
+}));
 app.use(requestContextMiddleware);
 app.use(express.json({ limit: "20mb" }));
 app.use(express.urlencoded({ extended: true }));

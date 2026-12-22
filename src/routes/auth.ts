@@ -1,5 +1,6 @@
 // src/routes/auth.ts
 import { Router } from "express";
+import {createVoiceSessionAfterPasswordLogin,revokeVoiceSessionAfterVerifiedLogout,createVoiceInteractiveGeneration,revokeVoiceInteractiveGeneration} from "../services/internalCalls/productionVoiceLoginAuthority";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -230,21 +231,50 @@ router.post("/login", async (req, res) => {
       }
     }
 
+    // Optional, default-off voice enrollment authority after actual verified
+    // password/OTP login. A failed voice hint never breaks ordinary sign-in.
+    const voiceInteractive = APP_JWT_SECRET ? await createVoiceInteractiveGeneration(user,process.env,async(name,args)=>supabaseAdmin.rpc(name,args)) : null;
+    const voiceSession = APP_JWT_SECRET && process.env.OYI_PRODUCTION_VOICE_LATE_BIND_ENABLED!=="true" ? await createVoiceSessionAfterPasswordLogin(user,req.body?.voiceInstallation,process.env,
+      async(name,args)=>supabaseAdmin.rpc(name,args)) : null;
     const token = signToken({
       id: user.id,
       email: user.email,
       role: user.role,
       oyiSessionPurpose: "interactive_password_login",
+      ...(voiceSession?{oyiVoiceSession:voiceSession}:{}),
+      ...(voiceInteractive?{oyiVoiceInteractiveGeneration:voiceInteractive}:{}),
       estate_id: user.estate_id,
       home_id: user.home_id,
       permission_scopes: Array.isArray((user as any).permission_scopes) ? (user as any).permission_scopes : [],
     });
 
-    return res.json({ message: "Login successful", user, token });
+    return res.json({ message: "Login successful", user, token,
+      ...(voiceSession?{voiceRegistration:{state:"proof_required",session:voiceSession}}:{}) });
   } catch (err) {
     console.error("login error:", err);
     return res.status(500).json({ error: "Unexpected server error" });
   }
+});
+
+// Voice-only generation revocation. Ordinary app logout semantics are
+// unchanged; this does not claim revocation of legacy application JWTs.
+router.post("/logout",async(req,res)=>{
+  const bearer=String(req.headers.authorization||"").match(/^Bearer ([^\s]+)$/i)?.[1];
+  if(!bearer||!APP_JWT_SECRET)return res.status(401).json({error:"Authentication required"});
+  try{
+    const claims=jwt.verify(bearer,APP_JWT_SECRET,{algorithms:["HS256"]});
+    if(!claims||typeof claims!=="object"||typeof claims.id!=="string"||claims.oyiSessionPurpose!=="interactive_password_login")
+      return res.status(401).json({error:"Interactive login required"});
+    if(claims.oyiVoiceInteractiveGeneration){
+      const ok=await revokeVoiceInteractiveGeneration(claims,async(name,args)=>supabaseAdmin.rpc(name,args));
+      if(!ok)return res.status(503).json({error:"Voice logout could not be verified"});
+      if(!claims.oyiVoiceSession)return res.json({ok:true,voiceRevoked:true});
+    }
+    if(!claims.oyiVoiceSession)return res.json({ok:true,voiceRevoked:false});
+    const result=await revokeVoiceSessionAfterVerifiedLogout(claims,async(name,args)=>supabaseAdmin.rpc(name,args));
+    if(!result.ok)return res.status(result.reason==="unavailable"?503:401).json({error:"Voice logout could not be verified"});
+    return res.json({ok:true,voiceRevoked:true});
+  }catch{return res.status(401).json({error:"Invalid login token"});}
 });
 
 router.post("/password/forgot", async (req, res) => {
