@@ -72,3 +72,25 @@ scope/expiry mismatches, direct table privilege denial, SQL atomic replay denial
 signature/token mismatch, missing attestation, active token collision, revoke
 during enrollment, key-preserving generation rotation and account/membership
 checks. It is not a physical Apple device, APNs, or login integration test.
+
+## Gated interactive login integration
+
+The next slice introduces an optional `voiceInstallation` object containing
+only `installationId`, `estateId`, `homeId` and `surface` on the existing
+password/OTP login. `OYI_PRODUCTION_VOICE_LOGIN_AUTHORITY_ENABLED` and the
+previous install/canary gates are all required. A successful eligible login
+mints the server-owned generation; the JWT carries its signed
+`oyiVoiceSession` claim and the response includes `voiceRegistration.state =
+"proof_required"`. Ordinary login remains unchanged on a rejected hint or
+disabled voice gate. This is explicitly not a call-ready response.
+
+`POST /auth/logout` accepts the verified interactive login JWT alone (never
+a nominated session/body actor), revokes the exact voice session and returns
+`voiceRevoked`. It does not revoke legacy application bearer JWTs or replace
+ordinary client logout. Client adoption and durable offline logout retry still
+need integration. Database actor security epochs invalidate all prior voice
+generations after changes to account status, password, role, permission scopes
+or estate/home membership authority; restoring the permission cannot revive
+an old generation. This deliberately conservatively invalidates all voice
+installs of the affected actor. The epoch triggers write only voice-authority
+records and do not change membership or ordinary text access.

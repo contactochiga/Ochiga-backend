@@ -5,11 +5,49 @@ create table public.production_voice_sessions(
   session_id uuid primary key, actor_id uuid not null, estate_id uuid not null, home_id uuid not null,
   installation_id uuid not null, surface text not null check(surface in ('consumer','facility')),
   created_at timestamptz not null default clock_timestamp(), expires_at timestamptz not null,
-  revoked_at timestamptz,
+  revoked_at timestamptz, authority_epoch bigint not null default 0,
   check(expires_at>created_at and expires_at<=created_at+interval '30 days')
 );
 create unique index production_voice_one_active_session_per_install
   on public.production_voice_sessions(installation_id) where revoked_at is null;
+-- Actor security epoch changes invalidate old voice sessions permanently,
+-- even when a membership/account is restored. No updates to ordinary auth.
+create table public.production_voice_actor_epochs(actor_id uuid primary key,epoch bigint not null check(epoch>0));
+alter table public.production_voice_actor_epochs enable row level security;
+revoke all on public.production_voice_actor_epochs from public,anon,authenticated,service_role;
+create function public.production_voice_bump_actor_epoch() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare old_actor uuid; new_actor uuid;
+begin
+  if tg_table_name='users' then
+    if old.account_status is not distinct from new.account_status and old.password_hash is not distinct from new.password_hash and old.role is not distinct from new.role and old.permission_scopes is not distinct from new.permission_scopes then return new; end if;
+    old_actor:=old.id;new_actor:=new.id;
+  else
+    if tg_op<>'INSERT' then old_actor:=old.user_id; end if;
+    if tg_op<>'DELETE' then new_actor:=new.user_id; end if;
+    if tg_op='UPDATE' and to_jsonb(old)-'updated_at' is not distinct from to_jsonb(new)-'updated_at' then return new; end if;
+  end if;
+  if old_actor is not null then
+    insert into public.production_voice_actor_epochs(actor_id,epoch) values(old_actor,1)
+      on conflict(actor_id) do update set epoch=public.production_voice_actor_epochs.epoch+1;
+  end if;
+  if new_actor is not null and new_actor is distinct from old_actor then
+    insert into public.production_voice_actor_epochs(actor_id,epoch) values(new_actor,1)
+      on conflict(actor_id) do update set epoch=public.production_voice_actor_epochs.epoch+1;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end $$;
+create trigger production_voice_epoch_account after update of account_status,password_hash,role,permission_scopes on public.users
+ for each row execute function public.production_voice_bump_actor_epoch();
+create trigger production_voice_epoch_estate after insert or delete or update of user_id,estate_id,role,status,permissions on public.estate_memberships
+ for each row execute function public.production_voice_bump_actor_epoch();
+create trigger production_voice_epoch_home after insert or delete or update of user_id,home_id,role,status,permissions on public.home_memberships
+ for each row execute function public.production_voice_bump_actor_epoch();
+revoke all on function public.production_voice_bump_actor_epoch() from public,anon,authenticated,service_role;
+create function public.production_voice_actor_epoch(p_actor uuid) returns bigint language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce((select epoch from public.production_voice_actor_epochs where actor_id=p_actor),0)
+$$;
+revoke all on function public.production_voice_actor_epoch(uuid) from public,anon,authenticated,service_role;
 create table public.production_voice_installations(
   installation_id uuid primary key, session_id uuid not null references public.production_voice_sessions,
   actor_id uuid not null, estate_id uuid not null, home_id uuid not null, surface text not null,
@@ -83,12 +121,12 @@ begin
  -- Expired generations are irreversibly revoked before reuse. An existing
  -- active generation cannot be replaced by another login until revoked.
  update public.production_voice_sessions set revoked_at=clock_timestamp()
-   where installation_id=i and revoked_at is null and expires_at<=clock_timestamp();
+   where installation_id=i and revoked_at is null and (expires_at<=clock_timestamp() or authority_epoch<>public.production_voice_actor_epoch(actor_id));
  update public.production_voice_installations x set revoked_at=clock_timestamp()
    where x.installation_id=i and x.revoked_at is null and exists(
      select 1 from public.production_voice_sessions s where s.session_id=x.session_id and s.revoked_at is not null);
- insert into public.production_voice_sessions(session_id,actor_id,estate_id,home_id,installation_id,surface,expires_at)
- values(sid,a,e,h,i,surface,expires);
+ insert into public.production_voice_sessions(session_id,actor_id,estate_id,home_id,installation_id,surface,expires_at,authority_epoch)
+ values(sid,a,e,h,i,surface,expires,public.production_voice_actor_epoch(a));
  return true;
  exception when unique_violation or invalid_text_representation or not_null_violation or check_violation then return false;
 end $$;
@@ -99,7 +137,7 @@ declare s public.production_voice_sessions%rowtype; expires timestamptz;
 begin
  select * into s from public.production_voice_sessions where session_id=(p->>'sessionId')::uuid for update;
  if not found or not public.production_voice_session_matches(s,p) or s.revoked_at is not null or s.expires_at<=clock_timestamp()
- or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) then return null; end if;
+ or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) or s.authority_epoch<>public.production_voice_actor_epoch(s.actor_id) then return null; end if;
  if exists(select 1 from public.production_voice_install_challenges where session_id=s.session_id and issued_at>clock_timestamp()-interval '2 seconds') then return null; end if;
  update public.production_voice_install_challenges set consumed_at=coalesce(consumed_at,clock_timestamp()),finalized_at=clock_timestamp() where session_id=s.session_id and finalized_at is null;
  expires:=least(clock_timestamp()+interval '59 seconds',s.expires_at);
@@ -115,7 +153,7 @@ declare s public.production_voice_sessions%rowtype; consumed boolean;
 begin
  select * into s from public.production_voice_sessions where session_id=(p->>'sessionId')::uuid for update;
  if not found or not public.production_voice_session_matches(s,p) or s.revoked_at is not null or s.expires_at<=clock_timestamp()
- or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) then return false; end if;
+ or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) or s.authority_epoch<>public.production_voice_actor_epoch(s.actor_id) then return false; end if;
  update public.production_voice_install_challenges set consumed_at=clock_timestamp()
  where challenge_id=c and session_id=s.session_id and nonce_digest=n and consumed_at is null and finalized_at is null and expires_at>clock_timestamp()
  returning true into consumed;
@@ -131,7 +169,7 @@ declare s public.production_voice_sessions%rowtype; changed boolean;
 begin
  select * into s from public.production_voice_sessions where session_id=(p->>'sessionId')::uuid for update;
  if not found or not public.production_voice_session_matches(s,p) or s.revoked_at is not null or s.expires_at<=clock_timestamp()
- or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) then return false; end if;
+ or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) or s.authority_epoch<>public.production_voice_actor_epoch(s.actor_id) then return false; end if;
  -- Replaying a successful proof cannot rotate a token or reopen a session.
  update public.production_voice_install_challenges set finalized_at=clock_timestamp()
  where challenge_id=c and session_id=s.session_id and consumed_at is not null and finalized_at is null and expires_at>clock_timestamp()
@@ -158,7 +196,7 @@ declare s public.production_voice_sessions%rowtype;
 begin
  select * into s from public.production_voice_sessions where session_id=(p->>'sessionId')::uuid for share;
  if not found or not public.production_voice_session_matches(s,p) or s.revoked_at is not null or s.expires_at<=clock_timestamp()
- or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) then return false; end if;
+ or not public.production_voice_scope_current(s.actor_id,s.estate_id,s.home_id,s.surface) or s.authority_epoch<>public.production_voice_actor_epoch(s.actor_id) then return false; end if;
  perform 1 from public.production_voice_installations x where x.installation_id=s.installation_id and x.session_id=s.session_id
  and x.actor_id=s.actor_id and x.estate_id=s.estate_id and x.home_id=s.home_id and x.surface=s.surface
  and x.revoked_at is null and x.key_digest=k and x.token_digest=t for share;

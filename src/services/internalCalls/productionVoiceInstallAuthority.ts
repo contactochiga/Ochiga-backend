@@ -27,7 +27,7 @@ function decode(x:unknown,max:number){
 function validSeed(s:VoiceInstallSeed){
   return [s.actorId,s.estateId,s.homeId,s.installationId].every(x=>ID.test(x))&&["consumer","facility"].includes(s.surface)&&Number.isSafeInteger(s.expires);
 }
-function gate(s:VoiceInstallSeed,env:NodeJS.ProcessEnv,now:number){
+export function productionVoiceInstallScopeAllowed(s:VoiceInstallSeed,env:NodeJS.ProcessEnv,now:number){
   if(!validSeed(s)||s.expires<=now||s.expires-now>30*86400_000||
     env.OYI_PRODUCTION_VOICE_INSTALL_AUTHORITY_ENABLED!=="true"||!integratedThreadVoiceEnabled(env))return false;
   // For now even dormant enrollment authority is confined to the existing
@@ -44,7 +44,7 @@ export function productionVoiceInstallTranscript(s:VoiceInstallSession,challenge
  * from the future revocable login/session adapter, never body-derived scope. */
 export class ProductionVoiceInstallAuthority{
  constructor(private readonly env:NodeJS.ProcessEnv,private readonly ports:ProductionVoiceInstallPorts,private readonly now=Date.now){}
- private active(s:VoiceInstallSession){return ID.test(s.sessionId)&&gate(s,this.env,this.now());}
+ private active(s:VoiceInstallSession){return ID.test(s.sessionId)&&productionVoiceInstallScopeAllowed(s,this.env,this.now());}
  private async rpc(name:string,args:Record<string,unknown>){
    try{const r=await this.ports.rpc(name,args);return r.error?null:r.data;}catch{return null;}
  }
@@ -53,8 +53,8 @@ export class ProductionVoiceInstallAuthority{
  }
  /** Trusted auth-side generation mint, not a bearer-facing API. */
  async startAfterTrustedLogin(seed:VoiceInstallSeed):Promise<VoiceInstallSession|null>{
-   if(!gate(seed,this.env,this.now()))return null;
-   try{if(!await this.ports.freshLoginIsCurrent(seed)||!gate(seed,this.env,this.now()))return null;}catch{return null;}
+   if(!productionVoiceInstallScopeAllowed(seed,this.env,this.now()))return null;
+   try{if(!await this.ports.freshLoginIsCurrent(seed)||!productionVoiceInstallScopeAllowed(seed,this.env,this.now()))return null;}catch{return null;}
    const session={...seed,sessionId:randomUUID()};
    if(await this.rpc("start_production_voice_session",{p:session,expires:new Date(seed.expires).toISOString()})!==true)return null;
    if(!this.active(session)){await this.revoke(session);return null;}

@@ -36,10 +36,10 @@ const encode=(session,c,key,token="ab".repeat(32))=>{
 };
 try{
  await db.exec(`create role anon;create role authenticated;create role service_role;
- create table users(id uuid primary key,account_status text);create table homes(id uuid primary key,estate_id uuid);
+ create table users(id uuid primary key,account_status text,password_hash text,role text,permission_scopes text[]);create table homes(id uuid primary key,estate_id uuid);
  create table estate_memberships(user_id uuid,estate_id uuid,role text,status text,permissions jsonb,unique(user_id,estate_id));
  create table home_memberships(user_id uuid,home_id uuid,role text,status text,permissions jsonb,unique(user_id,home_id));`);
- await db.query("insert into users values($1,'active'),($2,'active'),($3,'active')",[actor,staff,other]);
+ await db.query("insert into users(id,account_status) values($1,'active'),($2,'active'),($3,'active')",[actor,staff,other]);
  await db.query("insert into homes values($1,$2),($3,$4)",[home,estate,otherHome,otherEstate]);
  await db.query("insert into estate_memberships values($1,$3,'resident','active','{}'),($2,$3,'maintenance_operator','active','{}'),($4,$5,'resident','active','{}')",[actor,staff,estate,other,otherEstate]);
  await db.query("insert into home_memberships values($1,$2,'resident','active','{}'),($3,$4,'resident','active','{}')",[actor,home,other,otherHome]);
@@ -84,7 +84,7 @@ try{
  env.OYI_PRODUCTION_VOICE_INSTALL_AUTHORITY_ENABLED="true";
  await db.exec("reset role");await db.query("update home_memberships set status='active' where user_id=$1",[actor]);await db.exec("set role service_role");
  assert.equal(await server.verifyRegistration(s,proof),false);
- assert.equal(await server.verifyRegistration(s2,p2),true);
+ assert.equal(await server.verifyRegistration(s2,p2),false,"restored membership cannot revive old generation");
  const replacement=await server.startAfterTrustedLogin(opts);assert.ok(replacement);
  const c4=await server.issue(replacement);assert.ok(c4);
  assert.equal(await server.register(replacement,encode(replacement,c4,secondKeys,"fe".repeat(32))),null,"device key cannot be replaced");
@@ -99,8 +99,57 @@ try{
  const fc=await server.issue(fac);assert.ok(fc);
  attestOverride=async input=>{await server.revoke(fac);return {verified:true,transcriptDigest:input.transcriptDigest,publicKeyDigest:input.publicKeyDigest,installationId:input.session.installationId,attestedKeyDigest:sha(input.session.installationId)};};
  assert.equal(await server.register(fac,encode(fac,fc,keys(),"12".repeat(32))),null);
+ // Actual Express login/logout router uses the new generation only after
+ // successful password validation, with a signed exact claim. No live API.
+ const jwt=require("jsonwebtoken"),bcrypt=require("bcrypt"),express=require("express");
+ process.env.APP_JWT_SECRET="isolated-fixture-voice-login-key";
+ process.env.REQUIRE_OTP_LOGIN="false";
+ Object.assign(process.env,env);
+ process.env.OYI_PRODUCTION_VOICE_LOGIN_AUTHORITY_ENABLED="true";
+ const fixturePassword="fixture-only-password";
+ const pwHash=await bcrypt.hash(fixturePassword,4);
+ const loginUser={id:actor,email:"fixture@example.invalid",role:"resident",account_status:"active",estate_id:estate,home_id:home,password_hash:pwHash};
+ const dbPath=require.resolve("../dist/supabase/supabaseClient.js");
+ require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{supabaseAdmin:{
+  rpc,
+  from(table){assert.equal(table,"users");return {select(){return this;},eq(){return this;},single(){return Promise.resolve({data:loginUser,error:null});}};}
+ }}};
+ for(const name of ["../dist/services/otpService.js","../dist/services/passwordResetService.js","../dist/services/mailer/resendMailer.js"]){
+ const path=require.resolve(name);require.cache[path]={id:path,filename:path,loaded:true,exports:{}};
+ }
+ const route=require("../dist/routes/auth.js").default;
+ const http=express().use(express.json()).use("/auth",route).listen(0,"127.0.0.1");
+ await new Promise(r=>http.once("listening",r));
+ try{
+   const req=async(path,body,token)=>{const r=await fetch("http://127.0.0.1:"+http.address().port+"/auth"+path,{method:"POST",headers:{"content-type":"application/json",...(token?{authorization:"Bearer "+token}:{})},body:JSON.stringify(body)});return {status:r.status,body:await r.json()};};
+   const loginHint={installationId:id(90),estateId:estate,homeId:home,surface:"consumer"};
+   const before=rpcs;
+   assert.equal((await req("/login",{email:loginUser.email,password:"wrong",voiceInstallation:loginHint})).status,400);assert.equal(rpcs,before);
+   const base={email:loginUser.email,password:fixturePassword};
+   const offBefore=rpcs;process.env.OYI_PRODUCTION_VOICE_LOGIN_AUTHORITY_ENABLED="false";
+   const off=await req("/login",{...base,voiceInstallation:loginHint});assert.equal(off.status,200);assert.equal(off.body.voiceRegistration,undefined);assert.equal(rpcs,offBefore);
+   process.env.OYI_PRODUCTION_VOICE_LOGIN_AUTHORITY_ENABLED="true";
+   const wrong=await req("/login",{...base,voiceInstallation:{...loginHint,homeId:otherHome}});assert.equal(wrong.status,200);assert.equal(wrong.body.voiceRegistration,undefined);
+   const spoof=await req("/login",{...base,voiceInstallation:{...loginHint,actorId:other}});assert.equal(spoof.body.voiceRegistration,undefined);
+   const ok=await req("/login",{...base,voiceInstallation:loginHint});assert.equal(ok.status,200);assert.equal(ok.body.voiceRegistration?.state,"proof_required");
+   const {voiceSessionFromVerifiedLoginClaims}=require("../dist/services/internalCalls/productionVoiceLoginAuthority.js");
+   const claims=jwt.verify(ok.body.token,process.env.APP_JWT_SECRET);
+   const generated=voiceSessionFromVerifiedLoginClaims(claims);assert.deepEqual(generated,ok.body.voiceRegistration.session);
+   assert.equal(generated.actorId,actor);assert.equal(generated.installationId,loginHint.installationId);
+   const actualChallenge=await server.issue(generated);assert.ok(actualChallenge);
+   const actualProof=await server.register(generated,encode(generated,actualChallenge,keys(),"aa".repeat(32)));assert.ok(actualProof);
+   assert.equal(await server.verifyRegistration(generated,actualProof),true);
+   assert.equal((await req("/logout",{},ok.body.token+"tamper")).status,401);
+   assert.equal((await req("/logout",{},off.body.token)).body.voiceRevoked,false);
+   assert.equal((await req("/logout",{actorId:other},ok.body.token)).body.voiceRevoked,true);
+   assert.equal(await server.verifyRegistration(generated,actualProof),false);
+   const loginAgain=await req("/login",{...base,voiceInstallation:{...loginHint,installationId:id(91)}});assert.equal(loginAgain.body.voiceRegistration.state,"proof_required");
+   const latest=loginAgain.body.voiceRegistration.session;
+   await db.exec("reset role");await db.query("update users set password_hash='changed-fixture-password' where id=$1",[actor]);await db.exec("set role service_role");
+   assert.equal(await server.issue(latest),null,"password reset epoch revokes login generation");
+ } finally {await new Promise(r=>http.close(r));}
  await db.exec("reset role");const persisted=await db.query("select token_digest,key_digest from production_voice_installations");
  assert.ok(persisted.rows.every(r=>/^[a-f0-9]{64}$/.test(r.token_digest)&&/^[a-f0-9]{64}$/.test(r.key_digest)));
- assert.equal(persisted.rows.length,2);
+ assert.equal(persisted.rows.length,3);
  console.log("Durable install authority: real SQL role grants, two installs, exact scope, P-256, required attestation, one-use proof, revocations, replacement key pinning, no raw token stored.");
 }finally{await db.close();}
