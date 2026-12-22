@@ -41,14 +41,17 @@ function children(b:Buffer){let i=0;const a:Der[]=[];while(i<b.length){if(a.leng
 function exactDer(b:Buffer,tag:number){const v=der(b);if(v.tag!==tag||v.next!==b.length)throw Error("DER syntax");return v.value;}
 /** Extract the single Apple nonce extension from the signed leaf certificate,
  * not a substring match. Strict nested SEQUENCE/[1]/OCTET STRING. */
-function certNonce(cert:X509Certificate){
+export function appleCertificateExtension(cert:X509Certificate,oid:Buffer){
  const outer=children(exactDer(cert.raw,0x30));if(outer.length!==3||outer[0].tag!==0x30)throw Error("certificate");
  const extensions=children(outer[0].value).filter(x=>x.tag===0xa3);
  if(extensions.length!==1)throw Error("certificate extensions");
- const matches=children(exactDer(extensions[0].value,0x30)).filter(x=>x.tag===0x30).map(x=>children(x.value)).filter(x=>x[0]?.tag===6&&x[0].value.equals(NONCE_OID));
+ const matches=children(exactDer(extensions[0].value,0x30)).filter(x=>x.tag===0x30).map(x=>children(x.value)).filter(x=>x[0]?.tag===6&&x[0].value.equals(oid));
  if(matches.length!==1)throw Error("nonce extension");
  const ext=matches[0];if(!(ext.length===2||ext.length===3&&ext[1].tag===1)||ext.at(-1)?.tag!==4)throw Error("nonce extension");
- const nonce=exactDer(exactDer(exactDer(ext.at(-1)!.value,0x30),0xa1),4);
+ return ext.at(-1)!.value;
+}
+function certNonce(cert:X509Certificate){
+ const nonce=exactDer(exactDer(exactDer(appleCertificateExtension(cert,NONCE_OID),0x30),0xa1),4);
  if(nonce.length!==32)throw Error("nonce size");return nonce;
 }
 export type AppleAttestPolicy={
@@ -60,7 +63,7 @@ export type AppleAttestPolicy={
  verifyCertificatePath(input:{leaf:Buffer;intermediates:Buffer[];root:Buffer;now:number}):Promise<boolean>;
  /** Independently validate the Apple receipt and retain it securely before
   * trusting attestation. No permissive default. */
- verifyReceipt(input:{receipt:Buffer;appId:string;keyId:string;publicKeySpki:Buffer}):Promise<boolean>;
+ verifyReceipt(input:{receipt:Buffer;appId:string;keyId:string;publicKeySpki:Buffer;clientDataHash:Buffer;now:number}):Promise<boolean>;
 };
 function policyValid(p:AppleAttestPolicy){
  return /^[A-Z0-9]{10}\.[A-Za-z0-9.-]{1,200}$/.test(p.appId)&&HEX.test(p.rootSha256)&&p.allowedValidationCategories.length>0&&p.allowedBundleVersions.length>0;
@@ -68,7 +71,10 @@ function policyValid(p:AppleAttestPolicy){
 function extensionPolicy(m:Map<string|number,Cbor>,p:AppleAttestPolicy){
  // Newer iOS versions expose signed launch category/bundle version. Require
  // both for this candidate production verifier rather than silent downgrade.
- const category=m.get("apple_validation_category_01");
+ const encoded=m.get("apple_validation_category_01");
+ // Apple's published example encodes the UInt32 as four little-endian
+ // bytes, not a CBOR integer, and appends extensions with flags 0x40.
+ const category=Buffer.isBuffer(encoded)&&encoded.length===4?encoded.readUInt32LE(0):encoded;
  return typeof category==="number"&&Number.isInteger(category)&&p.allowedValidationCategories.includes(category)&&
   typeof m.get("apple_bundle_version_01")==="string"&&p.allowedBundleVersions.includes(m.get("apple_bundle_version_01") as string);
 }
@@ -76,7 +82,7 @@ function parsedAuth(auth:Buffer,p:AppleAttestPolicy,attestation:boolean){
  if(auth.length<37||!auth.subarray(0,32).equals(sha(p.appId)))throw Error("RP ID");
  const flags=auth[32],counter=auth.readUInt32BE(33);
  if(attestation){
-   if(!(flags&0x40)||!(flags&0x80)||auth.length<87||counter!==0||!auth.subarray(37,53).equals(PROD_AAGUID))throw Error("attestation auth state");
+   if(!(flags&0x40)||auth.length<87||counter!==0||!auth.subarray(37,53).equals(PROD_AAGUID))throw Error("attestation auth state");
    const len=auth.readUInt16BE(53);if(len!==32)throw Error("credential ID");
    const credentialId=auth.subarray(55,87);const r=new CborReader(auth.subarray(87));
    const cose=map(r.value());if(cose.size!==5||cose.get(1)!==2||cose.get(3)!==-7||cose.get(-1)!==1)throw Error("COSE key");
@@ -85,7 +91,7 @@ function parsedAuth(auth:Buffer,p:AppleAttestPolicy,attestation:boolean){
    if(r.offset!==auth.length-87||!extensionPolicy(extensions,p))throw Error("signed app policy");
    return {counter,credentialId,pub};
  }
- if(flags&0x40||!(flags&0x80)||!extensionPolicy(whole(auth.subarray(37)),p))throw Error("assertion auth state");
+ if(flags&0x40||!extensionPolicy(whole(auth.subarray(37)),p))throw Error("assertion auth state");
  return {counter,credentialId:null,pub:null};
 }
 function ecPoint(key:ReturnType<typeof createPublicKey>){
@@ -114,7 +120,7 @@ export async function verifyAppleAppAttestation(input:{attestation:Buffer;keyId:
    const point=ecPoint(leaf.publicKey),spki=Buffer.from(leaf.publicKey.export({type:"spki",format:"der"}));
    if(!parsed.credentialId?.equals(keyId)||!parsed.pub?.equals(point)||!sha(point).equals(keyId)||
      !certNonce(leaf).equals(sha(Buffer.concat([auth,input.clientDataHash]))))return null;
-   if(!await p.verifyReceipt({receipt,appId:p.appId,keyId:input.keyId,publicKeySpki:spki}))return null;
+   if(!await p.verifyReceipt({receipt,appId:p.appId,keyId:input.keyId,publicKeySpki:spki,clientDataHash:input.clientDataHash,now}))return null;
    return {keyId:input.keyId,publicKeySpki:spki,keyDigest:sha(point).toString("hex"),receiptDigest:sha(receipt).toString("hex"),counter:0};
  }catch{return null;}
 }
@@ -131,4 +137,26 @@ export function verifyAppleAppAssertion(input:{assertion:Buffer;clientDataHash:B
       !verify("sha256",Buffer.concat([auth,input.clientDataHash]),{key,dsaEncoding:"der"},sig))return null;
    return {counter:parsed.counter};
  }catch{return null;}
+}
+
+/** Apple App Attest receipt payload: SET of (field integer, version integer,
+ * octet string). Reject duplicates, unsupported version and ambiguous values. */
+export function parseAppleReceiptPayload(payload:Buffer){
+ const result=new Map<number,Buffer>();
+ for(const seq of children(exactDer(payload,0x31))){
+   if(seq.tag!==0x30)throw Error("receipt fields");
+   const a=children(seq.value);if(a.length!==3||a[0].tag!==2||a[0].value.length!==1||a[1].tag!==2||!a[1].value.equals(Buffer.from([1]))||a[2].tag!==4)throw Error("receipt syntax");
+   const id=a[0].value[0];if(result.has(id))throw Error("receipt duplicate field");result.set(id,a[2].value);
+ }
+ return result;
+}
+export function verifyAppleReceiptPayload(payload:Buffer,input:{appId:string;publicKeySpki:Buffer;clientDataHash:Buffer;now:number}){
+ try{
+   const r=parseAppleReceiptPayload(payload),creation=Date.parse(r.get(12)?.toString("utf8")||""),expiry=Date.parse(r.get(21)?.toString("utf8")||"");
+   const cert=new X509Certificate(bytes(r.get(3),12*1024));
+   return r.get(2)?.equals(Buffer.from(input.appId))===true&&
+     r.get(4)?.equals(input.clientDataHash)===true&&r.get(6)?.equals(Buffer.from("ATTEST"))===true&&
+     r.get(7)?.equals(Buffer.from("production"))===true&&Number.isFinite(creation)&&creation<=input.now&&input.now-creation<=5*60_000&&
+     Number.isFinite(expiry)&&expiry>input.now&&Buffer.from(cert.publicKey.export({type:"spki",format:"der"})).equals(input.publicKeySpki);
+ }catch{return false;}
 }

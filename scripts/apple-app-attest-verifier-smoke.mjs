@@ -26,8 +26,8 @@ const appId="ABCDEFGHIJ.com.fixture.oyi";
 const challenge=appleAppAttestRegistrationClientHash("12".repeat(32),"34".repeat(32));
 const leafKey=key(),j=leafKey.publicKey.export({format:"jwk"}),x=Buffer.from(j.x,"base64url"),y=Buffer.from(j.y,"base64url");
 const point=Buffer.concat([Buffer.from([4]),x,y]),keyId=sha(point).toString("base64");
-const ext=m({apple_validation_category_01:4,apple_bundle_version_01:"100"});
-const attestedAuth=Buffer.concat([sha(appId),Buffer.from([0xc0]),Buffer.alloc(4),Buffer.from("appattest"),Buffer.alloc(7),Buffer.from([0,32]),sha(point),enc(new Map([[1,2],[3,-7],[-1,1],[-2,x],[-3,y]])),enc(ext)]);
+const ext=m({apple_validation_category_01:Buffer.from([4,0,0,0]),apple_bundle_version_01:"100"});
+const attestedAuth=Buffer.concat([sha(appId),Buffer.from([0x40]),Buffer.alloc(4),Buffer.from("appattest"),Buffer.alloc(7),Buffer.from([0,32]),sha(point),enc(new Map([[1,2],[3,-7],[-1,1],[-2,x],[-3,y]])),enc(ext)]);
 const nonce=sha(Buffer.concat([attestedAuth,challenge]));
 function writeKey(name,k){writeFileSync(join(dir,name),k.privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600});}
 try{
@@ -119,5 +119,29 @@ try{
  assert.equal(await verifier({...assInput,session:resumed}),null,"counter survives logout/login");
  assert.equal((await verifier(next))?.attestedKeyDigest,proof.keyDigest);
  }finally{await db.close();}
+ // Apple's published April 2026 sample has a 0x40 authenticator flag
+ // and signed LE UInt32 extension bytes. Its receipt's input is a 24-byte
+ // literal example challenge, not the 32-byte production registration hash.
+ // Independently verify real Apple PKIX + CMS/payload without weakening the
+ // strict registration hash requirement; supplied files are public fixtures.
+ if(process.env.APPLE_PUBLIC_SAMPLE_RECEIPT_PATH){
+   const {createAppleReceiptVerifier,createOpenSslPathVerifier,APPLE_APP_ATTEST_ROOT,APPLE_G3_RECEIPT_ROOT,APPLE_G3_RECEIPT_ROOT_SHA256}=require("../dist/services/internalCalls/appleAppAttestTrust.js");
+   const executable=execFileSync("which",["openssl"]).toString().trim();
+   const actualLeaf=readFileSync(process.env.APPLE_PUBLIC_SAMPLE_LEAF_PATH),actualIntermediate=readFileSync(process.env.APPLE_PUBLIC_SAMPLE_INTERMEDIATE_PATH);
+   const actualReceipt=readFileSync(process.env.APPLE_PUBLIC_SAMPLE_RECEIPT_PATH);
+   const historicalTime=Date.parse("2026-04-21T18:14:00Z");
+   assert.equal(sha(new X509Certificate(APPLE_G3_RECEIPT_ROOT).raw).toString("hex"),APPLE_G3_RECEIPT_ROOT_SHA256);
+   assert.equal(await createOpenSslPathVerifier(executable)({leaf:actualLeaf,intermediates:[actualIntermediate],root:APPLE_APP_ATTEST_ROOT,now:historicalTime}),true);
+   assert.equal(await createOpenSslPathVerifier(executable)({leaf:actualLeaf,intermediates:[actualIntermediate],root:root,now:historicalTime}),false);
+   let retained=0;const receiptVerifier=createAppleReceiptVerifier({opensslPath:executable,retainVerifiedReceipt:async()=>{retained++;return true;}});
+   const receiptInput={receipt:actualReceipt,appId:"1234567890.com.example.myapp",keyId:"zgSY9YSD+7TaDXssY6WlOPVS1K3Lmk+pFhlcSWE+ZV0=",publicKeySpki:Buffer.from(new X509Certificate(actualLeaf).publicKey.export({type:"spki",format:"der"})),clientDataHash:Buffer.from("example_server_challenge"),now:historicalTime};
+   assert.equal(await receiptVerifier(receiptInput),true);
+   assert.equal(retained,1);
+   assert.equal(await receiptVerifier({...receiptInput,clientDataHash:Buffer.alloc(32)}),false);
+   assert.equal(await receiptVerifier({...receiptInput,appId:"1234567890.com.unrelated"}),false);
+   assert.equal(await receiptVerifier({...receiptInput,now:historicalTime+10*60000}),false);
+   assert.equal(retained,1);
+   console.log("Official public Apple fixture: historical Apple App Attestation chain, G3 CMS receipt, dedicated signer OID and signed payload checks passed.");
+ }
  console.log("Apple App Attest candidate: synthetic signed chain, pinned trust, nonce DER, RP ID, key ID, COSE, app category/version, receipt gate, assertion signature and replay denial passed.");
 }finally{rmSync(dir,{recursive:true,force:true});}
