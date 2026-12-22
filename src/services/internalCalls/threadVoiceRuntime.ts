@@ -3,9 +3,9 @@ import { InternalCallPilot, type CallHistoryEntry } from "./internalCallPilot";
 import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary, productionDeviceCanaryAllows, threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
 
 type Event = "start" | "accept" | "decline" | "hangup" | "signal" | "media";
-type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number };
+type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number; displaced?: Binding; native?: true };
 type Seat = { cell: Cell; key: symbol; expiresAt: number };
-type NativePending = { callId:string; expires:number; caller:Binding; seat:Seat };
+type NativePending = { callId:string; expires:number; caller:Binding; seat:Seat; idlePeer?:Binding };
 type NativeClaim = {callId:string;threadId:string;estateId:string;homeId:string;expires:number;callerActorId:string;callee:{actorId:string}};
 type Cell = { grant: VerifiedThreadVoice; engine: InternalCallPilot; claim?: Seat; pendingNative?:NativePending; expiresAt: number };
 export type ThreadVoiceRuntimePorts = {
@@ -15,7 +15,7 @@ export type ThreadVoiceRuntimePorts = {
   // Must persist via an exact-thread, idempotent server-only writer and
   // mint the missed notice only for the actual recipient. No client writes.
   diagnostic?: (event: VoiceDiagnostic) => void;
-  wakeNative?: (socketId:string)=>Promise<{ok:true; callId:string; expiresAt:string}|null>;
+  wakeNative?: (socketId:string)=>Promise<{ok:true; callId:string; expiresAt:string}|false|null>;
   persist: (grant: VerifiedThreadVoice, entry: CallHistoryEntry) => Promise<boolean>;
 };
 const ACCEPT_RESULTS = new Set(["accepted","not_available","call_unavailable","thread_not_available","rtc_unavailable"]);
@@ -188,24 +188,24 @@ export class ThreadVoiceRuntime {
     if(!caller?.cell || !caller.ready || !this.live(caller) || !this.nativeScope(caller.scope) || !Number.isFinite(deadline)) return null;
     const {cell,scope}=caller;
     const now=Date.now();
-    if(this.actors.has(scope.peerId) || this.busy.has(scope.actorId) || this.busy.has(scope.peerId) ||
+    const idlePeer=this.actors.get(scope.peerId);
+    if((idlePeer && (idlePeer.native || !idlePeer.ready || idlePeer.cell!==cell || !this.live(idlePeer))) || this.busy.has(scope.actorId) || this.busy.has(scope.peerId) ||
        now-(this.rate.get(scope.actorId)??0)<RATE_MS || deadline<=now) return null;
     const gate=parseThreadVoiceDeviceCanary(this.env);
     if(!gate) return null;
-    this.rate.set(scope.actorId,now);
     const seat:Seat={cell,key:Symbol("native-ring-seat"),expiresAt:Math.min(gate.expires,deadline)};
     this.busy.set(scope.actorId,seat);
     this.busy.set(scope.peerId,seat);
     cell.claim=seat;
-    const current=()=>this.live(caller)&&this.nativeScope(scope)&&!this.actors.has(scope.peerId)&&
+    const current=()=>this.live(caller)&&this.nativeScope(scope)&&(!this.actors.has(scope.peerId)||this.actors.get(scope.peerId)===idlePeer)&&
       cell.claim?.key===seat.key&&this.busy.get(scope.actorId)?.key===seat.key&&this.busy.get(scope.peerId)?.key===seat.key;
     let keep=false;
     try {
-      const result=await cell.engine.stageNativeRingingSeat(callerSocketId,scope.threadId,seat.expiresAt,current);
+      const result=await cell.engine.stageNativeRingingSeat(callerSocketId,scope.threadId,seat.expiresAt,current,idlePeer?.socketId);
       if(!result.ok || !result.callId || !result.expiresAt) return null;
-      if(!current()){cell.engine.cancelNativeRingingSeat(result.callId);return null;}
+      if(!current()){cell.engine.cancelNativeRingingSeat(result.callId,true);return null;}
       const expires=Date.parse(result.expiresAt);
-      cell.pendingNative={callId:result.callId,expires,caller,seat};
+      cell.pendingNative={callId:result.callId,expires,caller,seat,idlePeer};
       keep=true;
       return {callId:result.callId,expires,scope:{...scope}};
     }finally{if(!keep)this.release(seat);}
@@ -214,7 +214,7 @@ export class ThreadVoiceRuntime {
   private pendingNative(scope:ThreadVoiceScope,callId:string,expires:number) {
     const cell=this.cells.get(scope.threadId), pending=cell?.pendingNative;
     return cell && pending && this.nativeScope(scope) && pending.callId===callId && pending.expires===expires &&
-      expires>Date.now() && this.live(pending.caller) && !this.actors.has(scope.peerId) && cell.claim?.key===pending.seat.key &&
+      expires>Date.now() && this.live(pending.caller) && (!this.actors.has(scope.peerId)||this.actors.get(scope.peerId)===pending.idlePeer) && cell.claim?.key===pending.seat.key &&
       this.busy.get(scope.actorId)?.key===pending.seat.key && this.busy.get(scope.peerId)?.key===pending.seat.key ? pending : undefined;
   }
 
@@ -224,10 +224,13 @@ export class ThreadVoiceRuntime {
     return await this.stillAuthorized(pending.caller.cell.grant) && this.pendingNative(scope,callId,expires)===pending;
   }
 
-  cancelNativeRinging(scope:ThreadVoiceScope,callId:string) {
+  cancelNativeRinging(scope:ThreadVoiceScope,callId:string,silent=false) {
     const cell=this.cells.get(scope.threadId);
     if(!cell?.pendingNative || !this.nativeScope(scope) || cell.pendingNative.callId!==callId) return false;
-    return cell.engine.cancelNativeRingingSeat(callId);
+    const pending=cell.pendingNative;
+    const canceled=cell.engine.cancelNativeRingingSeat(callId,silent);
+    if(canceled && silent)this.release(pending.seat);
+    return canceled;
   }
 
   // The rendezvous calls this synchronously immediately after exact install
@@ -239,9 +242,9 @@ export class ThreadVoiceRuntime {
       actorId:claim.callerActorId,peerId:claim.callee.actorId,surface:"facility" as const};
     const pending=this.pendingNative(scope,claim.callId,claim.expires),cell=pending?.caller.cell;
     if(!pending||!cell) return false;
-    const binding:Binding={scope:this.grantScope(cell.grant,"consumer"),socketId:consumerSocketId,active,cell,ready:true,touchedAt:Date.now()};
+    const binding:Binding={scope:this.grantScope(cell.grant,"consumer"),socketId:consumerSocketId,active,cell,ready:true,touchedAt:Date.now(),native:true,displaced:this.actors.get(authenticatedActorId)};
     if(!cell.engine.bindNativeRingingSeat({...claim,calleeActorId:authenticatedActorId},consumerSocketId,
-      ()=>this.pendingNative(scope,claim.callId,claim.expires)===pending && active()))return false;
+      ()=>this.pendingNative(scope,claim.callId,claim.expires)===pending && active(),binding.displaced?.socketId))return false;
     this.sockets.set(consumerSocketId,binding);
     this.actors.set(authenticatedActorId,binding);
     cell.pendingNative=undefined;
@@ -285,13 +288,12 @@ export class ThreadVoiceRuntime {
     // or record if counterpart is unavailable; no querying other presence.
     const now = Date.now();
     if (now - (this.rate.get(scope.actorId) ?? 0) < RATE_MS) return denied("retry_later");
-    const peer = this.actors.get(scope.peerId);
-    if (!peer?.ready || peer.cell !== cell || !this.live(peer)) {
-      const woken=!peer&&this.nativeScope(scope)&&this.ports.wakeNative && await this.ports.wakeNative(socketId);
-      this.rate.set(scope.actorId,now);
-      return woken ? {...woken,threadId:scope.threadId} : denied("peer_not_ready");
-    }
+    const woken=this.nativeScope(scope)&&this.ports.wakeNative ? await this.ports.wakeNative(socketId) : null;
     this.rate.set(scope.actorId,now);
+    if(woken===false)return denied("peer_not_ready"); // dispatch attempted; never ring twice
+    if(woken)return {...woken,threadId:scope.threadId};
+    const peer=this.actors.get(scope.peerId);
+    if(!this.live(binding) || !peer?.ready || peer.native || peer.cell!==cell || !this.live(peer)) return denied("peer_not_ready");
     if (this.busy.has(scope.actorId) || this.busy.has(scope.peerId)) return denied("call_in_progress");
     const seat: Seat = { cell,key:Symbol("call-seat"),expiresAt:now+6*60_000 };
     this.busy.set(scope.actorId,seat);
@@ -313,8 +315,19 @@ export class ThreadVoiceRuntime {
     const binding = this.sockets.get(socketId);
     if (!binding || (expected && expected !== binding)) return;
     this.sockets.delete(socketId);
-    if (this.actors.get(binding.scope.actorId) === binding) this.actors.delete(binding.scope.actorId);
+    if (this.actors.get(binding.scope.actorId) !== binding) return;
+    this.actors.delete(binding.scope.actorId);
     binding.cell?.engine.disconnect(socketId);
+    const restore=binding.displaced;
+    if(restore && this.enabled && !this.closed && restore.cell===binding.cell && restore.active() &&
+      this.sockets.get(restore.socketId)===restore && !this.actors.has(restore.scope.actorId)){
+      restore.ready=false;
+      restore.touchedAt=Date.now();
+      this.actors.set(restore.scope.actorId,restore);
+      void restore.cell?.engine.dispatch(restore.scope.actorId,restore.socketId,"register",{
+        surface:restore.scope.surface,homeId:restore.scope.homeId,threadId:restore.scope.threadId,
+      },()=>this.live(restore)).then(result=>{if(result.ok&&this.live(restore))restore.ready=true;else this.disconnect(restore.socketId,restore);},()=>this.disconnect(restore.socketId,restore));
+    }
     if (binding.cell?.claim && (!binding.cell.pendingNative || binding.cell.pendingNative.caller===binding)) this.release(binding.cell.claim);
     if (binding.cell) binding.cell.expiresAt = Date.now()+IDLE_MS;
   }
@@ -326,6 +339,7 @@ export class ThreadVoiceRuntime {
       const now=Date.now();
       for (const [actor,timestamp] of this.rate) if (now-timestamp>RATE_MS) this.rate.delete(actor);
       for (const binding of [...this.sockets.values()]) {
+        if(this.actors.get(binding.scope.actorId)?.displaced===binding && binding.active())continue;
         if (!this.live(binding) || (!this.busy.has(binding.scope.actorId) && now-binding.touchedAt>IDLE_MS)) this.disconnect(binding.socketId,binding);
       }
       // Check active/ringing calls again even when no peer signaling arrives.
