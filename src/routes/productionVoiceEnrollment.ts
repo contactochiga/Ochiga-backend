@@ -76,7 +76,7 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
  const router=express.Router();
  router.use(express.json({limit:"200kb",strict:true}));
  router.use((_req,res,next)=>{res.set("Cache-Control","no-store");next();});
- async function build(session:VoiceInstallSession){
+ async function buildPorts(session:VoiceInstallSession){
    if(!configGate(deps.env)||!productionVoiceInstallScopeAllowed(session,deps.env,Date.now()))return null;
    const sealer=createProductionVoiceMaterialSealer(deps.env);if(!sealer)return null;
    const retain=async(input:ReceiptInput)=>{
@@ -92,12 +92,13 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
      if(!configGate(deps.env)||!productionVoiceInstallScopeAllowed(s,deps.env,Date.now()))return false;
      try{const r=await deps.rpc("current_production_voice_session",{p:s});return !r.error&&r.data===true;}catch{return false;}
    };
-   return new ProductionVoiceInstallAuthority(deps.env,{
+   return {
      rpc:deps.rpc,freshLoginIsCurrent:async()=>false,sessionIsCurrent:current,
      verifyAppAttest:createProductionVoiceAppleAttestVerifier({env:deps.env,rpc:deps.rpc,policyForSurface:surface=>surface===session.surface?policy:null}),
-     protectToken:(s,digest,token)=>sealer.seal("apns-production-token",s,digest,token)
-   });
+     protectToken:(s:VoiceInstallSession,digest:string,token:Buffer)=>sealer.seal("apns-production-token",s,digest,token)
+   };
  }
+ async function build(session:VoiceInstallSession){const ports=await buildPorts(session);return ports?new ProductionVoiceInstallAuthority(deps.env,ports):null;}
  async function rpc(name:string,args:Record<string,unknown>){const r=await deps.rpc(name,args);return r.error?null:r.data;}
  async function native(req:Request,action:string){
    if(!bridgeGate(deps.env)||req.headers.origin||Object.keys(req.query||{}).length)return null;
@@ -171,8 +172,44 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
      if(!productionVoiceInstallScopeAllowed(a.session,deps.env,Date.now()))return res.status(404).json({error:"not_available"});
      const authority=await build(a.session);if(!authority)return res.status(503).json({error:"not_available"});
      const r=await authority.register(a.session,req.body);
-     return r?res.json({registered:true,installationId:r.installationId}):res.status(409).json({error:"registration_not_confirmed"});
+     if(!r)return res.status(409).json({error:"registration_not_confirmed"});
+     if(deps.env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED==="true"){
+       if(!bridgeGate(deps.env)||!a.keyDigest)return res.status(409).json({error:"lease_not_confirmed"});
+       const renewalCredential=randomBytes(32).toString("base64url"),revocationReceipt=randomBytes(32).toString("base64url");
+       const expiresAt=await rpc("issue_production_voice_delivery_lease",{p:a.session,k:a.keyDigest,spki:req.body.publicKeySpki,r:digest(renewalCredential),v:digest(revocationReceipt)});
+       if(typeof expiresAt!=="string")return res.status(409).json({error:"lease_not_confirmed"});
+       return res.json({registered:true,installationId:r.installationId,deliveryLease:{expiresAt,renewalCredential,revocationReceipt}});
+     }
+     return res.json({registered:true,installationId:r.installationId});
    }catch{return res.status(503).json({error:"not_available"});}
+ });
+ router.post("/installations/:installationId/lease/renew",async(req,res)=>{
+  try{
+   if(!bridgeGate(deps.env)||deps.env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED!=="true")return res.status(404).json({error:"not_available"});
+   const b=req.body,installation=String(req.params.installationId);
+   const renewal=String(req.headers.authorization||"").match(/^OyiVoiceLease ([A-Za-z0-9_-]+)$/)?.[1];
+   if(req.headers.origin||Object.keys(req.query||{}).length||!ID.test(installation)||req.rawHeaders.filter((x,i)=>i%2===0&&x.toLowerCase()==="authorization").length!==1||!canonical(renewal,32)||
+    !exact(b,["nonce","signature","attestation"])||!canonical(b.nonce,32)||!exact(b.attestation,["kind","keyId","object"])||b.attestation.kind!=="assertion"||
+    !string(b.attestation.keyId,44,/^[A-Za-z0-9+/]{43}=$/)||!string(b.attestation.object,MAX_ATTEST,B64))return res.status(400).json({error:"invalid_request"});
+   const r=digest(renewal!),record=await rpc("read_production_voice_renewal",{r,i:installation}) as {session:VoiceInstallSession;spki:string;keyDigest:string;attestedKeyDigest:string}|null;
+   if(!record||record.session.installationId!==installation||!productionVoiceInstallScopeAllowed(record.session,deps.env,Date.now()))return res.status(409).json({error:"lease_not_confirmed"});
+   const s=record.session,transcript=["oyi-production-voice-delivery-lease-renew-v1",renewal,s.installationId,s.actorId,s.sessionId,s.estateId,s.homeId,s.surface,b.nonce].join("\n");
+   const k=proof(record.spki,b.signature,transcript);if(!k||k.digest!==record.keyDigest)return res.status(409).json({error:"lease_not_confirmed"});
+   const ports=await buildPorts(s);
+   const att=ports?await ports.verifyAppAttest({session:s,transcriptDigest:digest(transcript),publicKeyDigest:k.digest,attestation:b.attestation}):null;
+   if(!att||att.attestedKeyDigest!==record.attestedKeyDigest||!productionVoiceInstallScopeAllowed(s,deps.env,Date.now())||deps.env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED!=="true")return res.status(409).json({error:"lease_not_confirmed"});
+   const renewalCredential=randomBytes(32).toString("base64url"),expiresAt=await rpc("renew_production_voice_delivery_lease",{p:s,r,n:digest(renewalCredential),k:k.digest,att:att.attestedKeyDigest});
+   return typeof expiresAt==="string"?res.json({expiresAt,renewalCredential}):res.status(409).json({error:"lease_not_confirmed"});
+  }catch{return res.status(503).json({error:"not_available"});}
+ });
+ router.post("/installations/:installationId/lease/revoke",async(req,res)=>{
+  try{
+   // Receipt is revoke-only and exact prior generation; works after flags off.
+   const installation=String(req.params.installationId),b=req.body;
+   if(req.headers.origin||req.headers.authorization||Object.keys(req.query||{}).length||!ID.test(installation)||!exact(b,["receipt"])||!canonical(b.receipt,32))return res.status(400).json({error:"invalid_request"});
+   const revoked=await rpc("revoke_production_voice_delivery_receipt",{v:digest(b.receipt as string),i:installation});
+   return revoked===true?res.json({revoked:true}):res.status(409).json({error:"receipt_not_confirmed"});
+  }catch{return res.status(503).json({error:"not_available"});}
  });
  // Revocation intentionally independent of flags and enrollment dependencies,
  // but only the signed JWT's exact generation/installation is authorized.

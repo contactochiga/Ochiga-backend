@@ -89,10 +89,10 @@ try{
  await db.query("insert into homes values($1,$2)",[home,estate]);
  await db.query("insert into estate_memberships values($1,$2,'resident','active','{}')",[actor,estate]);
  await db.query("insert into home_memberships values($1,$2,'resident','active','{}')",[actor,home]);
- for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql","20261222134000_production_voice_delivery_authority.sql","20261222135000_production_voice_native_permit.sql","20261222140000_production_voice_interactive_generation.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql","20261222134000_production_voice_delivery_authority.sql","20261222135000_production_voice_native_permit.sql","20261222140000_production_voice_interactive_generation.sql","20261222141000_production_voice_delivery_lease.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
  await db.exec("set role authenticated");await assert.rejects(db.query("select * from production_voice_app_attest_keys"));await assert.rejects(db.query("select public.read_production_voice_attest_key('{}','x')"));
  await db.exec("reset role;set role service_role");
- const params={start_production_voice_interactive_generation:["g","a","ex"],bind_production_voice_interactive_generation:["g","a","p","ex"],revoke_production_voice_interactive_generation:["g","a"],issue_production_voice_native_permit:["p","i","d","n","k","spki"],read_production_voice_native_permit:["i","d","n","installation"],consume_production_voice_native_permit:["p","i","d","n","k","credential"],read_production_voice_native_credential:["d","installation"],consume_production_voice_native_nonce:["p","i","d","n"],start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"],lookup_production_voice_delivery_seats:["a","e","h","s","preferred"],claim_production_voice_delivery:["p","k","t","c","th","caller","deadline","job","assignment"],invalidate_production_voice_delivery_token:["p","k","t"]};
+ const params={issue_production_voice_delivery_lease:["p","k","spki","r","v"],read_production_voice_renewal:["r","i"],renew_production_voice_delivery_lease:["p","r","n","k","att"],revoke_production_voice_delivery_receipt:["v","i"],production_voice_delivery_lease_current:["p","k"],lookup_leased_production_voice_delivery_seats:["a","e","h","s","preferred"],claim_leased_production_voice_delivery:["p","k","t","c","th","caller","deadline","job","assignment"],start_production_voice_interactive_generation:["g","a","ex"],bind_production_voice_interactive_generation:["g","a","p","ex"],revoke_production_voice_interactive_generation:["g","a"],issue_production_voice_native_permit:["p","i","d","n","k","spki"],read_production_voice_native_permit:["i","d","n","installation"],consume_production_voice_native_permit:["p","i","d","n","k","credential"],read_production_voice_native_credential:["d","installation"],consume_production_voice_native_nonce:["p","i","d","n"],start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"],lookup_production_voice_delivery_seats:["a","e","h","s","preferred"],claim_production_voice_delivery:["p","k","t","c","th","caller","deadline","job","assignment"],invalidate_production_voice_delivery_token:["p","k","t"]};
  const rpc=async(name,args)=>{try{assert.ok(params[name]);const r=await db.query("select public."+name+"("+params[name].map((_,i)=>"$"+(i+1)).join(",")+") result",params[name].map(k=>["p","e"].includes(k)&&typeof args[k]==="object"?JSON.stringify(args[k]):args[k]));const result=r.rows[0].result;return {data:result instanceof Date?result.toISOString():result,error:null};}catch(error){return {data:null,error};}};
  const session={actorId:actor,estateId:estate,homeId:home,installationId:install,sessionId,surface:"consumer",expires:Date.now()+3600000};
  const other={...session,installationId:otherInstall,sessionId:secondSessionId};
@@ -244,10 +244,14 @@ try{
    send:async(r,signal)=>{assert.equal(signal.aborted,false);sends.push(r);return {status:pushStatus};}};
  const delivery=new ProductionVoiceDelivery(env,deliveryPorts);
  assert.equal(await delivery.preferNative(call(40)),null);assert.equal(providerCalls,0);
- env.OYI_PRODUCTION_VOICE_NATIVE_DELIVERY_ENABLED="true";env.OYI_NATIVE_VOIP_SANDBOX_ENABLED="true";
+ env.OYI_PRODUCTION_VOICE_NATIVE_DELIVERY_ENABLED="true";env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED="true";env.OYI_NATIVE_VOIP_SANDBOX_ENABLED="true";
+ const oldRevocationReceipt=randomBytes(32).toString("base64url"),oldRenewal=randomBytes(32).toString("base64url");
+ const fixtureLease=await rpc("issue_production_voice_delivery_lease",{p:renewed,k:sha(deviceSpki).toString("hex"),spki:deviceSpki.toString("base64url"),r:sha(oldRenewal).toString("hex"),v:sha(oldRevocationReceipt).toString("hex")});
+ assert.ok(fixtureLease.data,fixtureLease.error?.message);
+
  assert.equal(await delivery.preferNative(call(40)),null);env.OYI_NATIVE_VOIP_SANDBOX_ENABLED="false";
  const directCall=call(40);
- const lookupProbe=await rpc("lookup_production_voice_delivery_seats",{a:actor,e:estate,h:home,s:"consumer",preferred:null});assert.ok(!lookupProbe.error,lookupProbe.error?.message);assert.equal(lookupProbe.data?.length,1);
+ const lookupProbe=await rpc("lookup_leased_production_voice_delivery_seats",{a:actor,e:estate,h:home,s:"consumer",preferred:null});assert.ok(!lookupProbe.error,lookupProbe.error?.message);assert.equal(lookupProbe.data?.length,1);
  const preferred=await delivery.preferNative(directCall);assert.ok(preferred,"native preference unavailable");assert.equal(preferred.installationId,renewed.installationId);assert.equal(preferred.sessionId,renewed.sessionId);
  // Exact current scope/assignment/ticket are checked independently of token.
  assert.equal(await delivery.preferNative({...directCall,scope:{...scope,homeId:id(99)}}),null);
@@ -264,7 +268,7 @@ try{
  // Device ambiguity doesn't select arbitrary recipient; even a previous
  // preference must still be unique or explicitly pinned by trusted runtime.
  const ambiguous=new ProductionVoiceDelivery(env,{...deliveryPorts,rpc:async(name,args)=>{
-  const r=await rpc(name,args);if(name==="lookup_production_voice_delivery_seats"&&!args.preferred&&Array.isArray(r.data))return {...r,data:[...r.data,...r.data]};return r;
+  const r=await rpc(name,args);if(name==="lookup_leased_production_voice_delivery_seats"&&!args.preferred&&Array.isArray(r.data))return {...r,data:[...r.data,...r.data]};return r;
  }});
  assert.equal(await ambiguous.preferNative(call(41)),null);
  assert.equal(await ambiguous.deliver(call(41),preferred,handoff),"not_available");
@@ -324,6 +328,7 @@ try{
  const c3=p1.body,t3=productionVoiceInstallTranscript(renewed,c3.challengeId,c3.challenge,newDigest);
  const a3=Buffer.concat([sha(appId),Buffer.from([0x80]),Buffer.from([0,0,0,2]),enc(ext)]);
  const h3=appleAppAttestRegistrationClientHash(sha(t3).toString("hex"),sha(deviceSpki).toString("hex"));
+ env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED="false";
  const b3={challengeId:c3.challengeId,challenge:c3.challenge,publicKeySpki:deviceSpki.toString("base64url"),signature:sign("sha256",Buffer.from(t3),deviceKey.privateKey).toString("base64url"),token:newToken,attestation:{kind:"assertion",keyId:kid,object:enc(m({signature:sign("sha256",Buffer.concat([a3,h3]),httpAppleKey.privateKey),authenticatorData:a3})).toString("base64url")}};
  assert.equal((await post("register",{...b3,publicKeySpki:Buffer.from(key().publicKey.export({type:"spki",format:"der"})).toString("base64url")},renewedJwt,renewed.installationId,requestHeaders("register"))).status,400);
  assert.equal((await post("register",b3,renewedJwt,renewed.installationId,requestHeaders("register"))).status,200);
@@ -349,6 +354,51 @@ try{
  assert.equal((await callPermit(hint,renewedJwt,"",scopeHeaders)).status,401);
  const late=await callPermit(hint,ordinary,"",scopeHeaders);assert.equal(late.status,200,JSON.stringify(late));
  assert.equal((await callPermit(hint,ordinary,"",scopeHeaders)).status,409);
+ // Complete new late-bound native registration; lease must be issued only
+ // after exact P256/Apple proof, and old receipt may never revoke new generation.
+ env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED="true";
+ const lc={permitId:late.body.permitId,permit:late.body.permit,installationId:renewed.installationId,nonce,signature:sign("sha256",Buffer.from(["oyi-production-voice-permit-consume-v1",late.body.permitId,late.body.permit,renewed.installationId,nonce,sha(deviceSpki).toString("hex")].join("\n")),deviceKey.privateKey).toString("base64url")};
+ const lcr=await callPermit(lc,null,"/consume",{});assert.equal(lcr.status,200,JSON.stringify(lcr));
+ const leaseSession=lcr.body.scope,leaseEnrollmentCredential=lcr.body.credential;
+ const leaseHeaders=(action)=>{const n=randomBytes(32).toString("base64url");return {authorization:"OyiVoice "+leaseEnrollmentCredential,"x-oyi-voice-nonce":n,"x-oyi-voice-signature":sign("sha256",Buffer.from(["oyi-production-voice-enrollment-request-v1",leaseEnrollmentCredential,leaseSession.installationId,action,n].join("\n")),deviceKey.privateKey).toString("base64url")};};
+ const lch=await post("challenge",{},ordinary,leaseSession.installationId,leaseHeaders("challenge"));assert.equal(lch.status,200,JSON.stringify(lch));
+ const c4=lch.body,t4=productionVoiceInstallTranscript(leaseSession,c4.challengeId,c4.challenge,newDigest),a4=Buffer.concat([sha(appId),Buffer.from([0x80]),Buffer.from([0,0,0,3]),enc(ext)]),h4=appleAppAttestRegistrationClientHash(sha(t4).toString("hex"),sha(deviceSpki).toString("hex"));
+ const reg4={challengeId:c4.challengeId,challenge:c4.challenge,publicKeySpki:deviceSpki.toString("base64url"),signature:sign("sha256",Buffer.from(t4),deviceKey.privateKey).toString("base64url"),token:newToken,attestation:{kind:"assertion",keyId:kid,object:enc(m({signature:sign("sha256",Buffer.concat([a4,h4]),httpAppleKey.privateKey),authenticatorData:a4})).toString("base64url")}};
+ const lreg=await post("register",reg4,ordinary,leaseSession.installationId,leaseHeaders("register"));assert.equal(lreg.status,200,JSON.stringify(lreg));
+ const lease=lreg.body.deliveryLease;assert.ok(Date.parse(lease.expiresAt)-Date.now()<=86400000);
+ assert.equal(await delivery.preferNative(call(49)).then(Boolean),true);
+ const leasePost=async(path,body,auth,installation=leaseSession.installationId)=>{const r=await fetch(url+installation+"/lease/"+path,{method:"POST",headers:{"content-type":"application/json",...(auth?{authorization:auth}:{})},body:JSON.stringify(body)});return {status:r.status,body:await r.json()};};
+ assert.equal((await leasePost("revoke",{receipt:oldRevocationReceipt},null,id(99))).status,409);
+ assert.equal((await leasePost("revoke",{receipt:oldRevocationReceipt})).status,200);
+ assert.equal((await leasePost("revoke",{receipt:oldRevocationReceipt})).status,200);
+ assert.equal(await delivery.preferNative(call(50)).then(Boolean),true);
+ // Expiry denies delivery; native proof can renew only current generation.
+ await db.exec("reset role");await db.query("update production_voice_delivery_leases set renewed_at=clock_timestamp()-interval '2 hours',expires_at=clock_timestamp()-interval '1 second' where session_id=$1",[leaseSession.sessionId]);await db.exec("set role service_role");
+ assert.equal(await delivery.preferNative(call(51)),null);
+ const rn=randomBytes(32).toString("base64url");
+ const rt=["oyi-production-voice-delivery-lease-renew-v1",lease.renewalCredential,leaseSession.installationId,leaseSession.actorId,leaseSession.sessionId,leaseSession.estateId,leaseSession.homeId,leaseSession.surface,rn].join("\n");
+ const ra=Buffer.concat([sha(appId),Buffer.from([0x80]),Buffer.from([0,0,0,4]),enc(ext)]),rh=appleAppAttestRegistrationClientHash(sha(rt).toString("hex"),sha(deviceSpki).toString("hex"));
+ const rb={nonce:rn,signature:sign("sha256",Buffer.from(rt),deviceKey.privateKey).toString("base64url"),attestation:{kind:"assertion",keyId:kid,object:enc(m({signature:sign("sha256",Buffer.concat([ra,rh]),httpAppleKey.privateKey),authenticatorData:ra})).toString("base64url")}};
+ const authLease="OyiVoiceLease "+lease.renewalCredential;
+ assert.equal((await leasePost("renew",{...rb,nonce:randomBytes(32).toString("base64url")},authLease)).status,409);
+ const renew=await leasePost("renew",rb,authLease);assert.equal(renew.status,200,JSON.stringify(renew));assert.notEqual(renew.body.renewalCredential,lease.renewalCredential);
+ assert.equal((await leasePost("renew",rb,authLease)).status,409);
+ assert.equal(await delivery.preferNative(call(52)).then(Boolean),true);
+ env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED="false";assert.equal(await delivery.preferNative(call(54)),null);env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED="true";
+ const oldLookup=await rpc("lookup_production_voice_delivery_seats",{a:actor,e:estate,h:home,s:"consumer",preferred:null});assert.ok(oldLookup.error);
+ await db.exec("reset role");await db.query("update home_memberships set status='inactive' where user_id=$1",[actor]);await db.query("update home_memberships set status='active' where user_id=$1",[actor]);await db.exec("set role service_role");
+ const rn5=randomBytes(32).toString("base64url"),rt5=["oyi-production-voice-delivery-lease-renew-v1",renew.body.renewalCredential,leaseSession.installationId,leaseSession.actorId,leaseSession.sessionId,leaseSession.estateId,leaseSession.homeId,leaseSession.surface,rn5].join("\n");
+ const ra5=Buffer.concat([sha(appId),Buffer.from([0x80]),Buffer.from([0,0,0,5]),enc(ext)]),rh5=appleAppAttestRegistrationClientHash(sha(rt5).toString("hex"),sha(deviceSpki).toString("hex"));
+ const rb5={nonce:rn5,signature:sign("sha256",Buffer.from(rt5),deviceKey.privateKey).toString("base64url"),attestation:{kind:"assertion",keyId:kid,object:enc(m({signature:sign("sha256",Buffer.concat([ra5,rh5]),httpAppleKey.privateKey),authenticatorData:ra5})).toString("base64url")}};
+ assert.equal((await leasePost("renew",rb5,"OyiVoiceLease "+renew.body.renewalCredential)).status,409);
+ assert.equal(await delivery.preferNative(call(55)),null);
+
+ assert.equal((await leasePost("revoke",{receipt:lease.revocationReceipt})).status,200);
+ assert.equal((await leasePost("revoke",{receipt:lease.revocationReceipt})).status,200);
+ assert.equal(await delivery.preferNative(call(53)),null);
+ assert.equal((await leasePost("renew",rb,"OyiVoiceLease "+renew.body.renewalCredential)).status,409);
+ console.log("Leased delivery HTTP: expiry, rotating Apple proof renewal, old receipt isolation, exact revoke replay, no delivery after logout passed.");
+
  assert.equal(await revokeVoiceInteractiveGeneration(jwt.verify(ordinary,secret),rpc),true);
  assert.equal((await callPermit(hint,ordinary,"",scopeHeaders)).status,401);
  console.log("Late binding HTTP: ordinary signed-in generation only, exact selected headers, duplicate issuance and revoked session denial passed.");

@@ -30,7 +30,7 @@ type Ports={
  now?():number;
 };
 function validCall(c:ProductionVoiceCall,env:NodeJS.ProcessEnv,now:number){
- return Boolean(env.OYI_PRODUCTION_VOICE_NATIVE_DELIVERY_ENABLED==="true"&&env.OYI_NATIVE_VOIP_SANDBOX_ENABLED!=="true"&&
+ return Boolean(env.OYI_PRODUCTION_VOICE_NATIVE_DELIVERY_ENABLED==="true"&&env.OYI_PRODUCTION_VOICE_DELIVERY_LEASE_ENABLED==="true"&&env.OYI_NATIVE_VOIP_SANDBOX_ENABLED!=="true"&&
  env.OYI_PRODUCTION_VOICE_ENROLLMENT_HTTP_ENABLED==="true"&&env.OYI_PRODUCTION_VOICE_APP_ATTEST_VERIFIER_ENABLED==="true"&&
  env.OYI_PRODUCTION_VOICE_INSTALL_AUTHORITY_ENABLED==="true"&&env.OYI_PRODUCTION_VOICE_LOGIN_AUTHORITY_ENABLED==="true"&&integratedThreadVoiceEnabled(env)&&
  validThreadVoiceScope(c.scope)&&productionDeviceCanaryAllows(c.scope,env,now)&&ID.test(c.callId)&&Number.isSafeInteger(c.deadline)&&
@@ -73,7 +73,7 @@ export class ProductionVoiceDelivery{
   try{return validCall(c,this.env,this.now())&&grantMatches(c,await this.ports.authorize(c))&&await this.ports.verifyRinging(c)&&validCall(c,this.env,this.now());}catch{return false;}
  }
  private async lookup(c:ProductionVoiceCall,preferred?:string):Promise<Seat|null>{
-  const r=await this.ports.rpc("lookup_production_voice_delivery_seats",{a:c.scope.peerId,e:c.scope.estateId,h:c.scope.homeId,s:recipientSurface(c),preferred:preferred||null});
+  const r=await this.ports.rpc("lookup_leased_production_voice_delivery_seats",{a:c.scope.peerId,e:c.scope.estateId,h:c.scope.homeId,s:recipientSurface(c),preferred:preferred||null});
   if(r.error||!Array.isArray(r.data)||r.data.length!==1)return null;
   const seat=r.data[0];return validSeat(seat,c,this.env,this.now())&&(!preferred||seat.session.installationId===preferred)?seat:null;
  }
@@ -96,7 +96,7 @@ export class ProductionVoiceDelivery{
    if(!seat||!same(preference(seat),target)||!await this.ports.verifyWakeTicket(c,target,handoff))return "not_available";
    token=openProductionVoiceToken(this.env,seat.session,seat.tokenDigest,seat.envelope);if(!token)return "not_available";
    if(!await this.current(c))return "not_available";
-   const claim=await this.ports.rpc("claim_production_voice_delivery",{p:seat.session,k:seat.keyDigest,t:seat.tokenDigest,c:c.callId,th:c.scope.threadId,caller:c.scope.actorId,deadline:new Date(c.deadline).toISOString(),job:c.maintenance?.requestId||null,assignment:c.maintenance?.assignmentId||null});
+   const claim=await this.ports.rpc("claim_leased_production_voice_delivery",{p:seat.session,k:seat.keyDigest,t:seat.tokenDigest,c:c.callId,th:c.scope.threadId,caller:c.scope.actorId,deadline:new Date(c.deadline).toISOString(),job:c.maintenance?.requestId||null,assignment:c.maintenance?.assignmentId||null});
    if(claim.error||claim.data!==true)return "not_available";
    // Provider credentials are acquired only after durable one-attempt claim.
    // Recheck target generation, authority and pending ticket after that await.
@@ -114,6 +114,8 @@ export class ProductionVoiceDelivery{
       // Verify ciphertext was not changed/corrupted during token-provider wait.
       const latest=openProductionVoiceToken(this.env,fresh.session,fresh.tokenDigest,fresh.envelope);if(!latest)return "not_available";
       const identical=latest.equals(token!);latest.fill(0);if(!identical||!await this.current(c)||!await this.ports.verifyWakeTicket(c,target,handoff)||abort.signal.aborted)return "not_available";
+      const lease=await this.ports.rpc("production_voice_delivery_lease_current",{p:fresh.session,k:fresh.keyDigest});
+      if(lease.error||lease.data!==true||abort.signal.aborted||!validCall(c,this.env,this.now()))return "not_available";
       const response=await this.ports.send({origin:APNS,headers:{":method":"POST",":path":"/3/device/"+token!.toString("utf8"),
        "content-type":"application/json",authorization:"bearer "+auth,"apns-push-type":"voip","apns-topic":topic,"apns-priority":"10","apns-expiration":"0"},
        payload:JSON.stringify({aps:{},v:1,callId:c.callId,expiresAt:new Date(c.deadline).toISOString(),handoff})},abort.signal);
