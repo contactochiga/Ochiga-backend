@@ -101,6 +101,11 @@ jobs:
       - name: Build isolated regression runtime
         run: npm run build
 
+      - name: Verify one-request Maintenance messaging pilot
+        run: |
+          node scripts/maintenance-communication-actions-smoke.mjs
+          node scripts/maintenance-communication-inbox-smoke.mjs
+
       - name: Facility to Consumer internal call fixture
         run: node --test scripts/internal-call-pilot-smoke.mjs
 
