@@ -124,6 +124,8 @@ jobs:
       - name: Maintenance Intelligence appointment regression
         run: |
           node scripts/maintenance-intelligence-appointment-regression.mjs
+          node scripts/maintenance-live-card-regression.mjs
+          node scripts/maintenance-response-card-smoke.mjs
           node scripts/maintenance-intelligence-execution-regression.mjs
 
       - name: Consumer utility telemetry intent regression

@@ -162,7 +162,7 @@ export async function loadMaintenanceRequestFacts(
     // One such row must not invalidate the lookup for every other assignment.
     const assigneeKey = (value: unknown) => {
       const stored = text(value);
-      if (input.surface !== "consumer") return stored;
+      // A legacy display label is not an identity on either surface.
       return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stored) ? stored.toLowerCase() : "";
     };
     const assigneeIds = [...new Set(rows.map((row: any) => assigneeKey(row.assigned_to)).filter(Boolean))];
@@ -178,7 +178,7 @@ export async function loadMaintenanceRequestFacts(
         if (userError) throw userError;
         for (const user of users || []) {
           const membership = eligible.find((member: any) => member.user_id === user.id);
-          if (membership) verified.set(String(user.id), { id:String(user.id), display_name: text(user.full_name) || null, role: membership.role, specialization: membership.maintenance_specialization || null, avatar_url:safeMaintenanceAvatar(user.avatar_url||user.profile_image_url) });
+          if (membership) verified.set(assigneeKey(user.id), { id:String(user.id), display_name: text(user.full_name) || null, role: membership.role, specialization: membership.maintenance_specialization || null, avatar_url:safeMaintenanceAvatar(user.avatar_url||user.profile_image_url) });
         }
       }
     }

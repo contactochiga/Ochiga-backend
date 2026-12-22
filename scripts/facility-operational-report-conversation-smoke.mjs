@@ -30,7 +30,7 @@ const atStart = "2026-12-20T23:00:00.000Z";
 const atEnd = now.toISOString();
 const rows = {
   maintenance_requests: [
-    { estate_id: "e1", created_at: monthOld }, { estate_id: "e1", created_at: atStart },
+    { estate_id: "e1", created_at: monthOld }, { estate_id: "e1", created_at: atStart, status:"accepted" },
     { estate_id: "e1", created_at: atEnd }, { estate_id: "e2", created_at: atStart },
   ],
   facility_incidents: [
@@ -38,6 +38,7 @@ const rows = {
   ],
 };
 let fail = "";
+let truncateStatus = false;
 let configuredTimezone = "Africa/Lagos";
 const reads = [];
 supabaseAdmin.from = table => {
@@ -49,11 +50,13 @@ supabaseAdmin.from = table => {
   };
   assert.ok(Object.hasOwn(rows, table), `Unexpected table: ${table}`);
   let selected = rows[table];
+  let statusMode = false;
   return {
-    select(columns, options) { assert.equal(columns, "id"); assert.deepEqual(options, { count:"exact", head:true }); return this; },
+    select(columns, options) { statusMode = columns === "status"; if(statusMode) assert.deepEqual(options,{ count:"exact" }); else { assert.equal(columns, "id"); assert.deepEqual(options, { count:"exact", head:true }); } return this; },
     eq(column, value) { assert.equal(column, "estate_id"); assert.equal(value, "e1"); selected = selected.filter(row => row[column] === value); return this; },
     gte(column, value) { assert.equal(column, table === "maintenance_requests" ? "created_at" : "opened_at"); selected = selected.filter(row => row[column] >= value); return this; },
-    lt(column, value) { selected = selected.filter(row => row[column] < value); return Promise.resolve(table === fail ? { count:null, error:new Error("outage") } : { count:selected.length, error:null }); },
+    lt(column, value) { selected = selected.filter(row => row[column] < value); return statusMode ? this : Promise.resolve(table === fail ? { count:null, error:new Error("outage") } : { count:selected.length, error:null }); },
+    range(from,to) {assert.equal(from,0);assert.equal(to,999);return Promise.resolve(table===fail?{error:new Error("outage"),count:null,data:null}:{error:null,count:truncateStatus?1001:selected.length,data:selected.map(row=>({status:row.status}))});},
   };
 };
 const message = "Show a read-only summary of maintenance, security, and utilities for this estate this week.";
@@ -71,6 +74,8 @@ const capability = selection.capability;
 const response = () => loadFacilityOperationalReport(context, now).then(facts => capability.buildReadResponse(context, facts.map(evidenceFromFact)));
 const report = await response();
 assert.equal(report.status, "answered");
+assert.equal(report.blocks[0].type,"table");
+assert.equal(report.blocks[0].rows[0].count,1);
 assert.match(report.answer, /this week:.*Africa\/Lagos/);
 assert.match(report.answer, /Maintenance requests created: 1\. Security incidents opened: 1\. Utility activity is not included/);
 assert.deepEqual(report.presentation_policy.allowed_action_types, []);
@@ -106,6 +111,11 @@ for (const [prompt, expectedDomain] of [
     assert.match(result.answer, /Security incidents opened: 1/);
   }
 }
+const statusTrial=args("Show a maintenance report for this facility this week, with the status of the requests.");
+assert.equal(capabilityService.resolve(statusTrial).capability?.key,capability.key);
+const statusResult=await capability.buildReadResponse(statusTrial,(await loadFacilityOperationalReport(statusTrial,now)).map(evidenceFromFact));
+assert.equal(statusResult.status,"answered");assert.match(statusResult.answer,/accepted: 1/);assert.deepEqual(statusResult.blocks[1].rows,[{status:"accepted",count:1}]);assert.doesNotMatch(statusResult.answer,/Security incidents/);
+truncateStatus=true;const incomplete=await capability.buildReadResponse(statusTrial,(await loadFacilityOperationalReport(statusTrial,now)).map(evidenceFromFact));assert.equal(incomplete.status,"unavailable");assert.match(incomplete.answer,/status breakdown is unavailable/);assert.equal(incomplete.blocks.length,1);truncateStatus=false;
 const maintenanceDenied = args("Show a weekly maintenance report for this facility.");
 maintenanceDenied.actor = { ...actor, permissions: [], household_denied_permissions: ["support.read", "maintenance.read"] };
 const beforeDenied = reads.length;

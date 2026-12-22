@@ -479,6 +479,7 @@ export async function persistCanonicalConversationTurn(input: {
         workflow: workflowMetadata,
         action: actionMetadata,
         presentation_policy: recordOf(response.presentation_policy),
+        display_mode: response.display_mode,
         warnings: Array.isArray(response.warnings) ? response.warnings : [],
         persistence_saved: true,
         turn_interpretation: turnInterpretation,

@@ -48,13 +48,14 @@ function estateFor({ actor, input, oisContext }: CapabilityContext): string | nu
 }
 type ReportWindow = ReturnType<typeof facilityReportWindow> & { zone: string; timezoneFallback: boolean; period: FacilityReportPeriod };
 
-function sourceFact(source: Source, estateId: string | null, window: ReportWindow | null, count: number | null): IntelligenceFact {
+type StatusCount = { status: string; count: number };
+function sourceFact(source: Source, estateId: string | null, window: ReportWindow | null, count: number | null, statusCounts?: StatusCount[] | null): IntelligenceFact {
   return {
     fact_id: `facility-report:${source.kind}`, domain: "reports", fact_type: "facility_period_count",
     scope: { estate_id: estateId, home_id: null, room_id: null },
     object: { object_type: "report", canonical_id: source.kind, label: source.label },
     statement: `${source.label}: ${count ?? "unavailable"}.`,
-    value: { source: source.kind, count, window },
+    value: { source: source.kind, count, window, ...(statusCounts !== undefined ? {statusCounts} : {}) },
     previous_value: null, occurred_at: null, observed_at: new Date().toISOString(),
     source_type: "database", source_id: null, truth_state: count === null ? "unavailable" : "confirmed",
     confidence: count === null ? 0 : 0.95, freshness: "fresh",
@@ -85,19 +86,30 @@ export async function loadFacilityOperationalReport(context: CapabilityContext, 
   const window = { ...facilityReportWindow(period, now, zone), zone, timezoneFallback, period };
   return Promise.all(selectedSources.map(async source => {
     try {
+      if (request.includeStatus && source.kind === "maintenance") {
+        // Status only, same verified scope and period. Never treat a truncated result as a complete breakdown.
+        const { error, count, data } = await supabaseAdmin.from(source.table).select("status", { count: "exact" }).eq("estate_id", estateId)
+          .gte(source.timestamp, window.from).lt(source.timestamp, window.to).range(0, 999);
+        if (error || typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return sourceFact(source, estateId, window, null, null);
+        if (!Array.isArray(data) || data.length !== count) return sourceFact(source, estateId, window, count, null);
+        const grouped = new Map<string, number>();
+        const known = new Set(["new","open","assigned","accepted","scheduled","in_progress","waiting_for_resident","waiting_for_parts","blocked","overdue","completed","resolved","verified","closed","cancelled","canceled","rejected"]);
+        for (const row of data) { const value = String(row.status || "").toLowerCase(); const status = known.has(value) ? value.replace(/_/g," ") : "unknown"; grouped.set(status, (grouped.get(status)||0)+1); }
+        return sourceFact(source, estateId, window, count, Array.from(grouped, ([status,count])=>({status,count})).sort((a,b)=>a.status.localeCompare(b.status)));
+      }
       const { error, count } = await supabaseAdmin.from(source.table)
         .select("id", { count: "exact", head: true }).eq("estate_id", estateId)
         .gte(source.timestamp, window.from).lt(source.timestamp, window.to);
       if (error || typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return sourceFact(source, estateId, window, null);
       return sourceFact(source, estateId, window, count);
     } catch {
-      return sourceFact(source, estateId, window, null);
+      return sourceFact(source, estateId, window, null, request.includeStatus && source.kind === "maintenance" ? null : undefined);
     }
   }));
 }
 
 export function buildFacilityOperationalReportAnswer(facts: IntelligenceFact[]) {
-  const observations = facts.map(fact => fact.value as { source: Source["kind"]; count: number | null; window: ReportWindow | null });
+  const observations = facts.map(fact => fact.value as { source: Source["kind"]; count: number | null; window: ReportWindow | null; statusCounts?: StatusCount[] | null });
   const window = observations.find(row => row.window)?.window;
   const format = window && new Intl.DateTimeFormat("en-GB", { timeZone: window.zone, dateStyle: "medium", timeStyle: "short" });
   const from = window && format ? format.format(Date.parse(window.from)) : null;
@@ -109,8 +121,14 @@ export function buildFacilityOperationalReportAnswer(facts: IntelligenceFact[]) 
     const count = observations.find(row => row.source === source.kind)?.count;
     return count == null ? `${source.label}: source unavailable.` : `${source.label}: ${count}.`;
   });
+  const breakdown = observations.find(row => row.source === "maintenance")?.statusCounts;
+  const statusNote = breakdown === null ? " The status breakdown is unavailable." : Array.isArray(breakdown) ? (breakdown.length ? " Current status of requests created in this period: " + breakdown.map(row => `${row.status}: ${row.count}`).join("; ") + "." : " No requests were created in this period.") : "";
+  const rows = expectedSources.map(source => ({ metric: source.label, count: observations.find(row => row.source === source.kind)?.count ?? "Unavailable" }));
+  const metrics = {type:"table" as const,title:"Operational report",columns:[{key:"metric",label:"Metric"},{key:"count",label:"Count"}],rows,total_count:rows.length};
+  const statusTable = Array.isArray(breakdown) && breakdown.length ? {type:"table" as const,title:"Current status of requests created in this period",columns:[{key:"status",label:"Status"},{key:"count",label:"Count"}],rows:breakdown,total_count:breakdown.length} : null;
   return {
-    status: expectedSources.every(source => observations.some(row => row.source === source.kind && row.count !== null)) ? "answered" as const : "unavailable" as const,
-    answer: timing + parts.join(" ") + (maintenanceOnly ? "" : " Utility activity is not included. This is not a full estate report."),
+    status: expectedSources.every(source => observations.some(row => row.source === source.kind && row.count !== null)) && breakdown !== null ? "answered" as const : "unavailable" as const,
+    answer: timing + parts.join(" ") + statusNote + (maintenanceOnly ? "" : " Utility activity is not included. This is not a full estate report."),
+    blocks: window ? [metrics,...(statusTable?[statusTable]:[])] : [],
   };
 }

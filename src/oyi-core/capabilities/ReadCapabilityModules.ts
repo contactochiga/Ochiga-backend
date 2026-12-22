@@ -1195,7 +1195,7 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       collect: async (context) => (await loadFacilityOperationalReport(context)).map(evidenceFromFact),
       answer: (_context, evidence) => ({
         ...buildFacilityOperationalReportAnswer(factsFromEvidence(evidence)),
-        presentation_policy: resultPresentation("text"),
+        presentation_policy: resultPresentation("table"),
       }),
     }),
     declaredModule({ key: "reports.period_summary.read", domain: "reports", operations: ["summarize", "inspect"], supportedSurfaces: ["consumer", "facility"], status: "shadow", permissions: [], evidence: [readRequirement("reports", "cross_domain_summary")] }),
