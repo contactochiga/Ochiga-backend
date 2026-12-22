@@ -41,7 +41,10 @@ assert.equal(maintenanceVoiceLease(env,now+60001),null);
 assert.equal(maintenanceVoiceLease({...env,OYI_MAINTENANCE_VOICE_PILOT:env.OYI_MAINTENANCE_VOICE_PILOT+",x"},now),null);
 console.log("Maintenance voice authority: exact live assignment, two seats, separate expiring opt-in, active accounts/roles, wrong-job and reassignment denial passed.");
 const dbPath=require.resolve("../dist/supabase/supabaseClient.js");
-const calls=[];
+const calls=[], alerts=[];
+const noticePath=require.resolve("../dist/services/NotificationService.js");
+require.cache[noticePath]={id:noticePath,filename:noticePath,loaded:true,exports:{NotificationService:{async sendToUser(who,payload){alerts.push({who,payload});return {data:{id:payload.entityId}};}}}};
+let insert=true;
 const rows={dm_threads:[evidence.thread],homes:[evidence.home],estate_memberships:evidence.estates,home_memberships:evidence.household,
   dm_thread_members:evidence.direct,users:evidence.accounts,maintenance_communication_bindings:[evidence.assignment],maintenance_requests:[evidence.job]};
 require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{supabaseAdmin:{
@@ -49,7 +52,7 @@ require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{supabaseAd
     select(){return this},eq(key,value){predicates.push(row=>row[key]===value);return this},in(key,values){predicates.push(row=>values.includes(row[key]));return this},
     maybeSingle(){return Promise.resolve({data:results()[0]||null,error:null})},then(resolve){return Promise.resolve({data:results(),error:null}).then(resolve)}
   }},
-  rpc(name,args){calls.push({name,args});return Promise.resolve({data:true,error:null});}
+  rpc(name,args){calls.push({name,args});return Promise.resolve({data:insert,error:null});}
 }}};
 Object.assign(process.env,env,{NODE_ENV:"production",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_TOPOLOGY:"single-instance",OYI_INTERNAL_CALL_PILOT_ENABLED:"false",
   OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY:[thread,estate,home,technician,resident,iso(now+60000)].join(",")});
@@ -60,10 +63,19 @@ const cap=await standardThreadVoiceInboxCapability({actorId:resident,estateId:es
 assert.deepEqual(cap?.maintenance,{requestId:job,assignmentId:assignment});
 assert.equal(await persistStandardVoiceHistory(verified,{threadId:thread,callId:id(66),callerId:resident,outcome:"accepted",durationSeconds:11,endedAt:iso(now)}),true);
 assert.equal(calls.length,1);assert.equal(calls[0].name,"append_maintenance_voice_terminal_history");assert.equal(calls[0].args.p_assignment,assignment);
+assert.equal(alerts.length,0);
+const missed={threadId:thread,callId:id(67),callerId:technician,outcome:"missed",endedAt:iso(now)};
+assert.equal(await persistStandardVoiceHistory(verified,missed),true);
+assert.equal(alerts.length,1);assert.equal(alerts[0].who,resident);
+assert.equal(alerts[0].payload.payload.maintenance_request_id,job);
+assert.equal(alerts[0].payload.payload.notification_key,"thread-voice:v1:"+missed.callId);
+insert=false;
+assert.equal(await persistStandardVoiceHistory(verified,missed),false);
+assert.equal(alerts.length,1);insert=true;
 process.env.OYI_MAINTENANCE_VOICE_ENABLED="false";
 assert.equal(await authorizeThreadVoiceFromStore(c),null);
 assert.equal(await persistStandardVoiceHistory(verified,{threadId:thread,callId:id(67),callerId:resident,outcome:"missed",endedAt:iso(now)}),false);
-assert.equal(calls.length,1);
+assert.equal(calls.length,3);assert.equal(alerts.length,1);
 process.env.OYI_MAINTENANCE_VOICE_ENABLED="true";
 process.env.OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY=[other,estate,home,technician,resident,iso(now+60000)].join(",");
 assert.equal(await authorizeThreadVoiceFromStore(c),null);

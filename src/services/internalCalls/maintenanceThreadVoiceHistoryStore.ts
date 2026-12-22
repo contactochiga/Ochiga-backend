@@ -15,5 +15,29 @@ export async function persistMaintenanceVoiceHistory(grant:VerifiedMaintenanceTh
     p_operator:p.technician,p_resident:p.resident,p_caller:entry.callerId,p_outcome:entry.outcome,p_ended_at:entry.endedAt,
     p_duration_seconds:entry.durationSeconds??null
   });
-  return !error&&data===true;
+  if(error||data!==true)return false;
+  // Only the newly inserted, server-authored terminal row can produce an
+  // alert; retransmissions cannot create another. Re-check the precise
+  // assignment and receiving actor after the transaction before dispatch.
+  if(entry.outcome==="missed"){
+    try{
+      const {authorizeThreadVoiceFromStore}=await import("./threadVoiceAuthorityStore");
+      const recipient=entry.callerId===p.resident?p.technician:p.resident;
+      const authority=await authorizeThreadVoiceFromStore({actorId:recipient,peerId:entry.callerId,
+        estateId:p.estate,homeId:p.home,threadId:p.thread,surface:recipient===p.resident?"consumer":"facility"});
+      if(authority?.maintenance?.requestId===p.request&&authority.maintenance.assignmentId===p.assignment){
+        const {NotificationService}=await import("../NotificationService");
+        await NotificationService.sendToUser(recipient,{
+          type:"message",title:"Missed voice call",message:"Open the maintenance conversation to call back.",
+          entityId:entry.callId,
+          payload:{kind:"chat.dm",thread_id:p.thread,message_id:entry.callId,estate_id:p.estate,home_id:p.home,
+            maintenance_request_id:p.request,notification_key:`thread-voice:v1:${entry.callId}`},
+          routing:{source_type:"message",source_id:p.thread,destination:"page",
+            target:{target_type:"message",target_id:p.thread,open_as:"page",action:"inspect"},
+            actionability:"informational",attention_eligible:false,queue_eligible:false,acknowledgement_required:false}
+        });
+      }
+    }catch{/* History remains durable even if optional delivery fails. */}
+  }
+  return true;
 }
