@@ -321,9 +321,14 @@ Foreground fallback is available when the native path is unavailable before
 APNs submission; an ambiguous submission keeps the same seat and never
 creates a parallel web ring. APNs submission is not proof of device ringing.
 
-The push still contains no caller identity. A future pre-answer name update must
-report the incoming CallKit UUID promptly, then update that same UUID from a
-bounded lookup authorized by the current install, generation, exact ringing
+The push still contains no caller identity. The pre-answer name update
+reports the incoming CallKit UUID promptly, then update that same UUID from a
+bounded one-shot socket preview authorized by the current install, generation, exact ringing
 call and separately domain-scoped proof. The lookup must not redeem the answer
 handoff, bind a media socket, or silently substitute a role/name. Late or failed
-lookup preserves the generic label. No pre-answer lookup is enabled here.
+lookup preserves the generic label. This uses the existing private WSS admission
+with a separate fresh signed `oyi-native-voip-caller-display-v1` transcript;
+the one successful identity lookup budget per ringing UUID is separate from
+the one-use answer handoff. Check current routing and enrollment both before
+looking up a name and before replying. The reply carries no thread/estate/home
+identifiers and does not create a media binding.
