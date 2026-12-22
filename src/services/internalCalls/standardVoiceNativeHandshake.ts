@@ -19,7 +19,7 @@ type Ports={
   callerIdentity?:(scope:NativeCallerIdentityScope,signal:AbortSignal)=>Promise<NativeCallerIdentity|null>;
   generation:Pick<StandardVoiceNativeGeneration,"authenticate"|"isCurrent">;
   enrollment:Pick<StandardVoiceInstallProof,"verifyRegistered">;
-  rendezvous:Pick<StandardVoiceNativeRendezvous,"redeemAndAttach">;
+  rendezvous:Pick<StandardVoiceNativeRendezvous,"redeemAndAttach"> & Partial<Pick<StandardVoiceNativeRendezvous,"previewCaller">>;
   runtime:Pick<ThreadVoiceRuntime,"bindNativeRinging"|"dispatch"|"disconnect">;
   // Load the exact operator-pinned public key obtained at test enrollment;
   // never use a peer-supplied key from a socket frame.
@@ -82,6 +82,22 @@ export async function openStandardVoiceNativeHandshake(input:Open,ports:Ports,no
     return ports.generation.isCurrent(session);
   }
   try { send({t:"challenge",challenge:nonce,expiresAt:new Date(deadline).toISOString()}); } catch {close();return null;}
+  async function resolveIdentity(scope:NativeCallerIdentityScope,maxDeadline:number):Promise<NativeCallerIdentity|null>{
+    if(!ports.callerIdentity || maxDeadline-now()<=500)return null;
+    const abort=new AbortController();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      const value=await Promise.race([
+        ports.callerIdentity(scope,abort.signal),
+        new Promise<null>(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(null);},Math.min(1500,maxDeadline-now()-500));})
+      ]);
+      const clean=(raw:unknown)=>typeof raw==="string" && raw.length<=160 &&
+        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw) && raw.trim() ? raw.trim() : null;
+      const displayName=clean(value?.displayName),estateRoleLabel=clean(value?.estateRoleLabel);
+      return displayName ? {displayName,...(estateRoleLabel?{estateRoleLabel}:{})} : null;
+    }catch{return null;}
+    finally{if(timer)clearTimeout(timer);}
+  }
   async function receiveFrame(raw:string) {
       if(!active()){close();return;}
       let f:Frame|null;
@@ -90,15 +106,31 @@ export async function openStandardVoiceNativeHandshake(input:Open,ports:Ports,no
       const requestId=f.requestId;
       try {
         if(!bound){
-          if(tried||f.t!=="bind"||now()>=deadline||typeof f.callId!=="string"||!UUID.test(f.callId)||
+          if(tried||(f.t!=="bind"&&f.t!=="preview")||now()>=deadline||typeof f.callId!=="string"||!UUID.test(f.callId)||
              typeof f.handoff!=="string"||f.handoff.length!==43||!B64.test(f.handoff)||
              typeof f.signature!=="string"||f.signature.length>100||!B64.test(f.signature)){ close();return; }
           tried=true;
           const sig=Buffer.from(f.signature,"base64url");
-          const bytes=Buffer.from(["oyi-native-voip-bind-v1",nonce,f.callId,f.handoff,input.installationId].join("\n"));
+          const preview=f.t==="preview";
+          const bytes=Buffer.from([preview?"oyi-native-voip-caller-display-v1":"oyi-native-voip-bind-v1",nonce,f.callId,f.handoff,input.installationId].join("\n"));
           if(sig.toString("base64url")!==f.signature||!verify("sha256",bytes,{key:publicKey,dsaEncoding:"der"},sig)||
              !await sessionCurrent(g)||!await ports.enrollment.verifyRegistered(proof)||!active()||now()>=deadline){
             rejected(requestId);close();return;
+          }
+          if(preview){
+            if(Object.keys(f).length!==6 || !ports.callerIdentity || !ports.rendezvous.previewCaller){rejected(requestId);close();return;}
+            const display=await ports.rendezvous.previewCaller(proof,f.callId,f.handoff);
+            if(!display || !active() || now()>=deadline){rejected(requestId);close();return;}
+            const {scope:s}=display;
+            const identity=await resolveIdentity({threadId:s.threadId,homeId:s.homeId,estateId:s.estateId,
+              callerId:s.actorId,recipientId:g.actorId},Math.min(display.expires,deadline));
+            if(!identity || !display.current() || !await sessionCurrent(g) ||
+               !await ports.enrollment.verifyRegistered(proof) || !await display.stillRinging() || !active() || now()>=deadline || !display.current()){
+              rejected(requestId);close();return;
+            }
+            // No bound frame, bridge seat, SDP, accept or identity-bearing push.
+            send({t:"caller_display",requestId,callId:f.callId,expiresAt:new Date(display.expires).toISOString(),callerIdentity:identity});
+            return; // The client closes after receipt (normal proof deadline remains).
           }
           let admittedCaller:string|undefined;
           const res=await ports.rendezvous.redeemAndAttach(proof,f.callId,f.handoff,claim=>{
@@ -111,20 +143,8 @@ export async function openStandardVoiceNativeHandshake(input:Open,ports:Ports,no
           if(!res||!active()||now()>=deadline){rejected(requestId);close();return;}
           bound=res;
           clearTimeout(proofTimer);
-          let callerIdentity:NativeCallerIdentity|null=null;
-          if(ports.callerIdentity&&admittedCaller&&res.expires-now()>500){
-            const lookup=ports.callerIdentity, callerId=admittedCaller;
-            const abort=new AbortController();
-            let timer:ReturnType<typeof setTimeout>|undefined;
-            try{
-              const value=await Promise.race([
-                lookup({threadId:res.threadId,homeId:res.homeId,estateId:res.estateId,callerId,recipientId:g.actorId},abort.signal),
-                new Promise<null>(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(null);},Math.min(1500,Math.max(0,res.expires-now()-500)));})
-              ]);
-              if(value)callerIdentity={displayName:value.displayName,...(value.estateRoleLabel?{estateRoleLabel:value.estateRoleLabel}:{})};
-            }catch{/* identity fallback must not block or end a call */}
-            finally{if(timer)clearTimeout(timer);}
-          }
+          const callerIdentity=admittedCaller ? await resolveIdentity({threadId:res.threadId,homeId:res.homeId,
+            estateId:res.estateId,callerId:admittedCaller,recipientId:g.actorId},res.expires) : null;
           if(!active()||res.expires<=now()){close();return;}
           send({t:"bound",requestId,callId:res.callId,threadId:res.threadId,homeId:res.homeId,expiresAt:new Date(res.expires).toISOString(),
             ...(callerIdentity?{callerIdentity}:{})});
