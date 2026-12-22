@@ -1,3 +1,4 @@
+import { restoreCanonicalDisplayMode } from "../oyi-core/persistence/restoredDisplayMode";
 import { randomUUID } from "crypto";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import type { AuthUser } from "../middleware/auth";
@@ -3030,7 +3031,7 @@ function messageRow(row: any) {
     cards: Array.isArray(row.cards) ? row.cards : [],
     sources: Array.isArray(row.sources) ? row.sources : [],
     suggested_actions: Array.isArray(row.suggested_actions) ? row.suggested_actions : [],
-    metadata: row.metadata || {},
+    metadata: restoreCanonicalDisplayMode(row.role, row.metadata, row.cards),
     created_at: row.created_at,
   };
 }
