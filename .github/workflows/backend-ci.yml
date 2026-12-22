@@ -105,6 +105,7 @@ jobs:
         run: |
           node scripts/maintenance-communication-actions-smoke.mjs
           node scripts/maintenance-communication-inbox-smoke.mjs
+          node scripts/maintenance-thread-voice-authority-smoke.mjs
 
       - name: Facility to Consumer internal call fixture
         run: node --test scripts/internal-call-pilot-smoke.mjs
