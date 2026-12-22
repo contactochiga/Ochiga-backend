@@ -121,6 +121,8 @@ const registerInternalCallSocketHandlers = createInternalCallSocketRegistrar(io)
 const standardThreadVoice = createThreadVoiceSocketRegistrar(io);
 const nativeVoice=standardThreadVoice.native;
 if(nativeVoice){attachNativeVoiceHttp(nativeVoice.router);nativeVoice.attach(httpServer);}
+const productionNative=standardThreadVoice.productionNative;
+if(productionNative)productionNative.attach(httpServer);
 if(process.env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true"){
   httpServer.on("upgrade",(req,socket)=>{
     if(req.url?.startsWith("/socket.io/")||nativeVoice&&req.url?.split("?")[0]==="/voice/native/socket")return;

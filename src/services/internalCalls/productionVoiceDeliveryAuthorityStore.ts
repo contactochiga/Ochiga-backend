@@ -18,3 +18,15 @@ export async function authorizeProductionVoiceDeliveryFromStore(c:ProductionVoic
    return grant;
  }catch{return null;}
 }
+
+export async function authorizeProductionRuntimeVoiceFromStore(scope:ProductionVoiceCall["scope"]):Promise<VerifiedThreadVoice|null>{
+ const ids=[scope.actorId,scope.peerId].sort();
+ try{
+  const active=async()=>{const {data,error}=await supabaseAdmin.from("users").select("id,account_status").in("id",ids);return !error&&data?.length===2&&data.every(x=>x.account_status==="active")&&data.map(x=>x.id).sort().join()===ids.join();};
+  if(!await active())return null;
+  const maintenance=await authorizeProductionMaintenanceVoiceEvidenceFromStore(scope);
+  if(maintenance)return await active()?maintenance:null;
+  const ordinary=await authorizeThreadVoiceFromStore(scope);
+  return ordinary&&!ordinary.maintenance&&await active()?ordinary:null;
+ }catch{return null;}
+}

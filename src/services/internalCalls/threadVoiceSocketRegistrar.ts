@@ -1,3 +1,8 @@
+import {productionVoiceRuntimeGate} from "./productionVoiceRuntimeGate";
+import {createProductionVoiceRuntimeComposition} from "./productionVoiceRuntimeComposition";
+import {productionVoiceRuntimeDeployment} from "./productionVoiceRuntimeDeployment";
+import {authorizeProductionRuntimeVoiceFromStore,authorizeProductionVoiceDeliveryFromStore} from "./productionVoiceDeliveryAuthorityStore";
+import {supabaseAdmin} from "../../supabase/supabaseClient";
 import {logger} from "../../observability/logger";
 import type { Server, Socket } from "socket.io";
 import { CONSUMER_APP_URL, FACILITY_APP_URL } from "../../config/publicUrls";
@@ -27,10 +32,10 @@ export function standardVoiceSurfaceFromTrustedOrigin(origin:unknown, env:NodeJS
 }
 
 export function createThreadVoiceSocketRegistrar(io:Server, options: {
-  env?:NodeJS.ProcessEnv; testPorts?:Omit<ThreadVoiceRuntimePorts,"publish">;
+  env?:NodeJS.ProcessEnv; testPorts?:Omit<ThreadVoiceRuntimePorts,"publish">; testProduction?:Omit<Parameters<typeof createProductionVoiceRuntimeComposition>[1],"runtime">;
 } = {}) {
   const env=options.env || process.env;
-  if(options.testPorts && env.NODE_ENV==="production") throw new Error("Cannot substitute voice runtime ports in production");
+  if((options.testPorts||options.testProduction) && env.NODE_ENV==="production") throw new Error("Cannot substitute voice runtime ports in production");
   if(!integratedThreadVoiceEnabled(env)) {
     if(env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true") {
       const reason=!threadVoiceEnabled(env)?"verified_voice_off":
@@ -40,22 +45,25 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
       logger.warn("private_native_voice_startup_blocked",{stage:"authority_gate",reason});
     }
     return {
-      native:null,
+      native:null,productionNative:null,
       attach: (_socket:Socket) => null,
       close: () => {},
     };
   }
   const nativeOptions=options.testPorts ? null : nativeVoiceDeploymentOptions(env);
   let native:ReturnType<typeof createStandardNativeComposition>=null;
-  const authority=options.testPorts?.authorize??authorizeThreadVoiceFromStore;
+  let productionNative:ReturnType<typeof createProductionVoiceRuntimeComposition>=null;
+  const productionOptions=options.testProduction??(options.testPorts?null:productionVoiceRuntimeDeployment(env));
+  const authority=options.testPorts?.authorize??(productionOptions?authorizeProductionRuntimeVoiceFromStore:authorizeThreadVoiceFromStore);
   const runtime=new ThreadVoiceRuntime({
-    ...(options.testPorts || {authorize:authorizeThreadVoiceFromStore, iceConfig:async () => requireStandardVoiceRelay(await getCommunicationRtcConfig()), persist:persistStandardVoiceHistory}),
+    ...(options.testPorts || {authorize:authority, iceConfig:async () => requireStandardVoiceRelay(await getCommunicationRtcConfig()), persist:persistStandardVoiceHistory}),
     diagnostic:options.testPorts?.diagnostic ?? (event=>{
       // Deliberately avoid the ambient request logger: it adds identity fields.
       console.info(JSON.stringify({message:"private_thread_voice_diagnostic",...event}));
     }),
-    wakeNative:socketId=>native?.wake(socketId)??Promise.resolve(null),
+    wakeNative:socketId=>native?.wake(socketId)??productionNative?.wake(socketId)??Promise.resolve(productionVoiceRuntimeGate(env)?false:null),
     publish:(socketId,event,body)=>{
+      if(socketId.startsWith("voice-production:")){productionNative?.dispatchEvent(socketId,event,body);return;}
       if(socketId.startsWith("voice-native:")){native?.dispatchEvent(socketId,event,body);return;}
       if(typeof body.threadId!=="string" || typeof body.homeId!=="string") return;
       const packet=standardThreadVoicePacket(event,{threadId:body.threadId,homeId:body.homeId},body);
@@ -66,8 +74,11 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
     native=createStandardNativeComposition(env,{...nativeOptions,authorize:authority,runtime,callerIdentity:resolvePrivateNativeVoiceIdentity});
     if(!native)logger.warn("private_native_voice_startup_blocked",{stage:"composition"});
   }
+  if(productionOptions&&!native){
+    productionNative=createProductionVoiceRuntimeComposition(env,{...productionOptions,runtime,rpc:options.testProduction?.rpc??(async(name,args)=>supabaseAdmin.rpc(name,args)),authorize:options.testProduction?.authorize??authorizeProductionVoiceDeliveryFromStore,callerIdentity:options.testProduction?.callerIdentity??((scope,signal)=>resolvePrivateNativeVoiceIdentity(scope,signal,authorizeProductionRuntimeVoiceFromStore))});
+  }
   return {
-    native,
+    native,productionNative,
     attach:(socket:Socket)=>{
       const surface=standardVoiceSurfaceFromTrustedOrigin(socket.handshake.headers.origin,env);
       const actorId=String(socket.data.user?.id||"");
@@ -86,6 +97,6 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
       socket.on("disconnect",()=>clearTimeout(expiry));
       return binding;
     },
-    close:()=>{native?.close();runtime.close();},
+    close:()=>{native?.close();productionNative?.close();runtime.close();},
   };
 }

@@ -1,9 +1,10 @@
+import {productionVoiceRuntimeGate} from "./productionVoiceRuntimeGate";
 import type { CommunicationRtcConfig } from "../communications/communicationContracts";
 import { InternalCallPilot, type CallHistoryEntry } from "./internalCallPilot";
 import { integratedThreadVoiceEnabled, parseThreadVoiceDeviceCanary, productionDeviceCanaryAllows, threadVoiceEnabled, validThreadVoiceScope, type ThreadVoiceScope, type VerifiedThreadVoice } from "./threadVoiceAuthority";
 
 type Event = "start" | "accept" | "decline" | "hangup" | "signal" | "media";
-type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number; displaced?: Binding; native?: true };
+type Binding = { scope: ThreadVoiceScope; socketId: string; active: () => boolean; nativeCurrent?:()=>Promise<boolean>; cell?: Cell; ready?: boolean; iceSeat?: symbol; iceCount?: number; pendingIce?: number; touchedAt: number; displaced?: Binding; native?: true };
 type Seat = { cell: Cell; key: symbol; expiresAt: number };
 type NativePending = { callId:string; expires:number; caller:Binding; seat:Seat; idlePeer?:Binding };
 type NativeClaim = {callId:string;threadId:string;estateId:string;homeId:string;expires:number;callerActorId:string;callee:{actorId:string}};
@@ -87,7 +88,11 @@ export class ThreadVoiceRuntime {
     if (inFlight) return inFlight;
     const check = Promise.all((["facility", "consumer"] as const).map(surface =>
       bounded(() => this.ports.authorize(this.grantScope(grant, surface)))))
-      .then(checked => this.enabled && !this.closed && checked.every(candidate => sameGrant(grant, candidate)))
+      .then(async checked => {
+        const bound=this.actors.get(grant.pair.residentActorId);
+        const nativeOk=bound?.cell?.grant===grant&&bound.nativeCurrent?await bounded(bound.nativeCurrent):true;
+        return this.enabled && !this.closed && nativeOk===true && checked.every(candidate => sameGrant(grant, candidate));
+      })
       .finally(() => this.refreshing.delete(grant));
     this.refreshing.set(grant, check);
     return check;
@@ -177,7 +182,7 @@ export class ThreadVoiceRuntime {
 
   private nativeScope(scope:ThreadVoiceScope) {
     const gate=parseThreadVoiceDeviceCanary(this.env);
-    return !!gate && this.env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true" && integratedThreadVoiceEnabled(this.env) &&
+    return !!gate && (this.env.OYI_NATIVE_VOIP_SANDBOX_ENABLED==="true"||!!productionVoiceRuntimeGate(this.env)) && integratedThreadVoiceEnabled(this.env) &&
       scope.surface==="facility" && scope.actorId===gate.facilityActorId && scope.peerId===gate.residentActorId &&
       scope.threadId===gate.threadId && scope.homeId===gate.homeId && scope.estateId===gate.estateId;
   }
@@ -207,7 +212,7 @@ export class ThreadVoiceRuntime {
       const expires=Date.parse(result.expiresAt);
       cell.pendingNative={callId:result.callId,expires,caller,seat,idlePeer};
       keep=true;
-      return {callId:result.callId,expires,scope:{...scope}};
+      return {callId:result.callId,expires,scope:{...scope},...(cell.grant.maintenance?{maintenance:cell.grant.maintenance}:{})};
     }finally{if(!keep)this.release(seat);}
   }
 
@@ -235,14 +240,14 @@ export class ThreadVoiceRuntime {
 
   // The rendezvous calls this synchronously immediately after exact install
   // proof and atomic one-use claim validation, not from a socket event.
-  bindNativeRinging(claim:NativeClaim,consumerSocketId:string,authenticatedActorId:string,active:()=>boolean) {
+  bindNativeRinging(claim:NativeClaim,consumerSocketId:string,authenticatedActorId:string,active:()=>boolean,nativeCurrent?:()=>Promise<boolean>) {
     if(authenticatedActorId!==claim.callee.actorId || !active() || this.closed ||
       this.sockets.has(consumerSocketId) || this.sockets.size>=MAX_SOCKETS) return false;
     const scope={threadId:claim.threadId,estateId:claim.estateId,homeId:claim.homeId,
       actorId:claim.callerActorId,peerId:claim.callee.actorId,surface:"facility" as const};
     const pending=this.pendingNative(scope,claim.callId,claim.expires),cell=pending?.caller.cell;
     if(!pending||!cell) return false;
-    const binding:Binding={scope:this.grantScope(cell.grant,"consumer"),socketId:consumerSocketId,active,cell,ready:true,touchedAt:Date.now(),native:true,displaced:this.actors.get(authenticatedActorId)};
+    const binding:Binding={scope:this.grantScope(cell.grant,"consumer"),socketId:consumerSocketId,active,nativeCurrent,cell,ready:true,touchedAt:Date.now(),native:true,displaced:this.actors.get(authenticatedActorId)};
     if(!cell.engine.bindNativeRingingSeat({...claim,calleeActorId:authenticatedActorId},consumerSocketId,
       ()=>this.pendingNative(scope,claim.callId,claim.expires)===pending && active(),binding.displaced?.socketId))return false;
     this.sockets.set(consumerSocketId,binding);

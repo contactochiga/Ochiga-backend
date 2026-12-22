@@ -41,3 +41,18 @@ export async function persistMaintenanceVoiceHistory(grant:VerifiedMaintenanceTh
   }
   return true;
 }
+
+/** Production runtime only; SQL keeps the same exact job/assignment lock,
+ * participant checks and idempotent system-call insert as private mode. */
+export async function persistProductionMaintenanceVoiceHistory(grant:VerifiedMaintenanceThreadVoice,entry:CallHistoryEntry){
+ const {productionVoiceRuntimeGate}=await import("./productionVoiceRuntimeGate");
+ const {authorizeProductionMaintenanceVoiceEvidenceFromStore}=await import("./productionMaintenanceVoiceAuthorityStore");
+ const pair=grant.pair,fromFacility=entry.callerId===pair.facilityActorId;
+ if(!productionVoiceRuntimeGate(process.env)||grant.threadId!==entry.threadId||![pair.facilityActorId,pair.residentActorId].includes(entry.callerId))return false;
+ const scope={threadId:grant.threadId,estateId:pair.estateId,homeId:pair.homeId,actorId:entry.callerId,peerId:fromFacility?pair.residentActorId:pair.facilityActorId,surface:fromFacility?"facility" as const:"consumer" as const};
+ const current=await authorizeProductionMaintenanceVoiceEvidenceFromStore(scope);
+ if(!current||current.maintenance.requestId!==grant.maintenance.requestId||current.maintenance.assignmentId!==grant.maintenance.assignmentId)return false;
+ const {data,error}=await supabaseAdmin.rpc("append_maintenance_voice_terminal_history",{
+ p_id:entry.callId,p_thread:grant.threadId,p_estate:pair.estateId,p_home:pair.homeId,p_request:grant.maintenance.requestId,p_assignment:grant.maintenance.assignmentId,p_operator:pair.facilityActorId,p_resident:pair.residentActorId,p_caller:entry.callerId,p_outcome:entry.outcome,p_ended_at:entry.endedAt,p_duration_seconds:entry.durationSeconds??null});
+ return !error&&data===true;
+}
