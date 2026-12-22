@@ -1,3 +1,4 @@
+import { buildMaintenanceResponseCard } from "../presentation/maintenanceResponseCard";
 import { loadFacilityAutomationApprovals } from "../domains/automations/facilityAutomationApprovalsRead";
 import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
 import { buildFacilityOperationalReportAnswer, loadFacilityOperationalReport } from "../domains/reports/facilityOperationalReport";
@@ -962,7 +963,8 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
         const detail = target.objectType === "maintenance_request" || isMaintenanceLifecycleFollowUp(context.input.message || "") || /\b(technician|electrician|plumber|appointment|visit|assigned|assignee|when|who|status of|reschedul\w*)\b/i.test(context.input.message || "");
         const selected = detail ? selectMaintenanceDetailFact(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : null;
         const resultSet = selected ? buildResultSetContext({domain:"maintenance",capabilityKey:"maintenance.requests.read",operation:"inspect",facts:[selected],contract:{conversation_request_id:context.resolvedTurn.request_id,thread_id:context.input.thread_id || null,temporal_scope:requestContract(context).temporal_scope},message:context.input.message || ""}) : null;
-        return { status: facts.length ? "answered" : "empty", answer: detail ? buildMaintenanceDetailAnswer(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : buildMaintenanceRequestsAnswer(facts), presentation_policy: resultPresentation(detail ? "text" : "list"), ...(resultSet ? {metadata:{result_set:resultSet}} : {}) };
+        const card = buildMaintenanceResponseCard(selected);
+        return { status: facts.length ? "answered" : "empty", answer: detail ? buildMaintenanceDetailAnswer(facts, context.input.message || "", target.objectType === "maintenance_request" ? target.objectId : null) : buildMaintenanceRequestsAnswer(facts), ...(card ? {blocks:[card]} : {}), presentation_policy: card ? {...resultPresentation("detail"),allowed_supporting_blocks:["text","maintenance_request"],snapshot_mode:"current_state_snapshot"} : resultPresentation(detail ? "text" : "list"), ...(resultSet ? {metadata:{result_set:resultSet}} : {}) };
       },
       primary: "list",
     }),
