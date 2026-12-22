@@ -3,6 +3,7 @@ import {createServer} from "node:http";
 import {createHash,generateKeyPairSync,randomUUID,sign} from "node:crypto";
 import {WebSocket} from "ws";
 import {ThreadVoiceRuntime} from "../dist/services/internalCalls/threadVoiceRuntime.js";
+import {productionVoiceCapability,createProductionVoiceCapability} from "../dist/services/internalCalls/productionVoiceCapability.js";
 import {createProductionVoiceRuntimeComposition} from "../dist/services/internalCalls/productionVoiceRuntimeComposition.js";
 const id=n=>"52aa0000-0000-4000-8000-"+String(n).padStart(12,"0");
 const [threadId,estateId,homeId,facility,resident,installationId,sessionId,requestId,assignmentId]=Array.from({length:9},(_,i)=>id(i+1));
@@ -21,7 +22,7 @@ const sealer=createProductionVoiceMaterialSealer(base),envelope=sealer.seal("apn
 const ice={iceServers:[{urls:"turn:fixture.invalid",username:"fixture",credential:"fixture"}],iceTransportPolicy:"relay"};
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function run(mode,maintenance=false){
- const env={...base},rows=[],seen=[],sends=[],claims=new Set();let current=true,grantCurrent=true,comp;
+ const env={...base},rows=[],seen=[],sends=[],claims=new Set();let current=true,grantCurrent=true,comp,leaseExpires=s.expires;
  const grant={threadId,pair,...(maintenance?{maintenance:{requestId,assignmentId}}:{})};
  const authorize=async scope=>grantCurrent&&scope.threadId===threadId&&scope.estateId===estateId&&scope.homeId===homeId&&[facility,resident].includes(scope.actorId)?grant:null;
  const runtime=new ThreadVoiceRuntime({authorize,iceConfig:async()=>ice,publish:(socket,event,body)=>{seen.push({socket,event,body});comp?.dispatchEvent(socket,event,body);},persist:async(g,e)=>{rows.push({g,e});return true;},wakeNative:id=>comp.wake(id)},env);
@@ -30,12 +31,23 @@ async function run(mode,maintenance=false){
   if(name==="lookup_leased_production_voice_delivery_seats")data=current?[{session:s,keyDigest,tokenDigest,envelope}]:[];
   if(name==="claim_leased_production_voice_delivery"){data=current&&!claims.has(args.c);if(data)claims.add(args.c);}
   if(name==="production_voice_delivery_lease_current")data=current;
-  if(name==="read_production_voice_handoff_seat"&&args.sid===sessionId&&args.i===installationId&&args.k===keyDigest&&args.t===tokenDigest)data=current?{session:s,spki:spki.toString("base64url"),leaseExpires:s.expires}:null;
+  if(name==="read_production_voice_handoff_seat"&&args.sid===sessionId&&args.i===installationId&&args.k===keyDigest&&args.t===tokenDigest)data=current?{session:s,spki:spki.toString("base64url"),leaseExpires}:null;
   return {data,error:null};
  };
- comp=createProductionVoiceRuntimeComposition(env,{runtime,rpc,authorize:async c=>authorize(c.scope),callerIdentity:async()=>({displayName:"Fixture Technician",estateRoleLabel:"Maintenance"}),providerToken:async()=>"a.b.c",send:async req=>{sends.push(JSON.parse(req.payload));return {status:mode==="failed"?400:mode==="ambiguous"?503:200};}});
+ comp=createProductionVoiceRuntimeComposition(env,{runtime,rpc,authorizeScope:authorize,authorize:async c=>authorize(c.scope),callerIdentity:async()=>({displayName:"Fixture Technician",estateRoleLabel:"Maintenance"}),providerToken:async()=>"a.b.c",send:async req=>{sends.push(JSON.parse(req.payload));return {status:mode==="failed"?400:mode==="ambiguous"?503:200};}});
  assert.ok(comp);
- const http=createServer();comp.attach(http);await new Promise(r=>http.listen(0,"127.0.0.1",r));
+ assert.equal(await productionVoiceCapability(fac),null);
+ const http=createServer();comp.attach(http);
+ const ready=await productionVoiceCapability(fac);assert.equal(ready.canStart,true);assert.equal(ready.canReceive,false);
+ if(maintenance)assert.deepEqual(ready.maintenance,{requestId,assignmentId});
+ assert.equal(await productionVoiceCapability(home),null);
+ assert.equal(await productionVoiceCapability({...fac,homeId:id(99)}),null);
+ assert.equal(await createProductionVoiceCapability(env,{isMounted:()=>false,authorize,rpc})(fac),null);
+ grantCurrent=false;assert.equal(await productionVoiceCapability(fac),null);grantCurrent=true;
+ current=false;assert.equal(await productionVoiceCapability(fac),null);current=true;
+ leaseExpires=Date.now()-1;assert.equal(await productionVoiceCapability(fac),null);leaseExpires=s.expires;
+ env.OYI_PRODUCTION_VOICE_RUNTIME_HANDOFF_ENABLED="false";assert.equal(await productionVoiceCapability(fac),null);env.OYI_PRODUCTION_VOICE_RUNTIME_HANDOFF_ENABLED="true";
+await new Promise(r=>http.listen(0,"127.0.0.1",r));
  const url="ws://127.0.0.1:"+http.address().port+"/voice/production/socket";
  let ws;
  try{

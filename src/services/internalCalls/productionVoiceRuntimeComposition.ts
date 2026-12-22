@@ -1,3 +1,4 @@
+import {mountProductionVoiceCapability} from "./productionVoiceCapability";
 import {createHash,createPublicKey,randomBytes,randomUUID,timingSafeEqual,verify} from "node:crypto";
 import type {IncomingMessage,Server} from "node:http";
 import type {Duplex} from "node:stream";
@@ -11,7 +12,7 @@ import type {NativeCallerIdentityScope} from "./standardVoiceNativeHandshake";
 const PATH="/voice/production/socket",ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,SECRET=/^[A-Za-z0-9_-]{43}$/;
 const digest=(s:string|Buffer)=>createHash("sha256").update(s).digest();
 type Rpc=(name:string,args:Record<string,unknown>)=>Promise<{data:unknown;error:unknown}>;
-type Ports={runtime:ThreadVoiceRuntime;rpc:Rpc;authorize(c:ProductionVoiceCall):Promise<VerifiedThreadVoice|null>;
+type Ports={runtime:ThreadVoiceRuntime;rpc:Rpc;authorizeScope(scope:ProductionVoiceCall["scope"]):Promise<VerifiedThreadVoice|null>;authorize(c:ProductionVoiceCall):Promise<VerifiedThreadVoice|null>;
  callerIdentity(s:NativeCallerIdentityScope,signal:AbortSignal):Promise<{displayName:string;estateRoleLabel?:string}|null>;
  providerToken():Promise<string>;send(req:ProductionApnsRequest,signal:AbortSignal):Promise<{status:number}>};
 type Ticket={call:ProductionVoiceCall;target:ProductionNativePreference;hash:Buffer;used:boolean;redeemed:boolean};
@@ -26,6 +27,7 @@ export function createProductionVoiceRuntimeComposition(env:NodeJS.ProcessEnv,p:
  const snapshot=env.OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY,canaryExpires=gate.expires;
  let closed=false,starting=false,submitted=false,upgradeBusy=false,ticket:Ticket|null=null,mounted:Server|undefined;
  const live=()=>!closed&&snapshot===env.OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY&&!!productionVoiceRuntimeGate(env);
+ let releaseCapability:(()=>void)|undefined;
  const connections=new Map<string,{event(name:string,body:Record<string,unknown>):void;close():void}>();
  const physical=new Set<WebSocket>();
  const wss=new WebSocketServer({noServer:true,maxPayload:32768,perMessageDeflate:false});
@@ -134,8 +136,8 @@ export function createProductionVoiceRuntimeComposition(env:NodeJS.ProcessEnv,p:
     return success?{ok:true as const,callId:call.callId,expiresAt:new Date(call.deadline).toISOString()}:false as const;
    }finally{starting=false;if(reserved&&!success){if(ticket?.call.callId===reserved.callId)ticket=null;p.runtime.cancelNativeRinging(reserved.scope,reserved.callId,true);}}
   },
-  attach(server:Server){if(mounted||closed)throw Error("production_voice_transport_already_mounted");mounted=server;server.on("upgrade",upgrade);},
+  attach(server:Server){if(mounted||closed)throw Error("production_voice_transport_already_mounted");mounted=server;server.on("upgrade",upgrade);releaseCapability=mountProductionVoiceCapability(env,{isMounted:()=>!!mounted&&live(),authorize:p.authorizeScope,rpc:p.rpc});},
   dispatchEvent(socketId:string,name:string,body:Record<string,unknown>){connections.get(socketId)?.event(name,body);},
-  close(){closed=true;if(mounted)mounted.off("upgrade",upgrade);for(const s of connections.values())s.close();for(const ws of physical)ws.terminate();wss.close();ticket=null;}
+  close(){closed=true;releaseCapability?.();if(mounted)mounted.off("upgrade",upgrade);for(const s of connections.values())s.close();for(const ws of physical)ws.terminate();wss.close();ticket=null;}
  };
 }

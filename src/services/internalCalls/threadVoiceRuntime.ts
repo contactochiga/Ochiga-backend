@@ -291,6 +291,7 @@ export class ThreadVoiceRuntime {
     }
     // Explicit start; request cannot override rail-scoped identities. No seat
     // or record if counterpart is unavailable; no querying other presence.
+    if(scope.surface==="consumer"&&productionVoiceRuntimeGate(this.env)&&productionDeviceCanaryAllows(scope,{...this.env,NODE_ENV:"production"}))return denied("not_available"); // separate native outgoing gate not implemented
     const now = Date.now();
     if (now - (this.rate.get(scope.actorId) ?? 0) < RATE_MS) return denied("retry_later");
     const woken=this.nativeScope(scope)&&this.ports.wakeNative ? await this.ports.wakeNative(socketId) : null;

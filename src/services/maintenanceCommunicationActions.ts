@@ -1,3 +1,5 @@
+import {productionVoiceRuntimeGate} from "./internalCalls/productionVoiceRuntimeGate";
+import {productionVoiceCapability} from "./internalCalls/productionVoiceCapability";
 import {hasActiveMaintenanceAuthority} from "./maintenanceAuthority";
 import {maintenanceCommunicationPilot} from "./maintenanceCommunicationPilot";
 import { maintenanceVoiceLease } from "./internalCalls/maintenanceThreadVoiceAuthority";
@@ -69,7 +71,12 @@ export async function projectMaintenanceCommunication(jobs:Job[],actor:string,es
       const canMessage=Boolean(b&&bindingMatches(job,b));
       const lease=maintenanceVoiceLease(process.env);
       let canCall=false;
-      if(canMessage&&pilotCandidate(job,actor,surface)&&b?.thread_id&&lease&&lease.request===job.id&&lease.assignment===b.assignment_id&&
+      if(canMessage&&b?.thread_id&&productionVoiceRuntimeGate(process.env)){
+        if(surface==="facility"){
+          const grant=await productionVoiceCapability({actorId:actor,peerId:b.resident_id,threadId:b.thread_id,estateId:estate,homeId:b.home_id,surface});
+          canCall=grant?.maintenance?.requestId===job.id&&grant.maintenance.assignmentId===b.assignment_id;
+        }
+      }else if(canMessage&&pilotCandidate(job,actor,surface)&&b?.thread_id&&lease&&lease.request===job.id&&lease.assignment===b.assignment_id&&
         lease.thread===b.thread_id&&lease.home===b.home_id&&lease.estate===estate&&
         (surface==="consumer"||surface==="facility")){
         const grant=await authorizeThreadVoiceFromStore({actorId:actor,peerId:surface==="consumer"?b.technician_id:b.resident_id,

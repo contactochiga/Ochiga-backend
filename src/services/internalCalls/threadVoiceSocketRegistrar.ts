@@ -75,7 +75,7 @@ export function createThreadVoiceSocketRegistrar(io:Server, options: {
     if(!native)logger.warn("private_native_voice_startup_blocked",{stage:"composition"});
   }
   if(productionOptions&&!native){
-    productionNative=createProductionVoiceRuntimeComposition(env,{...productionOptions,runtime,rpc:options.testProduction?.rpc??(async(name,args)=>supabaseAdmin.rpc(name,args)),authorize:options.testProduction?.authorize??authorizeProductionVoiceDeliveryFromStore,callerIdentity:options.testProduction?.callerIdentity??((scope,signal)=>resolvePrivateNativeVoiceIdentity(scope,signal,authorizeProductionRuntimeVoiceFromStore))});
+    productionNative=createProductionVoiceRuntimeComposition(env,{...productionOptions,runtime,authorizeScope:authority,rpc:options.testProduction?.rpc??(async(name,args)=>supabaseAdmin.rpc(name,args)),authorize:options.testProduction?.authorize??authorizeProductionVoiceDeliveryFromStore,callerIdentity:options.testProduction?.callerIdentity??((scope,signal)=>resolvePrivateNativeVoiceIdentity(scope,signal,authorizeProductionRuntimeVoiceFromStore))});
   }
   return {
     native,productionNative,
