@@ -40,3 +40,31 @@ assert.equal(maintenanceVoiceLease({...env,OYI_MAINTENANCE_VOICE_ENABLED:"false"
 assert.equal(maintenanceVoiceLease(env,now+60001),null);
 assert.equal(maintenanceVoiceLease({...env,OYI_MAINTENANCE_VOICE_PILOT:env.OYI_MAINTENANCE_VOICE_PILOT+",x"},now),null);
 console.log("Maintenance voice authority: exact live assignment, two seats, separate expiring opt-in, active accounts/roles, wrong-job and reassignment denial passed.");
+const dbPath=require.resolve("../dist/supabase/supabaseClient.js");
+const calls=[];
+const rows={dm_threads:[evidence.thread],homes:[evidence.home],estate_memberships:evidence.estates,home_memberships:evidence.household,
+  dm_thread_members:evidence.direct,users:evidence.accounts,maintenance_communication_bindings:[evidence.assignment],maintenance_requests:[evidence.job]};
+require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{supabaseAdmin:{
+  from(table){const predicates=[]; const results=()=>rows[table].filter(r=>predicates.every(f=>f(r)));return {
+    select(){return this},eq(key,value){predicates.push(row=>row[key]===value);return this},in(key,values){predicates.push(row=>values.includes(row[key]));return this},
+    maybeSingle(){return Promise.resolve({data:results()[0]||null,error:null})},then(resolve){return Promise.resolve({data:results(),error:null}).then(resolve)}
+  }},
+  rpc(name,args){calls.push({name,args});return Promise.resolve({data:true,error:null});}
+}}};
+Object.assign(process.env,env,{NODE_ENV:"production",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VERIFIED_THREAD_VOICE_TOPOLOGY:"single-instance",OYI_INTERNAL_CALL_PILOT_ENABLED:"false",
+  OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY:[thread,estate,home,technician,resident,iso(now+60000)].join(",")});
+const {authorizeThreadVoiceFromStore,standardThreadVoiceInboxCapability}=require("../dist/services/internalCalls/threadVoiceAuthorityStore.js");
+const {persistStandardVoiceHistory}=require("../dist/services/internalCalls/threadVoiceHistoryStore.js");
+const verified=await authorizeThreadVoiceFromStore(c);assert.deepEqual(verified,grant(c));
+const cap=await standardThreadVoiceInboxCapability({actorId:resident,estateId:estate,homeId:home,surface:"consumer",thread:evidence.thread});
+assert.deepEqual(cap?.maintenance,{requestId:job,assignmentId:assignment});
+assert.equal(await persistStandardVoiceHistory(verified,{threadId:thread,callId:id(66),callerId:resident,outcome:"accepted",durationSeconds:11,endedAt:iso(now)}),true);
+assert.equal(calls.length,1);assert.equal(calls[0].name,"append_maintenance_voice_terminal_history");assert.equal(calls[0].args.p_assignment,assignment);
+process.env.OYI_MAINTENANCE_VOICE_ENABLED="false";
+assert.equal(await authorizeThreadVoiceFromStore(c),null);
+assert.equal(await persistStandardVoiceHistory(verified,{threadId:thread,callId:id(67),callerId:resident,outcome:"missed",endedAt:iso(now)}),false);
+assert.equal(calls.length,1);
+process.env.OYI_MAINTENANCE_VOICE_ENABLED="true";
+process.env.OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY=[other,estate,home,technician,resident,iso(now+60000)].join(",");
+assert.equal(await authorizeThreadVoiceFromStore(c),null);
+console.log("Store integration: double canary, scoped capability marker, history RPC dispatch, no fallback on denied lease.");
