@@ -64,6 +64,7 @@ export function createStandardNativeComposition(env:NodeJS.ProcessEnv,opts:Optio
       pendingStart=true;
       let reserved:typeof pending=null;
       let accepted=false;
+      let submitted=false;
       try{
         reserved=await runtime.reserveNativeRinging(socketId,Math.min(Date.now()+25_000,gate.expires,registrationExpiry));
         if(!reserved||closed||!live()) return null;
@@ -73,18 +74,21 @@ export function createStandardNativeComposition(env:NodeJS.ProcessEnv,opts:Optio
         const seat=reserved;
         const result=await sendSandboxVoip(wake,{...opts.apns,send:async(request,signal)=>{
           if(closed||!live()||pending!==seat||signal.aborted||!rendezvous.isWakeCurrent(seat.callId))throw new Error("obsolete_voice_wake");
+          submitted=true;
           return opts.apns.send(request,signal);
         }});
-        accepted=result==="accepted"&&!closed&&live()&&pending===reserved;
+        // A transport error/timeout after submission is ambiguous: preserve
+        // the same native seat, never ring the web peer in parallel.
+        accepted=(result==="accepted" || (submitted&&(result==="unavailable"||result==="expired")))&&!closed&&live()&&pending===reserved;
         if(result==="unregistered")generation.revoke();
-        if(!accepted && runtime.cancelNativeRinging(reserved.scope,reserved.callId)) return null;
+        if(!accepted && runtime.cancelNativeRinging(reserved.scope,reserved.callId,true)) return submitted ? false as const : null;
         // A fast exact socket may already have redeemed while APNs resolves.
-        if(!accepted && !rendezvous.wasRedeemed(reserved.callId))return null;
+        if(!accepted && !rendezvous.wasRedeemed(reserved.callId))return submitted ? false as const : null;
         return {ok:true as const,callId:reserved.callId,expiresAt:new Date(reserved.expires).toISOString()};
-      }catch{return null;}
+      }catch{return submitted ? false as const : null;}
       finally{
         pendingStart=false;
-        if(reserved&&!accepted){rendezvous.cancel(reserved.callId);runtime.cancelNativeRinging(reserved.scope,reserved.callId);}
+        if(reserved&&!accepted){rendezvous.cancel(reserved.callId);runtime.cancelNativeRinging(reserved.scope,reserved.callId,true);}
         if(pending===reserved&&!accepted)pending=null;
       }
     },

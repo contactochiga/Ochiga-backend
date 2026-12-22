@@ -33,7 +33,7 @@ const bootstrap=randomBytes(32).toString("base64url");
 const identityCalls=[];
 const adapters={callerIdentity:async (scope)=>{identityCalls.push(scope);return {displayName:"Facility Test Operator",estateRoleLabel:"Facility Manager",unexpected:"never expose"};},actorAssertions,runtime,authorize,pinnedPublicKeySpki:spki,
   consumeApprovedVoucher:async (s,candidate)=>{if(candidate!==bootstrap||used||s.installationId!==installationId)return false;used=true;return true;},
-  apns:{providerToken:async()=>jwt(fac),send:async request=>{delivery=request;deliveries++;return {status:200};}},
+  apns:{providerToken:async()=>jwt(fac),send:async request=>{delivery=request;deliveries++;return {status:process.env.OYI_FIXTURE_AMBIGUOUS_APNS==="1"?503:200};}},
   verifyConsumerBearer:createNativeForegroundVerifier({appJwtKey:fixtureKey,residentActorId:res,deadline:Date.now()+120_000,
     accountIsCurrent:async id=>authorized&&id===res})};
 const signal=new AbortController().signal;
@@ -93,7 +93,11 @@ try {
   const started=await runtime.register(scope,"desk",()=>authorized);assert.ok(started.ok);
   assert.equal((await runtime.dispatch("desk","start",{threadId:id(404)})).ok,false);
   assert.equal(deliveries,0);
+  const foreground={...scope,actorId:res,peerId:fac,surface:"consumer"};
+  assert.equal((await runtime.register(foreground,"resident-web",()=>authorized)).ok,true);
   const seat=await runtime.dispatch("desk","start",{threadId});assert.ok(seat.ok);
+  assert.ok(!desk.some(x=>x.socket==="resident-web"),"native preference must not ring foreground");
+  assert.equal((await runtime.dispatch("resident-web","accept",{threadId,callId:seat.callId})).ok,false);
   const wake={payload:JSON.parse(delivery.payload)};
   assert.equal(deliveries,1);
   assert.equal(delivery.origin,"https://api.sandbox.push.apple.com");
@@ -101,6 +105,30 @@ try {
   assert.equal(wake.payload.callId,seat.callId);
   assert.equal((await runtime.dispatch("desk","start",{threadId})).ok,false);
   assert.equal(deliveries,1);
+  async function lookup(displayCall, domain){
+    const probe=new WebSocket("ws://"+host+path+"/socket",{headers:nativeHeaders});
+    return await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{probe.terminate();reject(new Error("preview timeout"));},4000);
+      probe.on("close",()=>{clearTimeout(timer);resolve(null);});
+      probe.on("error",reject);
+      probe.on("message",raw=>{
+        const frame=JSON.parse(raw.toString());
+        if(frame.t==="challenge"){
+          probe.send(JSON.stringify({v:1,t:"preview",requestId:id(93),callId:displayCall,handoff:wake.payload.handoff,
+            signature:signed([domain,frame.challenge,displayCall,wake.payload.handoff,installationId])}));
+        }else{clearTimeout(timer);probe.terminate();resolve(frame);}
+      });
+    });
+  }
+  const domain="oyi-native-voip-caller-display-v1";
+  for(const [wrongCall,wrongDomain] of [[id(404),domain],[seat.callId,"oyi-native-voip-bind-v1"]])
+    assert.notEqual((await lookup(wrongCall,wrongDomain))?.t,"caller_display");
+  assert.deepEqual(identityCalls,[]);
+  const preview=await lookup(seat.callId,domain);
+  assert.equal(preview.t,"caller_display");assert.equal(preview.callId,seat.callId);
+  assert.deepEqual(preview.callerIdentity,{displayName:"Facility Test Operator",estateRoleLabel:"Facility Manager"});
+  assert.notEqual((await lookup(seat.callId,domain))?.t,"caller_display");
+  assert.equal(identityCalls.length,1,"duplicate lookup must not hit identity store");
   ws=new WebSocket("ws://"+host+path+"/socket",{headers:nativeHeaders});
   const frames=[],wait=async pred=>{
     for(let i=0;i<100;i++){const found=frames.find(pred);if(found)return found;await new Promise(r=>setTimeout(r,15));}
@@ -112,8 +140,9 @@ try {
     signature:signed(["oyi-native-voip-bind-v1",challenge.challenge,seat.callId,wake.payload.handoff,installationId])}));
   const bound=await wait(x=>x.t==="bound");
   assert.equal(bound.callId,seat.callId);
-  assert.deepEqual(identityCalls,[{threadId,homeId,estateId,callerId:fac,recipientId:res}]);
+  assert.deepEqual(identityCalls,Array(2).fill({threadId,homeId,estateId,callerId:fac,recipientId:res}));
   assert.deepEqual(bound.callerIdentity,{displayName:"Facility Test Operator",estateRoleLabel:"Facility Manager"});
+  assert.equal((await runtime.dispatch("resident-web","accept",{threadId,callId:seat.callId})).ok,false);
   ws.send(JSON.stringify({v:1,t:"command",requestId:id(91),name:"accept",body:{threadId,callId:seat.callId}}));
   const accepted=await wait(x=>x.t==="event"&&x.name==="state"&&x.body.state==="accepted");
   assert.equal(accepted.body.callId,seat.callId);
@@ -124,6 +153,11 @@ try {
   await closed;
   assert.ok(desk.some(x=>x.body?.state==="ended"));
   assert.equal((await post("/challenge",{installationId},nativeHeaders)).status,403);
+  await new Promise(resolve=>setTimeout(resolve,8050));
+  const fallback=await runtime.dispatch("desk","start",{threadId});
+  assert.equal(fallback.ok,true,"idle web restores after native departure; expired enrollment uses foreground");
+  assert.equal(deliveries,1);
+  assert.ok(desk.some(x=>x.socket==="resident-web"&&x.event==="internal-call:incoming"&&x.body.callId===fallback.callId));
   actorAssertions.close();
   assert.equal(actorAssertions.verify(exchanged.nativeActorAssertion),null);
 }finally{

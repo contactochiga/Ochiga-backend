@@ -144,10 +144,10 @@ export class InternalCallPilot {
   // Internal-only seam for the standard runtime. The caller must already own
   // the shared two-actor process lease; no socket event exposes this method.
   async stageNativeRingingSeat(facilitySocketId:string, threadId:string, deadline:number,
-    stillOwnsLease:()=>boolean):Promise<Ack> {
+    stillOwnsLease:()=>boolean, idleConsumerSocketId?:string):Promise<Ack> {
     const current=()=>!this.expired() && stillOwnsLease() && !this.call &&
       this.sockets.get("facility")===facilitySocketId && this.facilityReceiveThread===threadId &&
-      !this.sockets.has("consumer");
+      (this.sockets.get("consumer")===undefined || this.sockets.get("consumer")===idleConsumerSocketId);
     if(!this.options.allowNativePendingSeat || !pilotThreadId(threadId) || !Number.isFinite(deadline) || !current())return fail("not_available");
     if(!await this.options.eligible(this.options.pair) || !await this.options.verifyThread?.(this.options.pair,threadId) ||
       !current())return fail("not_available");
@@ -167,11 +167,11 @@ export class InternalCallPilot {
   bindNativeRingingSeat(scope:{
     callId:string; threadId:string; estateId:string; homeId:string;
     callerActorId:string; calleeActorId:string; expires:number;
-  }, consumerSocketId:string, stillOwnsVerifiedLease:()=>boolean) {
+  }, consumerSocketId:string, stillOwnsVerifiedLease:()=>boolean, idleConsumerSocketId?:string) {
     const call=this.call, pair=this.options.pair;
     if(!this.options.allowNativePendingSeat || this.expired() || !call?.nativePending || call.phase!=="ringing" ||
       !stillOwnsVerifiedLease() || Date.now()>=call.expires || !consumerSocketId || consumerSocketId===call.caller ||
-      consumerSocketId.startsWith("native-pending:") || this.sockets.has("consumer") ||
+      consumerSocketId.startsWith("native-pending:") || (this.sockets.has("consumer") && this.sockets.get("consumer")!==idleConsumerSocketId) ||
       this.sockets.get("facility")!==call.caller || this.facilityReceiveThread!==call.threadId ||
       scope.callId!==call.id || scope.threadId!==call.threadId || scope.expires!==call.expires ||
       scope.estateId!==pair.estateId || scope.homeId!==pair.homeId ||
@@ -182,9 +182,10 @@ export class InternalCallPilot {
     return true;
   }
 
-  cancelNativeRingingSeat(callId:string) {
+  cancelNativeRingingSeat(callId:string, silent=false) {
     if(!this.options.allowNativePendingSeat || this.call?.id!==callId || !this.call.nativePending) return false;
-    this.finish("native_wake_unavailable");
+    if(silent){clearTimeout(this.call.timer);this.call=null;}
+    else this.finish("native_wake_unavailable");
     return true;
   }
 

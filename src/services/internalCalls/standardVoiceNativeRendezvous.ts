@@ -15,7 +15,7 @@ export type NativeInstallation = {
 };
 type NativeBinding = NativeInstallation & { token:string };
 type Ticket = { callId:string; expires:number; scope:ThreadVoiceScope; binding:NativeBinding;
-  hash:Buffer; used:boolean; revoked:boolean; redeemed?:boolean };
+  hash:Buffer; used:boolean; revoked:boolean; redeemed?:boolean; previewed?:boolean };
 
 type NativeSeatClaim = {
   callId:string; threadId:string; homeId:string; estateId:string; expires:number;
@@ -100,6 +100,21 @@ export class StandardVoiceNativeRendezvous {
 
   cancel(callId:string) {
     if (this.ticket?.callId===callId) this.ticket.revoked=true;
+  }
+
+  // One preview per ring, independent of the one-use answer handoff. The
+  // returned predicate is checked again before sending metadata.
+  async previewCaller(proof:NativeInstallation,callId:string,handoff:string) {
+    const ticket=this.ticket;
+    if(!ticket || ticket.previewed || !this.isWakeCurrent(callId) || !this.matches(proof,ticket.binding) ||
+      !SECRET.test(handoff) || !timingSafeEqual(ticket.hash,digest(handoff)))return null;
+    const current=()=>this.ticket===ticket && this.isWakeCurrent(callId);
+    if(!await this.ports.verifyInstallation(proof) || !current() ||
+       !await this.ports.verifyRinging(ticket.scope,ticket.callId,ticket.expires) ||
+       !current() || ticket.previewed)return null;
+    ticket.previewed=true;
+    return {scope:{...ticket.scope},expires:ticket.expires,current,
+      stillRinging:async()=>current() && await this.ports.verifyRinging(ticket.scope,ticket.callId,ticket.expires) && current()};
   }
 
   // This callback must synchronously compare and bind the *owning runtime's*
