@@ -138,3 +138,21 @@ assert.equal(await authorizeProductionMaintenanceVoiceEvidenceFromStore(c),null,
 mutateOnBindingRead=null;rows.home_memberships=evidence.household;
 assert.deepEqual(await authorizeProductionMaintenanceVoiceEvidenceFromStore(c),grant(c));
 console.log("Production authority preview: default-off, independent proof, exact canary, revoked/closed/reassigned and cross-tenant denial, no runtime or ready marker.");
+
+// Real delivery authority store: maintenance exact grant, current accounts
+// and no fallback from an ordinary direct thread to maintenance.
+const {authorizeProductionVoiceDeliveryFromStore}=require("../dist/services/internalCalls/productionVoiceDeliveryAuthorityStore.js");
+const deliveryCall={scope:c,callId:id(80),deadline:now+15000,maintenance:{requestId:job,assignmentId:assignment}};
+assert.deepEqual(await authorizeProductionVoiceDeliveryFromStore(deliveryCall),grant(c));
+assert.equal(await authorizeProductionVoiceDeliveryFromStore({...deliveryCall,maintenance:{requestId:job,assignmentId:other}}),null);
+assert.equal(await authorizeProductionVoiceDeliveryFromStore({...deliveryCall,scope:{...c,homeId:other}}),null);
+rows.users=[evidence.accounts[0],{...evidence.accounts[1],account_status:"inactive"}];
+assert.equal(await authorizeProductionVoiceDeliveryFromStore(deliveryCall),null);rows.users=evidence.accounts;
+assert.equal(await authorizeProductionVoiceDeliveryFromStore({...deliveryCall,maintenance:undefined}),null);
+rows.dm_threads=[{...evidence.thread,kind:"direct"}];
+rows.estate_memberships=[evidence.estates[0],{...evidence.estates[1],role:"facility_manager"}];
+assert.ok(await authorizeProductionVoiceDeliveryFromStore({...deliveryCall,maintenance:undefined}));
+assert.equal(await authorizeProductionVoiceDeliveryFromStore(deliveryCall),null);
+rows.users=[{...evidence.accounts[0],account_status:"inactive"},evidence.accounts[1]];
+assert.equal(await authorizeProductionVoiceDeliveryFromStore({...deliveryCall,maintenance:undefined}),null);
+console.log("Delivery authority store: direct/maintenance exact grants and both current accounts passed.");

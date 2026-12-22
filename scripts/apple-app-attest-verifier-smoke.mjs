@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {createHash,generateKeyPairSync,sign,X509Certificate,createDecipheriv} from "node:crypto";
+import {createHash,generateKeyPairSync,sign,X509Certificate,createDecipheriv,verify} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -81,16 +81,19 @@ try{
  create table users(id uuid primary key,account_status text,password_hash text,role text,permission_scopes text[]);
  create table homes(id uuid primary key,estate_id uuid);
  create table estate_memberships(user_id uuid,estate_id uuid,role text,status text,permissions jsonb);
- create table home_memberships(user_id uuid,home_id uuid,role text,status text,permissions jsonb);`);
- await db.query("insert into users(id,account_status) values($1,'active')",[actor]);
+ create table home_memberships(user_id uuid,home_id uuid,role text,status text,permissions jsonb);
+ create table dm_threads(id uuid primary key,estate_id uuid,home_id uuid,user_a_id uuid,user_b_id uuid,kind text,is_archived boolean);
+ create table maintenance_requests(id uuid primary key,estate_id uuid,home_id uuid,resident_id uuid,assigned_to text,status text);
+ create table maintenance_communication_bindings(request_id uuid,assignment_id uuid,thread_id uuid,estate_id uuid,home_id uuid,resident_id uuid,technician_id uuid,revoked_at timestamptz,opened_at timestamptz);`);
+ await db.query("insert into users(id,account_status) values($1,'active'),($2,'active')",[actor,staff]);
  await db.query("insert into homes values($1,$2)",[home,estate]);
  await db.query("insert into estate_memberships values($1,$2,'resident','active','{}')",[actor,estate]);
  await db.query("insert into home_memberships values($1,$2,'resident','active','{}')",[actor,home]);
- for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql","20261222134000_production_voice_delivery_authority.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
  await db.exec("set role authenticated");await assert.rejects(db.query("select * from production_voice_app_attest_keys"));await assert.rejects(db.query("select public.read_production_voice_attest_key('{}','x')"));
  await db.exec("reset role;set role service_role");
- const params={start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"]};
- const rpc=async(name,args)=>{try{assert.ok(params[name]);const r=await db.query("select public."+name+"("+params[name].map((_,i)=>"$"+(i+1)).join(",")+") result",params[name].map(k=>["p","e"].includes(k)?JSON.stringify(args[k]):args[k]));const result=r.rows[0].result;return {data:result instanceof Date?result.toISOString():result,error:null};}catch(error){return {data:null,error};}};
+ const params={start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"],lookup_production_voice_delivery_seats:["a","e","h","s","preferred"],claim_production_voice_delivery:["p","k","t","c","th","caller","deadline","job","assignment"],invalidate_production_voice_delivery_token:["p","k","t"]};
+ const rpc=async(name,args)=>{try{assert.ok(params[name]);const r=await db.query("select public."+name+"("+params[name].map((_,i)=>"$"+(i+1)).join(",")+") result",params[name].map(k=>["p","e"].includes(k)&&typeof args[k]==="object"?JSON.stringify(args[k]):args[k]));const result=r.rows[0].result;return {data:result instanceof Date?result.toISOString():result,error:null};}catch(error){return {data:null,error};}};
  const session={actorId:actor,estateId:estate,homeId:home,installationId:install,sessionId,surface:"consumer",expires:Date.now()+3600000};
  const other={...session,installationId:otherInstall,sessionId:secondSessionId};
  const start=async s=>assert.equal((await rpc("start_production_voice_session",{p:s,expires:new Date(s.expires).toISOString()})).data,true);
@@ -217,6 +220,83 @@ try{
  assert.throws(()=>open("apns-production-token",newDigest,renewedToken.envelope,nativeSession));
  assert.equal((await db.query("select count(*)::int n from production_voice_encrypted_receipts where installation_id=$1",[renewed.installationId])).rows[0].n,1);
  await db.exec("set role service_role");
+ // Production-only delivery candidate uses actual encrypted token and SQL
+ // authority records. APNs transport and owner ringing/ticket are test ports.
+ await db.exec("reset role");
+ await db.query("insert into dm_threads values($1,$2,$3,$4,$5,'direct',false)",[thread,estate,home,actor,staff]);
+ await db.exec("set role service_role");
+ const {ProductionVoiceDelivery,createProductionVoipProviderTokenSigner,productionVoipHttp2}=require("../dist/services/internalCalls/productionVoiceDelivery.js");
+ const signerKey=key(),signer=createProductionVoipProviderTokenSigner({teamId:"ABCDEFGHIJ",keyId:"KLMNOPQRST",key:signerKey.privateKey});
+ const providerJwt=await signer(),parts=providerJwt.split(".");
+ assert.equal(parts.length,3);assert.deepEqual(JSON.parse(Buffer.from(parts[0],"base64url")),{alg:"ES256",kid:"KLMNOPQRST"});
+ assert.equal(verify("sha256",Buffer.from(parts.slice(0,2).join(".")),{key:signerKey.publicKey,dsaEncoding:"ieee-p1363"},Buffer.from(parts[2],"base64url")),true);
+ assert.equal(await signer(),providerJwt);
+ assert.equal(createProductionVoipProviderTokenSigner({teamId:"bad",keyId:"KLMNOPQRST",key:signerKey.privateKey}),null);
+ env.OYI_PRODUCTION_VOICE_CONSUMER_APP_ID=appId;
+ const scope={actorId:staff,peerId:actor,estateId:estate,homeId:home,threadId:thread,surface:"facility"};
+ let ringing=true,authorized=true,ticketCurrent=true,pushStatus=200,providerCalls=0,sends=[],providerCallback=null;
+ const grant={threadId:thread,pair:{estateId:estate,homeId:home,facilityActorId:staff,residentActorId:actor}};
+ const call=(n,extras={})=>({scope,callId:id(n),deadline:Date.now()+15000,...extras});
+ const handoff=Buffer.alloc(32,5).toString("base64url");
+ const deliveryPorts={rpc,authorize:async c=>!authorized?null:{...grant,...(c.maintenance?{maintenance:c.maintenance}:{})},verifyRinging:async()=>ringing,
+   verifyWakeTicket:async(c,t,h)=>ticketCurrent&&h===handoff,
+   providerToken:async()=>{providerCalls++;if(providerCallback)await providerCallback();return "fixture.candidate.signature";},
+   send:async(r,signal)=>{assert.equal(signal.aborted,false);sends.push(r);return {status:pushStatus};}};
+ const delivery=new ProductionVoiceDelivery(env,deliveryPorts);
+ assert.equal(await delivery.preferNative(call(40)),null);assert.equal(providerCalls,0);
+ env.OYI_PRODUCTION_VOICE_NATIVE_DELIVERY_ENABLED="true";env.OYI_NATIVE_VOIP_SANDBOX_ENABLED="true";
+ assert.equal(await delivery.preferNative(call(40)),null);env.OYI_NATIVE_VOIP_SANDBOX_ENABLED="false";
+ const directCall=call(40);
+ const lookupProbe=await rpc("lookup_production_voice_delivery_seats",{a:actor,e:estate,h:home,s:"consumer",preferred:null});assert.ok(!lookupProbe.error,lookupProbe.error?.message);assert.equal(lookupProbe.data?.length,1);
+ const preferred=await delivery.preferNative(directCall);assert.ok(preferred,"native preference unavailable");assert.equal(preferred.installationId,renewed.installationId);assert.equal(preferred.sessionId,renewed.sessionId);
+ // Exact current scope/assignment/ticket are checked independently of token.
+ assert.equal(await delivery.preferNative({...directCall,scope:{...scope,homeId:id(99)}}),null);
+ assert.equal(await delivery.deliver(directCall,{...preferred,sessionId:id(98)},handoff),"not_available");
+ assert.equal(await delivery.deliver(directCall,preferred,Buffer.alloc(32,6).toString("base64url")),"not_available");
+ assert.equal(sends.length,0);
+ assert.equal(await delivery.deliver(directCall,preferred,handoff),"accepted");assert.equal(sends.length,1);
+ assert.equal(sends[0].origin,"https://api.push.apple.com");assert.equal(sends[0].headers["apns-topic"],"com.fixture.oyi.voip");
+ assert.equal(sends[0].headers[":path"],"/3/device/"+newToken);
+ await assert.rejects(productionVoipHttp2("com.fixture.oyi.voip",{...sends[0],origin:"https://api.sandbox.push.apple.com"},new AbortController().signal));
+ await assert.rejects(productionVoipHttp2("com.fixture.oyi.voip",{...sends[0],payload:JSON.stringify({...JSON.parse(sends[0].payload),actor:"forbidden"})},new AbortController().signal));
+ assert.deepEqual(Object.keys(JSON.parse(sends[0].payload)).sort(),["aps","callId","expiresAt","handoff","v"].sort());
+ assert.equal(await delivery.deliver(directCall,preferred,handoff),"not_available");assert.equal(sends.length,1);
+ // Device ambiguity doesn't select arbitrary recipient; even a previous
+ // preference must still be unique or explicitly pinned by trusted runtime.
+ const ambiguous=new ProductionVoiceDelivery(env,{...deliveryPorts,rpc:async(name,args)=>{
+  const r=await rpc(name,args);if(name==="lookup_production_voice_delivery_seats"&&!args.preferred&&Array.isArray(r.data))return {...r,data:[...r.data,...r.data]};return r;
+ }});
+ assert.equal(await ambiguous.preferNative(call(41)),null);
+ assert.equal(await ambiguous.deliver(call(41),preferred,handoff),"not_available");
+ assert.ok(await ambiguous.preferNative(call(41,{preferredInstallationId:renewed.installationId})));
+ ringing=false;assert.equal(await delivery.preferNative(call(42)),null);ringing=true;
+ authorized=false;assert.equal(await delivery.preferNative(call(42)),null);authorized=true;
+ // Current maintenance assignment is required by the durable claim even
+ // after the independent server authority says yes; reassigned/closed deny.
+ await db.exec("reset role");await db.query("update dm_threads set kind='maintenance' where id=$1",[thread]);
+ const job=id(50),assignment=id(51);
+ await db.query("insert into maintenance_requests values($1,$2,$3,$4,$5,'accepted')",[job,estate,home,actor,staff]);
+ await db.query("insert into maintenance_communication_bindings values($1,$2,$3,$4,$5,$6,$7,null,now())",[job,assignment,thread,estate,home,actor,staff]);
+ await db.exec("set role service_role");
+ const maintCall=call(43,{maintenance:{requestId:job,assignmentId:assignment}}),maintSeat=await delivery.preferNative(maintCall);assert.ok(maintSeat);
+ assert.equal(await delivery.deliver(maintCall,maintSeat,handoff),"accepted");assert.equal(sends.length,2);
+ await db.exec("reset role");await db.query("update maintenance_requests set status='completed' where id=$1",[job]);await db.exec("set role service_role");
+ const afterClose=call(44,{maintenance:{requestId:job,assignmentId:assignment}});
+ assert.equal(await delivery.deliver(afterClose,maintSeat,handoff),"not_available");
+ await db.exec("reset role");await db.query("update dm_threads set kind='direct' where id=$1",[thread]);await db.exec("set role service_role");
+ // Provider signing await may outlive ring/authority; no push follows cancellation.
+ providerCallback=async()=>{ticketCurrent=false;};
+ const cancelled=call(45),cancelSeat=await delivery.preferNative(cancelled);assert.ok(cancelSeat);
+ assert.equal(await delivery.deliver(cancelled,cancelSeat,handoff),"not_available");assert.equal(sends.length,2);
+ providerCallback=null;ticketCurrent=true;
+ // APNs 410 invalidation affects only exact live token digest.
+ assert.equal((await rpc("invalidate_production_voice_delivery_token",{p:renewed,k:preferred.keyDigest,t:"00".repeat(32)})).data,false);
+ pushStatus=410;
+ const gone=call(46),goneSeat=await delivery.preferNative(gone);assert.ok(goneSeat);
+ assert.equal(await delivery.deliver(gone,goneSeat,handoff),"unregistered");assert.equal(await delivery.preferNative(call(47)),null);
+ assert.deepEqual((await post("revoke",{},renewedJwt)).body,{revoked:true});
+ assert.equal(await delivery.preferNative(call(48)),null);
+ console.log("Production APNs candidate: exact recipient preference, one durable attempt, scoped stub payload, maintenance close fencing, no stale ticket push, exact 410 invalidation and logout passed.");
  console.log("Production enrollment HTTP: default-off, signed exact session, synthetic Apple proof, atomic SQL encrypted token/receipt, concurrent replay and revocation passed.");
  }finally{await new Promise(r=>http.close(r));}
 

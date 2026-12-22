@@ -1,4 +1,4 @@
-import {createCipheriv,createHash,randomBytes} from "node:crypto";
+import {createCipheriv,createDecipheriv,createHash,randomBytes} from "node:crypto";
 import type {VoiceInstallSession} from "./productionVoiceInstallAuthority";
 export type VoiceMaterialEnvelope={algorithm:"A256GCM";keyId:string;nonce:string;tag:string;ciphertext:string};
 const DIGEST=/^[a-f0-9]{64}$/;
@@ -29,4 +29,23 @@ export function createProductionVoiceMaterialSealer(env:NodeJS.ProcessEnv){
      }catch{return null;}
    }
  };
+}
+
+/** Trusted sender only. Requires an exact ciphertext envelope, dedicated
+ * matching key ID, authenticated scope/purpose and plaintext digest. No
+ * decryption route and no generic secret fallback. */
+export function openProductionVoiceToken(env:NodeJS.ProcessEnv,s:VoiceInstallSession,digest:string,e:VoiceMaterialEnvelope):Buffer|null{
+ const id=env.OYI_PRODUCTION_VOICE_MATERIAL_KEY_ID,encoded=env.OYI_PRODUCTION_VOICE_MATERIAL_KEY_BASE64URL;
+ if(!id||!KEY_ID.test(id)||!encoded||!B64.test(encoded)||!DIGEST.test(digest)||
+ !e||Object.keys(e).sort().join(",")!=="algorithm,ciphertext,keyId,nonce,tag"||e.algorithm!=="A256GCM"||e.keyId!==id)return null;
+ function decode(value:unknown,len:number,max:number){if(typeof value!=="string"||value.length>max||! /^[A-Za-z0-9_-]+$/.test(value))return null;const b=Buffer.from(value,"base64url");return b.toString("base64url")===value&&(!len||b.length===len)?b:null;}
+ const key=decode(encoded,32,43),nonce=decode(e.nonce,12,16),tag=decode(e.tag,16,22),ciphertext=decode(e.ciphertext,0,350);
+ if(!key||!nonce||!tag||!ciphertext||!ciphertext.length||ciphertext.length>256)return null;
+ let plaintext:Buffer|undefined;
+ try{
+   const d=createDecipheriv("aes-256-gcm",key,nonce);d.setAAD(productionVoiceMaterialAad("apns-production-token",s,digest));d.setAuthTag(tag);
+   plaintext=Buffer.concat([d.update(ciphertext),d.final()]);
+   if(!/^(?:[a-f0-9]{2}){16,128}$/.test(plaintext.toString("utf8"))||sha(plaintext)!==digest){plaintext.fill(0);return null;}
+   return plaintext;
+ }catch{plaintext?.fill(0);return null;}finally{key.fill(0);}
 }
