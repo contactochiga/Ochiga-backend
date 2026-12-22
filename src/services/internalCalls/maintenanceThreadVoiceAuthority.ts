@@ -1,4 +1,4 @@
-import { validThreadVoiceScope, type ThreadVoiceScope, type ThreadVoiceEvidence, type VerifiedThreadVoice } from "./threadVoiceAuthority";
+import { integratedThreadVoiceEnabled, productionDeviceCanaryAllows, validThreadVoiceScope, type ThreadVoiceScope, type ThreadVoiceEvidence, type VerifiedThreadVoice } from "./threadVoiceAuthority";
 import { canonicalRole, permissionsForRole } from "../../core/foundation/permissions";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -35,7 +35,13 @@ function explicitDeny(member:{permissions?:unknown}, keys:string[]){
  * authority merely because the pair was previously assigned to a job. */
 export function verifyMaintenanceThreadVoiceEvidence(scope:ThreadVoiceScope, e:MaintenanceVoiceEvidence, env:NodeJS.ProcessEnv, now=Date.now()):VerifiedMaintenanceThreadVoice|null{
   const p=maintenanceVoiceLease(env,now);
-  if(!p||!validThreadVoiceScope(scope)||scope.estateId!==p.estate||scope.homeId!==p.home||scope.threadId!==p.thread||
+  return p?verifyExactAssignment(scope,e,p,now):null;
+}
+
+type AssignmentScope=NonNullable<ReturnType<typeof maintenanceVoiceLease>>;
+
+function verifyExactAssignment(scope:ThreadVoiceScope,e:MaintenanceVoiceEvidence,p:AssignmentScope,now:number):VerifiedMaintenanceThreadVoice|null{
+  if(!validThreadVoiceScope(scope)||scope.estateId!==p.estate||scope.homeId!==p.home||scope.threadId!==p.thread||
     scope.actorId!==(scope.surface==="consumer"?p.resident:p.technician)||
     scope.peerId!==(scope.surface==="consumer"?p.technician:p.resident))return null;
   const {assignment:b,job:j,thread:t,home:h}=e;
@@ -47,7 +53,7 @@ export function verifyMaintenanceThreadVoiceEvidence(scope:ThreadVoiceScope, e:M
     j.id!==p.request||j.estate_id!==p.estate||j.home_id!==p.home||j.resident_id!==p.resident||j.assigned_to!==p.technician||!ACTIVE.has(j.status))return null;
   const actors=[p.resident,p.technician].sort();
   if(e.accounts.length!==2||e.accounts.some(x=>x.account_status!=="active")||e.accounts.map(x=>x.id).sort().join()!==actors.join())return null;
-  if(e.direct.length!==2||e.direct.some(x=>!x.is_active||x.thread_id!==p.thread||x.estate_id!==p.estate||x.home_id!==p.home)||
+  if(e.direct.length!==2||e.direct.some(x=>x.is_active!==true||x.thread_id!==p.thread||x.estate_id!==p.estate||x.home_id!==p.home)||
     e.direct.map(x=>x.user_id).sort().join()!==actors.join())return null;
   const staff=e.estates.filter(x=>x.estate_id===p.estate&&x.user_id===p.technician);
   const resident=e.estates.filter(x=>x.estate_id===p.estate&&x.user_id===p.resident);
@@ -59,4 +65,26 @@ export function verifyMaintenanceThreadVoiceEvidence(scope:ThreadVoiceScope, e:M
     explicitDeny(resident[0],["support.read","community.read","community.write"])||explicitDeny(household[0],["support.read","community.read","community.write"]))return null;
   return {threadId:p.thread,pair:{estateId:p.estate,homeId:p.home,facilityActorId:p.technician,residentActorId:p.resident},
     maintenance:{requestId:p.request,assignmentId:p.assignment}};
+}
+
+/** Foundation only, deliberately not connected to runtime/inbox readiness.
+ * Both switches are required, as are unchanged standard runtime/topology and
+ * exact production device canary guards. Message flags are not voice authority.
+ * The per-assignment private pilot is not consulted in this path. */
+export function productionMaintenanceVoiceAuthorityEnabled(scope:ThreadVoiceScope,env:NodeJS.ProcessEnv,now=Date.now()):boolean{
+  return env.OYI_MAINTENANCE_PRODUCTION_VOICE_AUTHORITY_ENABLED==="true"&&
+    env.OYI_MAINTENANCE_VOICE_ENABLED==="true"&&validThreadVoiceScope(scope)&&
+    integratedThreadVoiceEnabled(env)&&productionDeviceCanaryAllows(scope,env,now);
+}
+
+export function verifyProductionMaintenanceVoiceEvidence(scope:ThreadVoiceScope,e:MaintenanceVoiceEvidence,env:NodeJS.ProcessEnv,now=Date.now()):VerifiedMaintenanceThreadVoice|null{
+  if(!productionMaintenanceVoiceAuthorityEnabled(scope,env,now))return null;
+  // The tuple comes from a verified, persisted binding; never from client
+  // request/assignment/participant fields. Every element is re-matched against
+  // authenticated scope, exact thread, job, memberships and accounts below.
+  const b=e.assignment;
+  if(!b||![b.assignment_id,b.request_id,b.thread_id,b.estate_id,b.home_id,b.resident_id,b.technician_id].every(v=>UUID.test(v))||
+    b.resident_id===b.technician_id||!b.opened_at||Date.parse(b.accepted_at)>Date.parse(b.opened_at))return null;
+  return verifyExactAssignment(scope,e,{estate:b.estate_id,home:b.home_id,request:b.request_id,
+    assignment:b.assignment_id,thread:b.thread_id,resident:b.resident_id,technician:b.technician_id},now);
 }
