@@ -145,7 +145,10 @@ export class ThreadVoiceRuntime {
   // wired) must resolve its surface and verify foreground on the client.
   async register(scope: ThreadVoiceScope, socketId: string, active: () => boolean) {
     if (!this.enabled || this.closed || !active() || !validThreadVoiceScope(scope)) return denied("not_available");
-    if (this.sockets.has(socketId) || this.actors.has(scope.actorId)) return denied("already_registered");
+    // A waking WebView must not steal the reserved native answering seat.
+    // The native claim binds directly after installation proof; foreground
+    // registration can retry after the existing call has terminated.
+    if (this.sockets.has(socketId) || this.actors.has(scope.actorId) || this.busy.has(scope.actorId)) return denied("already_registered");
     if (this.sockets.size >= MAX_SOCKETS) return denied("temporarily_unavailable");
     const binding: Binding = { scope: {...scope}, socketId, active, touchedAt: Date.now() };
     this.sockets.set(socketId,binding);

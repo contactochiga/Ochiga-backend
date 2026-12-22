@@ -1,3 +1,4 @@
+import { maintenanceVoiceLease } from "./maintenanceThreadVoiceAuthority";
 import { authorizeMaintenanceThreadVoiceFromStore } from "./maintenanceThreadVoiceAuthorityStore";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import { integratedThreadVoiceEnabled, productionDeviceCanaryAllows, validThreadVoiceScope, verifyThreadVoiceEvidence, type ThreadVoiceScope } from "./threadVoiceAuthority";
@@ -6,6 +7,11 @@ import { integratedThreadVoiceEnabled, productionDeviceCanaryAllows, validThread
 // authenticated socket, not wire JSON. No login/default user role is consulted.
 export async function authorizeThreadVoiceFromStore(scope: ThreadVoiceScope) {
   if (!integratedThreadVoiceEnabled(process.env) || !validThreadVoiceScope(scope) || !productionDeviceCanaryAllows(scope, process.env)) return null;
+  // The exact maintenance lease already requires all of the fresh reads
+  // below, plus assignment, job and account evidence. Avoid two serial
+  // batches on the time-sensitive native answer path, with no relaxed gate.
+  const maintenance = maintenanceVoiceLease(process.env);
+  if (maintenance?.thread === scope.threadId) return authorizeMaintenanceThreadVoiceFromStore(scope);
   const actors = [scope.actorId, scope.peerId];
   const [thread, home, estates, household, direct] = await Promise.all([
     supabaseAdmin.from("dm_threads").select("id,estate_id,home_id,user_a_id,user_b_id,kind,is_archived")

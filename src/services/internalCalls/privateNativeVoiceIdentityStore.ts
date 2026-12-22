@@ -4,14 +4,14 @@ import {nativeVoiceCallerDisplay} from "./nativeVoiceCallerDisplay";
 import type {NativeCallerIdentityScope} from "./standardVoiceNativeHandshake";
 
 export async function resolvePrivateNativeVoiceIdentity(s:NativeCallerIdentityScope,signal:AbortSignal){
-  const grant=await authorizeThreadVoiceFromStore({...s,actorId:s.callerId,peerId:s.recipientId,surface:"facility"});
-  if(!grant||signal.aborted)return null;
-  const [profile,membership]=await Promise.all([
+  if(signal.aborted)return null;
+  const [grant,profile,membership]=await Promise.all([
+    authorizeThreadVoiceFromStore({...s,actorId:s.callerId,peerId:s.recipientId,surface:"facility"}),
     supabaseAdmin.from("users").select("id,estate_id,full_name").eq("id",s.callerId).eq("estate_id",s.estateId).abortSignal(signal).maybeSingle(),
     supabaseAdmin.from("estate_memberships").select("user_id,estate_id,status,role").eq("user_id",s.callerId)
       .eq("estate_id",s.estateId).eq("status","active").abortSignal(signal).maybeSingle()
   ]);
-  if(signal.aborted||profile.error||!profile.data||typeof profile.data.full_name!=="string"||profile.data.estate_id!==s.estateId)return null;
+  if(!grant||signal.aborted||profile.error||!profile.data||typeof profile.data.full_name!=="string"||profile.data.estate_id!==s.estateId)return null;
   const m=membership.error?null:membership.data;
   return nativeVoiceCallerDisplay(grant,s.callerId,s.recipientId,{
     profile:{actorId:profile.data.id,displayName:profile.data.full_name,allowedForRecipient:true},

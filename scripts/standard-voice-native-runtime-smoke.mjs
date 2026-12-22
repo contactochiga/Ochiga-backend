@@ -54,10 +54,10 @@ try {
 
   const b=track();await b.desk();await b.rendezvous.register(b.device,"ab".repeat(32));
   const candidate=await b.start(),payload=await b.rendezvous.issue(candidate.scope,candidate.callId,candidate.expires);
-  assert.equal((await b.foreground()).ok,true);
-  assert.equal(await b.rendezvous.redeemAndAttach(b.device,candidate.callId,payload.payload.handoff,b.bind),null);
-  b.runtime.disconnect("phone");
-  assert.equal(b.runtime.cancelNativeRinging(candidate.scope,candidate.callId),true,"foreign foreground disconnect does not release native seat");
+  assert.equal((await b.foreground()).ok,false,"waking WebView cannot steal the reserved native seat");
+  assert.ok(await b.rendezvous.redeemAndAttach(b.device,candidate.callId,payload.payload.handoff,b.bind));
+  assert.equal((await b.runtime.dispatch("native","accept",{threadId,callId:candidate.callId})).ok,true);
+  assert.equal((await b.runtime.dispatch("native","hangup",{threadId,callId:candidate.callId})).ok,true);
 
   const c=track();await c.desk();const gone=await c.start();
   c.runtime.disconnect("desk");
@@ -66,6 +66,7 @@ try {
   const job=track(true,true);await job.desk();await job.rendezvous.register(job.device,"ab".repeat(32));
   const work=await job.start();assert.ok(work);
   const jobWake=await job.rendezvous.issue(work.scope,work.callId,work.expires);assert.ok(jobWake);
+  assert.equal((await job.foreground()).ok,false,"maintenance wake preserves exact native reservation");
   assert.ok(await job.rendezvous.redeemAndAttach(job.device,work.callId,jobWake.payload.handoff,job.bind));
   assert.equal((await job.runtime.dispatch("native","accept",{threadId,callId:work.callId})).ok,true);
   assert.equal((await job.runtime.dispatch("native","hangup",{threadId,callId:work.callId})).ok,true);
