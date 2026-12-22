@@ -104,7 +104,7 @@ try{
     create table dm_messages(id uuid primary key default gen_random_uuid(),thread_id uuid,estate_id uuid,home_id uuid,sender_id uuid,
       body text,message_type text,metadata jsonb,is_hidden boolean default false,created_at timestamptz default clock_timestamp());
     grant select on all tables in schema public to service_role;
-    grant update on maintenance_requests,dm_threads,dm_thread_members to service_role;
+    grant update on maintenance_requests,dm_threads,dm_thread_members,home_memberships,estate_memberships to service_role;
     grant insert,select on dm_messages to service_role;
   `);
   await db.query("insert into homes values($1,$2)",[home,estate]);
@@ -192,6 +192,16 @@ if(production){
   assert.deepEqual(alerts.at(-1),{receiver:resident,thread:next});
   assert.equal(alerts.length,3);
   if(production){
+    // Membership loss invalidates the exact participant, regardless of a current binding.
+    await db.query("update estate_memberships set status='inactive' where user_id=$1",[replacement]);
+    await expect(request("replacement","/messages/thread/"+next+"/messages"),403);
+    await expect(request("resident","/messages/thread/"+next+"/messages",{body:"Not after role loss."}),409);
+    await expect(request("resident",base,{}),404);
+    await db.query("update estate_memberships set status='active' where user_id=$1",[replacement]);
+    await db.query("update home_memberships set status='inactive' where user_id=$1",[resident]);
+    await expect(request("resident","/messages/thread/"+next+"/messages"),403);
+    await expect(request("replacement","/messages/thread/"+next+"/messages",{body:"Not after resident removal."}),409);
+    await db.query("update home_memberships set status='active' where user_id=$1",[resident]);
     await db.query("update maintenance_requests set status='completed' where id=$1",[job]);
     await expect(request("resident","/messages/thread/"+next+"/messages",{body:"Not after completion."}),409);
     assert.equal((await expect(request("resident","/messages/inbox"),200)).threads.find(t=>t.id===next).context.contact_state,"history_only");
