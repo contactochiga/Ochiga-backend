@@ -119,7 +119,7 @@ export async function openStandardVoiceNativeHandshake(input:Open,ports:Ports,no
             try{
               const value=await Promise.race([
                 lookup({threadId:res.threadId,homeId:res.homeId,estateId:res.estateId,callerId,recipientId:g.actorId},abort.signal),
-                new Promise<null>(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(null);},200);})
+                new Promise<null>(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(null);},Math.min(1500,Math.max(0,res.expires-now()-500)));})
               ]);
               if(value)callerIdentity={displayName:value.displayName,...(value.estateRoleLabel?{estateRoleLabel:value.estateRoleLabel}:{})};
             }catch{/* identity fallback must not block or end a call */}

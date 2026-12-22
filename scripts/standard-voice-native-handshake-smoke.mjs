@@ -23,7 +23,12 @@ const runtime=new ThreadVoiceRuntime({authorize:async s=>allowed&&s.threadId===t
 const generation=new StandardVoiceNativeGeneration(env,{approvePilot:async()=>true,scopeIsCurrent:async()=>allowed,onRevoke:s=>enrollment.revoke(s)});
 const rendezvous=new StandardVoiceNativeRendezvous(env,{verifyInstallation:p=>enrollment.verifyRegistered(p),verifyRinging:(...args)=>runtime.verifyNativeRinging(...args)});
 enrollment=new StandardVoiceInstallProof(env,{sessionIsCurrent:s=>generation.isCurrent(s),rendezvous});
-const stack={generation,enrollment,rendezvous,runtime,pinnedPublicKeySpki:spki,pinnedPublicKeySha256:hash};
+const stack={generation,enrollment,rendezvous,runtime,pinnedPublicKeySpki:spki,pinnedPublicKeySha256:hash,
+  callerIdentity:async scope=>{
+    assert.deepEqual(scope,{threadId,estateId,homeId,callerId:fac,recipientId:res});
+    await new Promise(resolve=>setTimeout(resolve,300));
+    return {displayName:"Verified account"};
+  }};
 const signature=(parts,key=kp.privateKey)=>sign("sha256",Buffer.from(parts.join("\n")),key).toString("base64url");
 try {
   const voucher=await generation.mintApproved(), signedIn=await generation.exchange(res,installationId,voucher.bootstrap);
@@ -51,6 +56,7 @@ try {
   const replay=await open("wrong-nonce");await bind(replay,kp.privateKey,wrongKey.frames[0].challenge);assert.ok(replay.isClosed());
   const phone=await open("native");
   await bind(phone);assert.equal(phone.frames.at(-1).t,"bound");assert.equal(phone.frames.at(-1).callId,pending.callId);
+  assert.deepEqual(phone.frames.at(-1).callerIdentity,{displayName:"Verified account"},"realistic identity latency must not erase the authorized caller name");
   const command=(name,n,body={})=>phone.peer.receive(JSON.stringify({v:1,t:"command",requestId:id(n),name,body:{callId:pending.callId,threadId,...body}}));
   await command("accept",51);
   assert.ok(phone.frames.find(f=>f.t==="event"&&f.name==="state"&&f.body.state==="accepted"&&f.body.ice.iceTransportPolicy==="relay"));
