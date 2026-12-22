@@ -18,6 +18,7 @@ export function makeThreadVoiceCapability(scope: ThreadVoiceScope, grant: Verifi
   const peer = scope.surface==="facility" ? grant.pair.residentActorId : grant.pair.facilityActorId;
   if (actor!==scope.actorId || peer!==scope.peerId) return null;
   return {version:1 as const,mode:"standard" as const,threadId:scope.threadId,estateId:scope.estateId,homeId:scope.homeId,actorId:actor,peerId:peer,
+    ...(grant.maintenance ? {maintenance:{...grant.maintenance}} : {}),
     canStart:true as const,canReceive:true as const,expiresAt:new Date(now+CAPABILITY_TTL_MS).toISOString()};
 }
 

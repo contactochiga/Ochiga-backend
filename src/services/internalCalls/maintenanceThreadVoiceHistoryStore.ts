@@ -2,7 +2,7 @@ import {supabaseAdmin} from "../../supabase/supabaseClient";
 import {maintenanceVoiceLease,type VerifiedMaintenanceThreadVoice} from "./maintenanceThreadVoiceAuthority";
 import type {CallHistoryEntry} from "./internalCallPilot";
 
-/** Draft separate writer (not mounted). The RPC rechecks the assignment
+/** Separate writer. The RPC rechecks the assignment
  * under the same job lock, and no generic message route can insert its rows. */
 export async function persistMaintenanceVoiceHistory(grant:VerifiedMaintenanceThreadVoice,entry:CallHistoryEntry){
   const p=maintenanceVoiceLease(process.env),pair=grant.pair;

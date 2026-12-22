@@ -1,3 +1,4 @@
+import { authorizeMaintenanceThreadVoiceFromStore } from "./maintenanceThreadVoiceAuthorityStore";
 import { supabaseAdmin } from "../../supabase/supabaseClient";
 import { integratedThreadVoiceEnabled, productionDeviceCanaryAllows, validThreadVoiceScope, verifyThreadVoiceEvidence, type ThreadVoiceScope } from "./threadVoiceAuthority";
 
@@ -16,6 +17,7 @@ export async function authorizeThreadVoiceFromStore(scope: ThreadVoiceScope) {
       .eq("thread_id", scope.threadId).eq("estate_id", scope.estateId).eq("home_id", scope.homeId).eq("is_active", true),
   ]);
   if (thread.error || home.error || estates.error || household.error || direct.error || !productionDeviceCanaryAllows(scope, process.env)) return null;
+  if(thread.data?.kind==="maintenance") return authorizeMaintenanceThreadVoiceFromStore(scope);
   return verifyThreadVoiceEvidence(scope, { thread: thread.data, home: home.data, estates: estates.data || [], household: household.data || [], direct: direct.data || [] });
 }
 
@@ -27,7 +29,7 @@ export async function standardThreadVoiceInboxCapability(input: {
 }) {
   if (!integratedThreadVoiceEnabled(process.env) || (input.surface !== "facility" && input.surface !== "consumer")) return null;
   const { thread } = input;
-  if (thread.kind !== "direct" || thread.is_archived !== false || thread.estate_id !== input.estateId ||
+  if (!["direct","maintenance"].includes(thread.kind) || thread.is_archived !== false || thread.estate_id !== input.estateId ||
     !thread.home_id || (input.surface === "consumer" ? input.homeId !== thread.home_id : input.homeId && input.homeId !== thread.home_id)) return null;
   const peerId = thread.user_a_id === input.actorId ? thread.user_b_id : thread.user_b_id === input.actorId ? thread.user_a_id : "";
   const scope: ThreadVoiceScope = {

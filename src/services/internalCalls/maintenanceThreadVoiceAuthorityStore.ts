@@ -1,12 +1,12 @@
 import {supabaseAdmin} from "../../supabase/supabaseClient";
-import type {ThreadVoiceScope} from "./threadVoiceAuthority";
+import {integratedThreadVoiceEnabled,productionDeviceCanaryAllows,type ThreadVoiceScope} from "./threadVoiceAuthority";
 import {maintenanceVoiceLease,verifyMaintenanceThreadVoiceEvidence} from "./maintenanceThreadVoiceAuthority";
 
-/** Staged only: do not register this with the voice runtime until the
- * assignment-bound atomic history writer and native lifecycle pass. */
+/** Job-specific authority requires both the existing standard canary
+ * and the independent, exact accepted assignment lease. */
 export async function authorizeMaintenanceThreadVoiceFromStore(scope:ThreadVoiceScope){
   const p=maintenanceVoiceLease(process.env);
-  if(!p||scope.threadId!==p.thread||scope.estateId!==p.estate||scope.homeId!==p.home||
+  if(!p||!integratedThreadVoiceEnabled(process.env)||!productionDeviceCanaryAllows(scope,process.env)||scope.threadId!==p.thread||scope.estateId!==p.estate||scope.homeId!==p.home||
     scope.actorId!==(scope.surface==="consumer"?p.resident:p.technician)||
     scope.peerId!==(scope.surface==="consumer"?p.technician:p.resident))return null;
   const actors=[p.resident,p.technician];
