@@ -1,4 +1,6 @@
 import {maintenanceCommunicationPilot} from "./maintenanceCommunicationPilot";
+import { maintenanceVoiceLease } from "./internalCalls/maintenanceThreadVoiceAuthority";
+import { authorizeThreadVoiceFromStore } from "./internalCalls/threadVoiceAuthorityStore";
 import {Request,Response} from "express";
 import {supabaseAdmin} from "../supabase/supabaseClient";
 
@@ -7,7 +9,7 @@ export const jobMessageActive=(status:string)=>["accepted","in_progress","blocke
 export const jobMessageEnabled=()=>process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED==="true" &&
   process.env.OYI_MAINTENANCE_COMMUNICATION_MESSAGE_ENABLED==="true" && maintenanceCommunicationPilot()!==null;
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-type Projection={can_accept:boolean;can_message:boolean;can_call:false};
+type Projection={can_accept:boolean;can_message:boolean;can_call:boolean};
 type Binding={assignment_id:string;request_id:string;estate_id:string;home_id:string;resident_id:string;technician_id:string;thread_id:string|null};
 
 function candidate(job:Job,actor:string,surface:unknown) {
@@ -35,7 +37,16 @@ export async function projectMaintenanceCommunication(jobs:Job[],actor:string,es
     for(const job of batch){
       const b=byJob.get(job.id);
       const canMessage=Boolean(b&&bindingMatches(job,b));
-      result.set(job.id,{can_accept:surface==="facility"&&!b,can_message:canMessage,can_call:false});
+      const lease=maintenanceVoiceLease(process.env);
+      let canCall=false;
+      if(canMessage&&b?.thread_id&&lease&&lease.request===job.id&&lease.assignment===b.assignment_id&&
+        lease.thread===b.thread_id&&lease.home===b.home_id&&lease.estate===estate&&
+        (surface==="consumer"||surface==="facility")){
+        const grant=await authorizeThreadVoiceFromStore({actorId:actor,peerId:surface==="consumer"?b.technician_id:b.resident_id,
+          threadId:b.thread_id,estateId:estate,homeId:b.home_id,surface}).catch(()=>null);
+        canCall=grant?.maintenance?.requestId===job.id&&grant.maintenance.assignmentId===b.assignment_id;
+      }
+      result.set(job.id,{can_accept:surface==="facility"&&!b,can_message:canMessage,can_call:canCall});
     }
   }
   return result;

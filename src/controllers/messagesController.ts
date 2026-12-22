@@ -551,7 +551,8 @@ export async function listInbox(req: Request, res: Response) {
       // Standard server-authored history rows deliberately have sender_id
       // null. Count the exact opposite caller's timed-out call as a separate
       // read-cursor item, not a duplicate of unread text or notification count.
-      const exactDirectPeer = t.kind === "direct" && t.home_id &&
+      const jobContext = jobContextByThread.get(threadId);
+      const exactDirectPeer = (t.kind === "direct" || (t.kind === "maintenance" && jobContext)) && t.home_id &&
         ((String(t.user_a_id) === String(user.id) && String(t.user_b_id) === peerId) ||
          (String(t.user_b_id) === String(user.id) && String(t.user_a_id) === peerId)) &&
         peerId && peerId !== String(user.id);
@@ -562,6 +563,14 @@ export async function listInbox(req: Request, res: Response) {
           .eq("is_hidden", false).is("sender_id", null).eq("message_type", "system_call")
           .eq("metadata->call->>kind", "voice").eq("metadata->call->>mode", "standard")
           .eq("metadata->call->>outcome", "missed").eq("metadata->call->>callerId", peerId);
+        if(jobContext){
+          const binding=await supabaseAdmin.from("maintenance_communication_bindings")
+            .select("assignment_id").eq("thread_id",threadId).eq("request_id",jobContext.request_id)
+            .eq("estate_id",estateId).eq("home_id",t.home_id).maybeSingle();
+          if(binding.error||!binding.data?.assignment_id)throw new Error("Job call history unavailable");
+          missed=missed.eq("metadata->call->>maintenanceRequestId",jobContext.request_id)
+            .eq("metadata->call->>assignmentId",binding.data.assignment_id);
+        }
         if (lastReadAt) missed = missed.gt("created_at", lastReadAt);
         const { count: missedCount, error: missedError } = await missed;
         if (missedError) throw missedError;

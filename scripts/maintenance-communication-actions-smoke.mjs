@@ -15,6 +15,9 @@ require.cache[supabasePath]={id:supabasePath,filename:supabasePath,loaded:true,e
   async rpc(name,args){calls.push({name,args});if(name.startsWith("accept")){records.maintenance_communication_bindings=[accepted];return {data:assignment,error:null};}
     return {data:thread,error:null};}
 }}};
+const storePath=require.resolve("../dist/services/internalCalls/threadVoiceAuthorityStore.js");
+let grant=null;const grantScopes=[];
+require.cache[storePath]={id:storePath,filename:storePath,loaded:true,exports:{async authorizeThreadVoiceFromStore(scope){grantScopes.push(scope);return grant;}}};
 const {maintenanceCommunicationAction,projectMaintenanceCommunication}=require("../dist/services/maintenanceCommunicationActions.js");
 const req=(surface,actor,est=estate,h=surface==="consumer"?home:null)=>({user:{id:actor},params:{id:job},oisContext:{surface,estate_id:est,home_id:h},body:{actor_id:outsider,peer_id:outsider}});
 const run=async(handler,input)=>{const res={code:200,result:null,status(n){this.code=n;return this;},json(v){this.result=v;return this;}};await handler(input,res);return [res.code,res.result];};
@@ -36,6 +39,22 @@ assert.equal(calls[0].args.p_technician,technician);
 assert.deepEqual((await run(open,req("consumer",resident)))[1],{thread_id:thread,estate_id:estate,home_id:home,request_id:job});
 assert.equal(calls[1].args.p_actor,resident);
 assert.deepEqual((await projectMaintenanceCommunication([current],resident,estate,"consumer")).get(job),{can_accept:false,can_message:true,can_call:false});
+// A verified assignment thread is callable only with double authorization.
+accepted.thread_id=thread;
+const voiceLease=[estate,home,job,assignment,thread,resident,technician,new Date(Date.now()-1000).toISOString(),new Date(Date.now()+60000).toISOString()].join(",");
+process.env.OYI_MAINTENANCE_VOICE_ENABLED="true";
+process.env.OYI_MAINTENANCE_VOICE_PILOT=voiceLease;
+assert.equal((await projectMaintenanceCommunication([current],resident,estate,"consumer")).get(job).can_call,false);
+assert.deepEqual(grantScopes.at(-1),{actorId:resident,peerId:technician,threadId:thread,estateId:estate,homeId:home,surface:"consumer"});
+grant={maintenance:{requestId:job,assignmentId:outsider}};
+assert.equal((await projectMaintenanceCommunication([current],resident,estate,"consumer")).get(job).can_call,false);
+grant={maintenance:{requestId:job,assignmentId:assignment}};
+assert.equal((await projectMaintenanceCommunication([current],resident,estate,"consumer")).get(job).can_call,true);
+assert.equal((await projectMaintenanceCommunication([current],technician,estate,"facility")).get(job).can_call,true);
+process.env.OYI_MAINTENANCE_VOICE_ENABLED="false";
+assert.equal((await projectMaintenanceCommunication([current],resident,estate,"consumer")).get(job).can_call,false);
+delete process.env.OYI_MAINTENANCE_VOICE_PILOT;
+delete process.env.OYI_MAINTENANCE_VOICE_ENABLED;
 // No activation with missing, malformed, expired or oversized authorization.
 for(const gate of ["",pilotFor(technician,Date.now()-120000,Date.now()-60000),
   pilotFor(technician,Date.now()-1000,Date.now()+3*3600000),pilotFor(technician)+","+outsider]){
