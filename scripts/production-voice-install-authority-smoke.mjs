@@ -14,7 +14,7 @@ const env={NODE_ENV:"production",OYI_VERIFIED_THREAD_VOICE_ENABLED:"true",OYI_VE
 const opts={actorId:actor,estateId:estate,homeId:home,installationId:install1,surface:"consumer",expires:Date.now()+3600000};
 const keys=()=>generateKeyPairSync("ec",{namedCurve:"prime256v1"});
 const firstKeys=keys(),secondKeys=keys();
-const params={start_production_voice_session:["p","expires"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],finalize_production_voice_install:["p","c","k","t","att"],verify_production_voice_install:["p","k","t"],revoke_production_voice_session:["p"]};
+const params={start_production_voice_interactive_generation:["g","a","ex"],bind_production_voice_interactive_generation:["g","a","p","ex"],revoke_production_voice_interactive_generation:["g","a"],start_production_voice_session:["p","expires"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],finalize_production_voice_install:["p","c","k","t","att"],verify_production_voice_install:["p","k","t"],revoke_production_voice_session:["p"]};
 let login=true,auth=true,attest=true,attestOverride=null,rpcs=0;
 const rpc=async(name,args)=>{
  assert.ok(params[name]);rpcs++;
@@ -44,7 +44,8 @@ try{
  await db.query("insert into estate_memberships values($1,$3,'resident','active','{}'),($2,$3,'maintenance_operator','active','{}'),($4,$5,'resident','active','{}')",[actor,staff,estate,other,otherEstate]);
  await db.query("insert into home_memberships values($1,$2,'resident','active','{}'),($3,$4,'resident','active','{}')",[actor,home,other,otherHome]);
  await db.exec(readFileSync(new URL("../supabase/migrations/20261222130000_production_voice_install_authority.sql",import.meta.url),"utf8"));
- await db.exec("set role anon");await assert.rejects(db.query("select * from public.production_voice_sessions"));await assert.rejects(db.query("select public.revoke_production_voice_session('{}'::jsonb)"));
+ await db.exec(readFileSync(new URL("../supabase/migrations/20261222140000_production_voice_interactive_generation.sql",import.meta.url),"utf8"));
+ await db.exec("set role anon");await assert.rejects(db.query("select * from public.production_voice_interactive_generations"));await assert.rejects(db.query("select * from public.production_voice_sessions"));await assert.rejects(db.query("select public.revoke_production_voice_session('{}'::jsonb)"));
  await db.exec("reset role;set role service_role");
  assert.equal(await server.startAfterTrustedLogin(opts),null);assert.equal(rpcs,0);
  env.OYI_PRODUCTION_VOICE_INSTALL_AUTHORITY_ENABLED="true";
@@ -147,6 +148,29 @@ try{
    const latest=loginAgain.body.voiceRegistration.session;
    await db.exec("reset role");await db.query("update users set password_hash='changed-fixture-password' where id=$1",[actor]);await db.exec("set role service_role");
    assert.equal(await server.issue(latest),null,"password reset epoch revokes login generation");
+   process.env.OYI_PRODUCTION_VOICE_LATE_BIND_ENABLED="true";
+   const {voiceInteractiveFromVerifiedClaims,bindVoiceInteractiveGeneration}=require("../dist/services/internalCalls/productionVoiceLoginAuthority.js");
+   const first=await req("/login",base);assert.equal(first.status,200);assert.equal(first.body.voiceRegistration,undefined);
+   const firstClaims=jwt.verify(first.body.token,process.env.APP_JWT_SECRET);assert.ok(voiceInteractiveFromVerifiedClaims(firstClaims));
+   const selected={estateId:estate,homeId:home,installationId:id(92)};
+   assert.equal(await bindVoiceInteractiveGeneration(firstClaims,{...selected,homeId:otherHome},process.env,rpc),null);
+   assert.equal(await bindVoiceInteractiveGeneration(claims,selected,process.env,rpc),null);
+   const bound=await bindVoiceInteractiveGeneration(firstClaims,selected,process.env,rpc);assert.ok(bound);assert.equal(bound.actorId,actor);
+   assert.deepEqual(await bindVoiceInteractiveGeneration(firstClaims,selected,process.env,rpc),bound);
+   assert.equal(await bindVoiceInteractiveGeneration(firstClaims,{...selected,installationId:id(93)},process.env,rpc),null);
+   const second=await req("/login",base),secondClaims=jwt.verify(second.body.token,process.env.APP_JWT_SECRET);
+   assert.notEqual(voiceInteractiveFromVerifiedClaims(firstClaims).generationId,voiceInteractiveFromVerifiedClaims(secondClaims).generationId);
+   assert.equal(await bindVoiceInteractiveGeneration(secondClaims,selected,process.env,rpc),null);
+   assert.equal((await req("/logout",{},first.body.token)).body.voiceRevoked,true);
+   assert.equal(await server.issue(bound),null);
+   assert.equal(await bindVoiceInteractiveGeneration(firstClaims,selected,process.env,rpc),null);
+   const secondBound=await bindVoiceInteractiveGeneration(secondClaims,selected,process.env,rpc);assert.ok(secondBound);
+   await db.exec("reset role");await db.query("update home_memberships set status='inactive' where user_id=$1",[actor]);await db.query("update home_memberships set status='active' where user_id=$1",[actor]);await db.exec("set role service_role");
+   assert.equal(await bindVoiceInteractiveGeneration(secondClaims,selected,process.env,rpc),null);
+   assert.equal(await server.issue(secondBound),null);
+   assert.equal((await req("/logout",{},second.body.token)).body.voiceRevoked,true);
+   console.log("Interactive voice late binding: actual login with no hint, exact scope, duplicate generation, logout and restored membership denial passed.");
+
  } finally {await new Promise(r=>http.close(r));}
  await db.exec("reset role");const persisted=await db.query("select token_digest,key_digest from production_voice_installations");
  assert.ok(persisted.rows.every(r=>/^[a-f0-9]{64}$/.test(r.token_digest)&&/^[a-f0-9]{64}$/.test(r.key_digest)));

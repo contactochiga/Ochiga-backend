@@ -1,6 +1,6 @@
 // src/routes/auth.ts
 import { Router } from "express";
-import {createVoiceSessionAfterPasswordLogin,revokeVoiceSessionAfterVerifiedLogout} from "../services/internalCalls/productionVoiceLoginAuthority";
+import {createVoiceSessionAfterPasswordLogin,revokeVoiceSessionAfterVerifiedLogout,createVoiceInteractiveGeneration,revokeVoiceInteractiveGeneration} from "../services/internalCalls/productionVoiceLoginAuthority";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -233,7 +233,8 @@ router.post("/login", async (req, res) => {
 
     // Optional, default-off voice enrollment authority after actual verified
     // password/OTP login. A failed voice hint never breaks ordinary sign-in.
-    const voiceSession = APP_JWT_SECRET ? await createVoiceSessionAfterPasswordLogin(user,req.body?.voiceInstallation,process.env,
+    const voiceInteractive = APP_JWT_SECRET ? await createVoiceInteractiveGeneration(user,process.env,async(name,args)=>supabaseAdmin.rpc(name,args)) : null;
+    const voiceSession = APP_JWT_SECRET && process.env.OYI_PRODUCTION_VOICE_LATE_BIND_ENABLED!=="true" ? await createVoiceSessionAfterPasswordLogin(user,req.body?.voiceInstallation,process.env,
       async(name,args)=>supabaseAdmin.rpc(name,args)) : null;
     const token = signToken({
       id: user.id,
@@ -241,6 +242,7 @@ router.post("/login", async (req, res) => {
       role: user.role,
       oyiSessionPurpose: "interactive_password_login",
       ...(voiceSession?{oyiVoiceSession:voiceSession}:{}),
+      ...(voiceInteractive?{oyiVoiceInteractiveGeneration:voiceInteractive}:{}),
       estate_id: user.estate_id,
       home_id: user.home_id,
       permission_scopes: Array.isArray((user as any).permission_scopes) ? (user as any).permission_scopes : [],
@@ -263,6 +265,11 @@ router.post("/logout",async(req,res)=>{
     const claims=jwt.verify(bearer,APP_JWT_SECRET,{algorithms:["HS256"]});
     if(!claims||typeof claims!=="object"||typeof claims.id!=="string"||claims.oyiSessionPurpose!=="interactive_password_login")
       return res.status(401).json({error:"Interactive login required"});
+    if(claims.oyiVoiceInteractiveGeneration){
+      const ok=await revokeVoiceInteractiveGeneration(claims,async(name,args)=>supabaseAdmin.rpc(name,args));
+      if(!ok)return res.status(503).json({error:"Voice logout could not be verified"});
+      if(!claims.oyiVoiceSession)return res.json({ok:true,voiceRevoked:true});
+    }
     if(!claims.oyiVoiceSession)return res.json({ok:true,voiceRevoked:false});
     const result=await revokeVoiceSessionAfterVerifiedLogout(claims,async(name,args)=>supabaseAdmin.rpc(name,args));
     if(!result.ok)return res.status(result.reason==="unavailable"?503:401).json({error:"Voice logout could not be verified"});

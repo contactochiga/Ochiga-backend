@@ -89,10 +89,10 @@ try{
  await db.query("insert into homes values($1,$2)",[home,estate]);
  await db.query("insert into estate_memberships values($1,$2,'resident','active','{}')",[actor,estate]);
  await db.query("insert into home_memberships values($1,$2,'resident','active','{}')",[actor,home]);
- for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql","20261222134000_production_voice_delivery_authority.sql","20261222135000_production_voice_native_permit.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
+ for(const name of ["20261222130000_production_voice_install_authority.sql","20261222132000_production_voice_app_attest_keys.sql","20261222133000_production_voice_encrypted_install_material.sql","20261222134000_production_voice_delivery_authority.sql","20261222135000_production_voice_native_permit.sql","20261222140000_production_voice_interactive_generation.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+name,import.meta.url),"utf8"));
  await db.exec("set role authenticated");await assert.rejects(db.query("select * from production_voice_app_attest_keys"));await assert.rejects(db.query("select public.read_production_voice_attest_key('{}','x')"));
  await db.exec("reset role;set role service_role");
- const params={issue_production_voice_native_permit:["p","i","d","n","k","spki"],read_production_voice_native_permit:["i","d","n","installation"],consume_production_voice_native_permit:["p","i","d","n","k","credential"],read_production_voice_native_credential:["d","installation"],consume_production_voice_native_nonce:["p","i","d","n"],start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"],lookup_production_voice_delivery_seats:["a","e","h","s","preferred"],claim_production_voice_delivery:["p","k","t","c","th","caller","deadline","job","assignment"],invalidate_production_voice_delivery_token:["p","k","t"]};
+ const params={start_production_voice_interactive_generation:["g","a","ex"],bind_production_voice_interactive_generation:["g","a","p","ex"],revoke_production_voice_interactive_generation:["g","a"],issue_production_voice_native_permit:["p","i","d","n","k","spki"],read_production_voice_native_permit:["i","d","n","installation"],consume_production_voice_native_permit:["p","i","d","n","k","credential"],read_production_voice_native_credential:["d","installation"],consume_production_voice_native_nonce:["p","i","d","n"],start_production_voice_session:["p","expires"],revoke_production_voice_session:["p"],read_production_voice_attest_key:["p","app"],store_production_voice_attest_key:["p","app","k","spki","r"],advance_production_voice_attest_counter:["p","app","k","prior","next_counter"],current_production_voice_session:["p"],issue_production_voice_challenge:["p","c","n"],consume_production_voice_challenge:["p","c","n"],retain_production_voice_receipt:["p","app","k","r","e"],finalize_production_voice_install_with_token:["p","c","k","t","att","e"],verify_production_voice_install:["p","k","t"],lookup_production_voice_delivery_seats:["a","e","h","s","preferred"],claim_production_voice_delivery:["p","k","t","c","th","caller","deadline","job","assignment"],invalidate_production_voice_delivery_token:["p","k","t"]};
  const rpc=async(name,args)=>{try{assert.ok(params[name]);const r=await db.query("select public."+name+"("+params[name].map((_,i)=>"$"+(i+1)).join(",")+") result",params[name].map(k=>["p","e"].includes(k)&&typeof args[k]==="object"?JSON.stringify(args[k]):args[k]));const result=r.rows[0].result;return {data:result instanceof Date?result.toISOString():result,error:null};}catch(error){return {data:null,error};}};
  const session={actorId:actor,estateId:estate,homeId:home,installationId:install,sessionId,surface:"consumer",expires:Date.now()+3600000};
  const other={...session,installationId:otherInstall,sessionId:secondSessionId};
@@ -339,6 +339,21 @@ try{
  assert.equal((await callPermit(hint)).status,409);
  env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED="false";
  assert.deepEqual((await post("revoke",{},renewedJwt)).body,{revoked:true});
+ env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED="true";env.OYI_PRODUCTION_VOICE_LATE_BIND_ENABLED="true";
+ const {createVoiceInteractiveGeneration,revokeVoiceInteractiveGeneration}=require("../dist/services/internalCalls/productionVoiceLoginAuthority.js");
+ const interactive=await createVoiceInteractiveGeneration({id:actor,account_status:"active"},env,rpc);assert.ok(interactive);
+ const ordinary=jwt.sign({id:actor,oyiSessionPurpose:"interactive_password_login",oyiVoiceInteractiveGeneration:interactive},secret,{expiresIn:"30d"});
+ const scopeHeaders={origin:"capacitor://localhost","x-oyi-estate-id":estate,"x-oyi-home-id":home};
+ assert.equal((await callPermit(hint,ordinary)).status,401);
+ assert.equal((await callPermit(hint,ordinary,"",{...scopeHeaders,"x-oyi-home-id":id(99)})).status,401);
+ assert.equal((await callPermit(hint,renewedJwt,"",scopeHeaders)).status,401);
+ const late=await callPermit(hint,ordinary,"",scopeHeaders);assert.equal(late.status,200,JSON.stringify(late));
+ assert.equal((await callPermit(hint,ordinary,"",scopeHeaders)).status,409);
+ assert.equal(await revokeVoiceInteractiveGeneration(jwt.verify(ordinary,secret),rpc),true);
+ assert.equal((await callPermit(hint,ordinary,"",scopeHeaders)).status,401);
+ console.log("Late binding HTTP: ordinary signed-in generation only, exact selected headers, duplicate issuance and revoked session denial passed.");
+ env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED="false";env.OYI_PRODUCTION_VOICE_LATE_BIND_ENABLED="false";
+
  assert.equal(await delivery.preferNative(call(48)),null);
  console.log("Production APNs candidate: exact recipient preference, one durable attempt, scoped stub payload, maintenance close fencing, no stale ticket push, exact 410 invalidation and logout passed.");
  console.log("Production enrollment HTTP: default-off, signed exact session, synthetic Apple proof, atomic SQL encrypted token/receipt, concurrent replay and revocation passed.");

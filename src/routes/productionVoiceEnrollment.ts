@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import {createHash,createPublicKey,randomBytes,randomUUID,verify} from "node:crypto";
 import {access,constants} from "node:fs/promises";
 import {ProductionVoiceInstallAuthority,productionVoiceInstallScopeAllowed,type ProductionVoiceInstallPorts,type VoiceInstallSession,type VoiceInstallEnrollment} from "../services/internalCalls/productionVoiceInstallAuthority";
-import {voiceSessionFromVerifiedLoginClaims} from "../services/internalCalls/productionVoiceLoginAuthority";
+import {voiceSessionFromVerifiedLoginClaims,bindVoiceInteractiveGeneration} from "../services/internalCalls/productionVoiceLoginAuthority";
 import {createProductionVoiceAppleAttestVerifier} from "../services/internalCalls/productionVoiceAppleAttestAdapter";
 import {createPinnedAppleAttestPolicy} from "../services/internalCalls/appleAppAttestTrust";
 import type {AppleAttestPolicy} from "../services/internalCalls/appleAppAttestVerifier";
@@ -120,9 +120,20 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
  router.post("/permit",async(req,res)=>{
    try{
     if(!bridgeGate(deps.env))return res.status(404).json({error:"not_available"});
-    const a=req.headers.origin==="capacitor://localhost"?verified(req,deps.appJwtKey,true):null;if(!a)return res.status(401).json({error:"not_authorized"});
-    const b=req.body;if(!exact(b,["v","installationId","nonce","publicKeySpki"])||b.v!==1||b.installationId!==a.session.installationId||!canonical(b.nonce,32))return res.status(400).json({error:"invalid_request"});
+    const b=req.body;if(!exact(b,["v","installationId","nonce","publicKeySpki"])||b.v!==1||!string(b.installationId,36,ID)||!canonical(b.nonce,32))return res.status(400).json({error:"invalid_request"});
     const k=publicKey(b.publicKeySpki);if(!k)return res.status(400).json({error:"invalid_request"});
+    if(req.headers.origin!=="capacitor://localhost")return res.status(401).json({error:"not_authorized"});
+    let a=verified(req,deps.appJwtKey,true);
+    if(deps.env.OYI_PRODUCTION_VOICE_LATE_BIND_ENABLED==="true"){
+      const count=req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()==="authorization").length;
+      const bearer=String(req.headers.authorization||"").match(/^Bearer ([^\s]+)$/i)?.[1];
+      if(count!==1||!bearer||bearer.length>8192||!deps.appJwtKey||Object.keys(req.query||{}).length)return res.status(401).json({error:"not_authorized"});
+      let claims;try{claims=jwt.verify(bearer,deps.appJwtKey,{algorithms:["HS256"]});}catch{return res.status(401).json({error:"not_authorized"});}
+      const session=await bindVoiceInteractiveGeneration(claims,{installationId:b.installationId,estateId:req.headers["x-oyi-estate-id"],homeId:req.headers["x-oyi-home-id"]},deps.env,deps.rpc);
+      a=session?{session,claims}:null;
+    }
+    if(!a)return res.status(401).json({error:"not_authorized"});
+    if(b.installationId!==a.session.installationId)return res.status(400).json({error:"invalid_request"});
     if(!productionVoiceInstallScopeAllowed(a.session,deps.env,Date.now())||!await build(a.session))return res.status(404).json({error:"not_available"});
     const permitId=randomUUID(),permit=randomBytes(32).toString("base64url");
     const expiresAt=await rpc("issue_production_voice_native_permit",{p:a.session,i:permitId,d:digest(permit),n:digest(b.nonce as string),k:k.digest,spki:b.publicKeySpki});
