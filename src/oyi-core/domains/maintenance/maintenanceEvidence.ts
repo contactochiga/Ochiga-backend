@@ -1,3 +1,5 @@
+import { projectMaintenanceCommunication } from "../../../services/maintenanceCommunicationActions";
+import { safeMaintenanceAvatar } from "../../presentation/maintenanceResponseCard";
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
 import { logger } from "../../../observability/logger";
 import type { OisContext } from "../../../types/oisContext";
@@ -100,6 +102,7 @@ function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<type
       priority,
       status,
       assigned_to: Boolean(row.assigned_to),
+      communication: row.communication || null,
       assigned_professional: row.assigned_professional || null,
       assigned_professional_evidence_unavailable: row.assigned_professional_evidence_unavailable === true,
       appointment_status: text(row.appointment_status) || null,
@@ -146,7 +149,7 @@ export async function loadMaintenanceRequestFacts(
     // Ownership is enforced below and need not be projected into evidence.
     let query = supabaseAdmin
       .from("maintenance_requests")
-      .select("id,estate_id,home_id,room_id,title,description,category,priority,status,assigned_to,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status")
+      .select("id,estate_id,home_id,room_id,title,description,category,priority,status,assigned_to,resident_id,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status")
       .order("created_at", { ascending: false })
       .limit(50);
     query = query.eq("estate_id", scope.estate_id);
@@ -171,11 +174,11 @@ export async function loadMaintenanceRequestFacts(
       if (membershipError) throw membershipError;
       const eligible = (memberships || []).filter((member: any) => ["owner","admin","manager","estate_admin","facility_manager","maintenance_operator"].includes(String(member.role)));
       if (eligible.length) {
-        const { data: users, error: userError } = await supabaseAdmin.from("users").select("id,full_name").eq("account_status", "active").in("id", eligible.map((member: any) => member.user_id));
+        const { data: users, error: userError } = await supabaseAdmin.from("users").select("id,full_name,avatar_url,profile_image_url").eq("account_status", "active").in("id", eligible.map((member: any) => member.user_id));
         if (userError) throw userError;
         for (const user of users || []) {
           const membership = eligible.find((member: any) => member.user_id === user.id);
-          if (membership) verified.set(String(user.id), { display_name: text(user.full_name) || null, role: membership.role, specialization: membership.maintenance_specialization || null });
+          if (membership) verified.set(String(user.id), { id:String(user.id), display_name: text(user.full_name) || null, role: membership.role, specialization: membership.maintenance_specialization || null, avatar_url:safeMaintenanceAvatar(user.avatar_url||user.profile_image_url) });
         }
       }
     }
@@ -184,11 +187,13 @@ export async function loadMaintenanceRequestFacts(
       verified.clear();
       logger.warn("conversation_maintenance_professional_evidence_load_failed", { ...diagnosticBase, error });
     }
+    const communication = await projectMaintenanceCommunication(rows,oisContext.actor_id,scope.estate_id,input.surface).catch(()=>new Map());
     const facts = rows.map((row: any) => {
       const key = assigneeKey(row.assigned_to);
       return maintenanceFromRow({
         ...row,
         assigned_professional: verified.get(key) || null,
+        communication: communication.get(String(row.id)) || null,
         assigned_professional_evidence_unavailable: Boolean(text(row.assigned_to)) && (!key || professionalEvidenceUnavailable),
       }, scope);
     });
