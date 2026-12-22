@@ -1,9 +1,9 @@
 import express,{type Request} from "express";
 import jwt from "jsonwebtoken";
-import {createHash} from "node:crypto";
+import {createHash,createPublicKey,randomBytes,randomUUID,verify} from "node:crypto";
 import {access,constants} from "node:fs/promises";
 import {ProductionVoiceInstallAuthority,productionVoiceInstallScopeAllowed,type ProductionVoiceInstallPorts,type VoiceInstallSession,type VoiceInstallEnrollment} from "../services/internalCalls/productionVoiceInstallAuthority";
-import {voiceSessionFromVerifiedLoginClaims,revokeVoiceSessionAfterVerifiedLogout} from "../services/internalCalls/productionVoiceLoginAuthority";
+import {voiceSessionFromVerifiedLoginClaims} from "../services/internalCalls/productionVoiceLoginAuthority";
 import {createProductionVoiceAppleAttestVerifier} from "../services/internalCalls/productionVoiceAppleAttestAdapter";
 import {createPinnedAppleAttestPolicy} from "../services/internalCalls/appleAppAttestTrust";
 import type {AppleAttestPolicy} from "../services/internalCalls/appleAppAttestVerifier";
@@ -42,19 +42,32 @@ async function defaultPolicy(env:NodeJS.ProcessEnv,session:VoiceInstallSession,r
  try{await access(opensslPath,constants.X_OK);}catch{return null;}
  return createPinnedAppleAttestPolicy({appId,allowedValidationCategories:categories,allowedBundleVersions:versions,opensslPath,retainVerifiedReceipt:retain});
 }
-function verified(req:Request,key?:string){
- if(!key||req.headers.origin||Object.keys(req.query||{}).length)return null;
+function verified(req:Request,key?:string,web=false){
+ if(!key||(!web&&req.headers.origin)||Object.keys(req.query||{}).length)return null;
  // Native URLSession path only; no browser origin or duplicate Authorization.
  const count=req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()==="authorization").length;
  const token=typeof req.headers.authorization==="string"?req.headers.authorization.match(/^Bearer ([^\s]+)$/i)?.[1]:null;
  if(count!==1||!token||token.length>8192)return null;
  try{
   const claims=jwt.verify(token,key,{algorithms:["HS256"]}),session=voiceSessionFromVerifiedLoginClaims(claims);
-  if(!session||session.installationId!==req.params.installationId)return null;
+  if(!session||(!web&&session.installationId!==req.params.installationId))return null;
   if(req.headers["x-oyi-estate-id"]!==undefined&&req.headers["x-oyi-estate-id"]!==session.estateId||
      req.headers["x-oyi-home-id"]!==undefined&&req.headers["x-oyi-home-id"]!==session.homeId)return null;
   return {claims,session};
  }catch{return null;}
+}
+const bridgeGate=(env:NodeJS.ProcessEnv)=>configGate(env)&&env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED==="true";
+const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
+const canonical=(v:unknown,len?:number)=>typeof v==="string"&&B64.test(v)&&v.length<=160&&Buffer.from(v,"base64url").toString("base64url")===v&&(len===undefined||Buffer.from(v,"base64url").length===len);
+function publicKey(spki:unknown){
+ if(!canonical(spki))return null;
+ try{const der=Buffer.from(spki as string,"base64url"),key=createPublicKey({key:der,format:"der",type:"spki"});
+  return key.asymmetricKeyType==="ec"&&key.asymmetricKeyDetails?.namedCurve==="prime256v1"&&Buffer.from(key.export({format:"der",type:"spki"})).equals(der)?{key,digest:SHA(der)}:null;
+ }catch{return null;}
+}
+function proof(spki:unknown,signature:unknown,transcript:string){
+ const k=publicKey(spki);
+ try{return k&&canonical(signature)&&verify("sha256",Buffer.from(transcript),{key:k.key,dsaEncoding:"der"},Buffer.from(signature as string,"base64url"))?k:null;}catch{return null;}
 }
 /** Mount ahead of generic HTTP body logging. No caller-supplied context, raw
  * token response, push delivery or call-ready marker. Default-off and exact
@@ -85,10 +98,54 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
      protectToken:(s,digest,token)=>sealer.seal("apns-production-token",s,digest,token)
    });
  }
+ async function rpc(name:string,args:Record<string,unknown>){const r=await deps.rpc(name,args);return r.error?null:r.data;}
+ async function native(req:Request,action:string){
+   if(!bridgeGate(deps.env)||req.headers.origin||Object.keys(req.query||{}).length)return null;
+   for(const header of ["authorization","x-oyi-voice-nonce","x-oyi-voice-signature"]){if(req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()===header).length!==1)return null;}
+   const credential=String(req.headers.authorization||"").match(/^OyiVoice ([A-Za-z0-9_-]+)$/)?.[1],nonce=req.headers["x-oyi-voice-nonce"],signature=req.headers["x-oyi-voice-signature"];
+   if(!canonical(credential,32)||!canonical(nonce,32)||!ID.test(String(req.params.installationId)))return null;
+   const d=digest(credential!),record=await rpc("read_production_voice_native_credential",{d,installation:req.params.installationId}) as {permitId:string;spki:string;keyDigest:string;session:VoiceInstallSession}|null;
+   if(!record||!record.session||!ID.test(record.permitId)||!productionVoiceInstallScopeAllowed(record.session,deps.env,Date.now())||
+    record.session.installationId!==req.params.installationId||req.headers["x-oyi-estate-id"]!==undefined&&req.headers["x-oyi-estate-id"]!==record.session.estateId||
+    req.headers["x-oyi-home-id"]!==undefined&&req.headers["x-oyi-home-id"]!==record.session.homeId)return null;
+   const k=proof(record.spki,signature,["oyi-production-voice-enrollment-request-v1",credential,record.session.installationId,action,nonce].join("\n"));
+   if(!k||k.digest!==record.keyDigest)return null;
+   if(await rpc("consume_production_voice_native_nonce",{p:record.session,i:record.permitId,d,n:digest(nonce as string)})!==true)return null;
+   return {session:record.session,keyDigest:k.digest};
+ }
+ async function authorized(req:Request,action:string){
+   if(deps.env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED==="true")return native(req,action);
+   const a=verified(req,deps.appJwtKey);return a?{session:a.session,claims:a.claims,keyDigest:null}:null;
+ }
+ router.post("/permit",async(req,res)=>{
+   try{
+    if(!bridgeGate(deps.env))return res.status(404).json({error:"not_available"});
+    const a=req.headers.origin==="capacitor://localhost"?verified(req,deps.appJwtKey,true):null;if(!a)return res.status(401).json({error:"not_authorized"});
+    const b=req.body;if(!exact(b,["v","installationId","nonce","publicKeySpki"])||b.v!==1||b.installationId!==a.session.installationId||!canonical(b.nonce,32))return res.status(400).json({error:"invalid_request"});
+    const k=publicKey(b.publicKeySpki);if(!k)return res.status(400).json({error:"invalid_request"});
+    if(!productionVoiceInstallScopeAllowed(a.session,deps.env,Date.now())||!await build(a.session))return res.status(404).json({error:"not_available"});
+    const permitId=randomUUID(),permit=randomBytes(32).toString("base64url");
+    const expiresAt=await rpc("issue_production_voice_native_permit",{p:a.session,i:permitId,d:digest(permit),n:digest(b.nonce as string),k:k.digest,spki:b.publicKeySpki});
+    return typeof expiresAt==="string"?res.json({permitId,permit,expiresAt}):res.status(409).json({error:"permit_not_available"});
+   }catch{return res.status(503).json({error:"not_available"});}
+ });
+ router.post("/permit/consume",async(req,res)=>{
+   try{
+    if(!bridgeGate(deps.env))return res.status(404).json({error:"not_available"});
+    const b=req.body;if(req.headers.origin||req.headers.authorization||Object.keys(req.query||{}).length||!exact(b,["permitId","permit","installationId","nonce","signature"])||!string(b.permitId,36,ID)||!string(b.installationId,36,ID)||!canonical(b.permit,32)||!canonical(b.nonce,32))return res.status(400).json({error:"invalid_request"});
+    const args={i:b.permitId,d:digest(b.permit as string),n:digest(b.nonce as string)};
+    const r=await rpc("read_production_voice_native_permit",{...args,installation:b.installationId}) as {spki:string;keyDigest:string;session:VoiceInstallSession}|null;
+    if(!r||r.session.installationId!==b.installationId||!productionVoiceInstallScopeAllowed(r.session,deps.env,Date.now()))return res.status(409).json({error:"permit_not_available"});
+    const k=proof(r.spki,b.signature,["oyi-production-voice-permit-consume-v1",b.permitId,b.permit,b.installationId,b.nonce,r.keyDigest].join("\n"));
+    if(!k||k.digest!==r.keyDigest)return res.status(409).json({error:"permit_not_available"});
+    const credential=randomBytes(32).toString("base64url"),expiresAt=await rpc("consume_production_voice_native_permit",{p:r.session,...args,k:k.digest,credential:digest(credential)});
+    return typeof expiresAt==="string"?res.json({credential,scope:r.session,expiresAt}):res.status(409).json({error:"permit_not_available"});
+   }catch{return res.status(503).json({error:"not_available"});}
+ });
  router.post("/installations/:installationId/challenge",async(req,res)=>{
    try{
      if(!configGate(deps.env))return res.status(404).json({error:"not_available"});
-     const a=verified(req,deps.appJwtKey);if(!a)return res.status(401).json({error:"not_authorized"});
+     const a=await authorized(req,"challenge");if(!a)return res.status(401).json({error:"not_authorized"});
      if(!exact(req.body||{},[]))return res.status(400).json({error:"invalid_request"});
      if(!productionVoiceInstallScopeAllowed(a.session,deps.env,Date.now()))return res.status(404).json({error:"not_available"});
      const authority=await build(a.session);if(!authority)return res.status(503).json({error:"not_available"});
@@ -98,8 +155,8 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
  router.post("/installations/:installationId/register",async(req,res)=>{
    try{
      if(!configGate(deps.env))return res.status(404).json({error:"not_available"});
-     const a=verified(req,deps.appJwtKey);if(!a)return res.status(401).json({error:"not_authorized"});
-     if(!enrollment(req.body))return res.status(400).json({error:"invalid_request"});
+     const a=await authorized(req,"register");if(!a)return res.status(401).json({error:"not_authorized"});
+     if(!enrollment(req.body)||a.keyDigest&&publicKey(req.body.publicKeySpki)?.digest!==a.keyDigest)return res.status(400).json({error:"invalid_request"});
      if(!productionVoiceInstallScopeAllowed(a.session,deps.env,Date.now()))return res.status(404).json({error:"not_available"});
      const authority=await build(a.session);if(!authority)return res.status(503).json({error:"not_available"});
      const r=await authority.register(a.session,req.body);
@@ -110,10 +167,10 @@ export function createProductionVoiceEnrollmentRouter(deps:Dependencies){
  // but only the signed JWT's exact generation/installation is authorized.
  router.post("/installations/:installationId/revoke",async(req,res)=>{
    try{
-     const a=verified(req,deps.appJwtKey);if(!a)return res.status(401).json({error:"not_authorized"});
+     const a=await authorized(req,"revoke");if(!a)return res.status(401).json({error:"not_authorized"});
      if(!exact(req.body||{},[]))return res.status(400).json({error:"invalid_request"});
-     const r=await revokeVoiceSessionAfterVerifiedLogout(a.claims,deps.rpc);
-     return r.ok?res.json({revoked:true}):res.status(503).json({error:"not_available"});
+     const revoked=await rpc("revoke_production_voice_session",{p:a.session});
+     return revoked===true?res.json({revoked:true}):res.status(503).json({error:"not_available"});
    }catch{return res.status(503).json({error:"not_available"});}
  });
  // Do not invoke generic error logger with enrollment body raw details.

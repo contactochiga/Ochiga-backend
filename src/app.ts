@@ -102,6 +102,13 @@ const privateNativePermitCors = cors(privateNativePermitCorsOptions);
 
 app.use((req, res, next) => {
   const origin=req.get("origin");
+  if(req.path.startsWith("/auth/voice/production/")&&origin){
+    if(process.env.OYI_PRODUCTION_VOICE_NATIVE_PERMIT_ENABLED==="true"&&req.path==="/auth/voice/production/permit"&&origin==="capacitor://localhost"&&["POST","OPTIONS"].includes(req.method)){
+      return cors({origin:"capacitor://localhost",methods:["POST","OPTIONS"],allowedHeaders:["Authorization","Content-Type","X-Oyi-Estate-Id","X-Oyi-Home-Id"],credentials:false,maxAge:0})(req,res,next);
+    }
+    return res.sendStatus(403);
+  }
+
   if (isPrivateNativePermitCors(Boolean(nativeVoiceHttp), req.path, req.method, origin)) {
     return privateNativePermitCors(req, res, next);
   }
