@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+process.env.SUPABASE_URL="https://fixture.supabase.co";
+process.env.SUPABASE_SERVICE_ROLE_KEY="isolated-fixture-key";
 delete process.env.OYI_WORKFLOW_MEMORY_REPOSITORY;
 delete process.env.OYI_ACTION_MEMORY_REPOSITORY;
 const {parseSemanticFrame}=await import("../dist/oyi-core/interpretation/SemanticFrameParser.js");
@@ -25,12 +28,14 @@ class Query{
  constructor(table){this.table=table;this.filters=[];this.patch=null;this.payload=null;}
  select(){return this;} eq(k,v){this.filters.push([k,v]);return this;} order(){return this;} limit(){return this;} in(k,v){this.filters.push([k,v]);return this;} is(k,v){return this.eq(k,v);}
  upsert(p){this.payload=structuredClone(p);return this;}
- update(p){this.patch=p;return this;} insert(p){if(this.table==="maintenance_requests"){this.newRow=structuredClone(p);return this;}return Promise.resolve({data:null,error:null});}
+ update(p){this.patch=p;return this;} insert(p){if(this.table==="maintenance_requests"){this.newRow=structuredClone(p);return this;}if(this.table==="maintenance_request_timeline"){(db[this.table]||=[]).push({id:randomUUID(),created_at:new Date().toISOString(),...structuredClone(p)});}return Promise.resolve({data:null,error:null});}
  async single(){if(this.newRow){if(db.maintenance_requests.some(r=>r.id===this.newRow.id))return {data:null,error:{message:"duplicate key"}};db.maintenance_requests.push(this.newRow);writes++;return {data:structuredClone(this.newRow),error:null};}return this.maybeSingle();}
- async run(){if(this.payload){const list=db[this.table]||=([]);const key=this.table==="maintenance_request_timeline"?"id":this.payload.action_id?"action_id":"workflow_id";const index=list.findIndex(r=>r[key]===this.payload[key]);if(index>=0)list[index]=this.payload;else list.push(this.payload);return {data:[structuredClone(this.payload)],error:null};}const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v));if(this.patch){if(this.table==="maintenance_requests")writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data:structuredClone(data),error:null};}
+ async run(){if(this.payload){const list=db[this.table]||=([]);const key=this.table==="maintenance_request_timeline"?"id":this.payload.action_id?"action_id":"workflow_id";const index=list.findIndex(r=>r[key]===this.payload[key]);if(index>=0)list[index]=this.payload;else list.push(this.payload);return {data:[structuredClone(this.payload)],error:null};}const data=(db[this.table]||[]).filter(r=>this.filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):v===null?r[k]==null:r[k]===v));if(this.patch){if(this.table==="maintenance_requests")writes+=data.length;for(const r of data)Object.assign(r,this.patch);}return {data:structuredClone(data),error:null};}
  then(a,b){return this.run().then(a,b);} async maybeSingle(){const r=await this.run();return {data:r.data[0]||null,error:null};}
 }
 supabaseAdmin.from=t=>new Query(t);
+const {NotificationService}=await import("../dist/services/NotificationService.js");
+NotificationService.sendToUser=async()=>({ok:true});
 const actor={id:"resident",role:"resident",permissions:["support.read"]};
 const oisContext={actor_id:"resident",estate_id:"estate",home_id:"home",surface:"consumer"};
 const context={actor,oisContext,input:{surface:"consumer",message:prompt},resolvedTurn:{thread_id:"thread",request_id:"request",actor,context:oisContext,domain:"maintenance",operation:"maintenance.appointment.confirm",semantic_frame:parseSemanticFrame(prompt),authority:{allowed:true},target:null}};
@@ -186,5 +191,78 @@ assert.equal(continuedAction.requested_state.description,"The kitchen sink is cl
 assert.equal(writes,beforeCreate+1);
 assert.equal((await new MaintenanceAppointmentAdapter(reply).execute(continuedAction)).status,"provider_rejected");
 assert.equal((await workflowService.get(pending.workflow_id)).status,"awaiting_approval");
-console.log("Maintenance conversational execution regression passed");
+// One synthetic job from governed conversational submit through the exact
+// live card, real Facility transition controller and governed resident review.
+const uid=n=>"b1200000-0000-4000-8000-"+String(n).padStart(12,"0");
+const [est,hh,rr,mm,tt,tt2,otherHome,foreignEstate]=[1,2,3,4,5,6,7,8].map(uid);
+db.homes.push({id:hh,estate_id:est},{id:otherHome,estate_id:est});
+db.home_memberships.push({id:uid(20),home_id:hh,user_id:rr,status:"active"},{id:uid(21),home_id:otherHome,user_id:rr,status:"active"});
+db.rooms.push({id:uid(22),name:"Kitchen",estate_id:est,home_id:hh});
+for(const [id,role] of [[mm,"manager"],[tt,"maintenance_operator"],[tt2,"maintenance_operator"]]){
+  db.estate_memberships.push({estate_id:est,user_id:id,role,status:"active"});
+  db.users.push({id,account_status:"active",full_name:"Fixture "+id.slice(-2)});
+}
+db.users.push({id:rr,account_status:"active"});
+const residentActor={id:rr,role:"resident",permissions:["support.read"]};
+const residentContext={actor_id:rr,estate_id:est,home_id:hh,surface:"consumer",role:"resident",permissions:["support.read"]};
+const facilityActor={id:mm,role:"manager",permissions:["support.read","support.assign"]};
+const facilityContext={actor_id:mm,estate_id:est,home_id:null,surface:"facility",role:"manager",permissions:facilityActor.permissions};
+const makeContext=(message,thread,target=null)=>({...createContext,actor:residentActor,oisContext:residentContext,input:{surface:"consumer",message,thread_id:thread},resolvedTurn:{...createContext.resolvedTurn,thread_id:thread,request_id:thread,actor:residentActor,context:residentContext,operation:parseSemanticFrame(message).operation,semantic_frame:parseSemanticFrame(message),target}});
+const submit=makeContext("Report a maintenance issue. The kitchen sink leaks and requires a plumber.","lifecycle-create");
+const submission=await capability.createDraft(submit);assert.equal(submission.status,"awaiting_confirmation");
+const submissionAction=await actionService.get(submission.metadata.action_id);
+const freshId=submissionAction.target.canonical_id;
+const {readExactMaintenanceCard}=await import("../dist/oyi-core/domains/maintenance/maintenanceCardHydration.js");
+const read=(c=residentContext)=>readExactMaintenanceCard({requestId:freshId,actorId:c.actor_id,context:c});
+assert.equal((await read()).status,404,"draft not readable");
+const submitResult=await actionService.executeWithAdapter(await actionService.approve(submissionAction,rr),new MaintenanceAppointmentAdapter(submit));assert.equal(submitResult.status,"confirmed");
+const {updateMaintenance}=await import("../dist/controllers/maintenance.controller.js");
+const patch=async(body)=>{
+ const res={statusCode:200,body:null,status(code){this.statusCode=code;return this;},json(data){this.body=data;return this;}};
+ await updateMaintenance({user:facilityActor,oisContext:facilityContext,params:{id:freshId},query:{},body},res);return res;
+};
+const card=async(status,context=residentContext)=>{
+ const r=await read(context);assert.equal(r.status,200,JSON.stringify(r));
+ assert.equal(r.body.card.request_id,freshId);assert.equal(r.body.card.estate_id,est);assert.equal(r.body.card.home_id,hh);
+ assert.equal(r.body.card.status,status);return r.body;
+};
+assert.equal((await card("open")).card.contact_state,"unassigned");
+const worker=(id)=>({...facilityContext,actor_id:id,role:"maintenance_operator"});
+assert.equal((await read(worker(tt))).status,404);
+assert.equal((await read({...residentContext,home_id:otherHome})).status,404);
+assert.equal((await read({...facilityContext,estate_id:foreignEstate})).status,404);
+assert.equal((await readExactMaintenanceCard({requestId:freshId,actorId:rr,context:residentContext,deniedPermissions:["support.read"]})).status,404);
+assert.equal((await patch({status:"assigned",assigned_to:tt})).statusCode,200);
+assert.equal((await card("assigned",worker(tt))).card.contact.id,tt);
+assert.equal((await patch({status:"accepted"})).statusCode,200);
+const acceptedCard=await card("accepted");assert.ok(acceptedCard.card.lifecycle.accepted_at);
+const window={scheduled_at:new Date(Date.now()+3600000).toISOString(),scheduled_end_at:new Date(Date.now()+7200000).toISOString()};
+assert.equal((await patch(window)).statusCode,200);
+assert.equal((await card("accepted")).card.appointment.status,"proposed");
+const visit=makeContext("Confirm my maintenance appointment for the kitchen sink","visit",{object_type:"maintenance_request",canonical_id:freshId});
+const visitDraft=await capability.createDraft(visit);assert.equal(visitDraft.status,"awaiting_confirmation",JSON.stringify(visitDraft));
+const visitAction=await actionService.get(visitDraft.metadata.action_id);
+const visitResult=await actionService.executeWithAdapter(await actionService.approve(visitAction,rr),new MaintenanceAppointmentAdapter(visit));assert.equal(visitResult.status,"confirmed");
+const confirmedVisit=await card("accepted");assert.equal(confirmedVisit.card.appointment.status,"confirmed");
+assert.equal((await patch({status:"in_progress",expected_updated_at:"2025-01-01T00:00:00.000Z"})).statusCode,409);
+assert.equal((await patch({status:"in_progress"})).statusCode,200);
+await card("in_progress");
+assert.equal((await patch({assigned_to:tt2})).statusCode,200);
+assert.equal((await read(worker(tt))).status,404);
+assert.equal((await card("in_progress",worker(tt2))).card.contact.id,tt2);
+assert.equal((await patch({status:"completed",completion_summary:"Fixture job completed"})).statusCode,200);
+const completedCard=await card("completed");assert.equal(completedCard.card.communication.message,false);assert.ok(completedCard.card.lifecycle.completed_at);
+assert.equal((await patch({status:"closed"})).statusCode,409);
+const review=makeContext("Verify completed maintenance request for the kitchen sink","review",{object_type:"maintenance_request",canonical_id:freshId});
+const reviewDraft=await capability.createDraft(review);assert.equal(reviewDraft.status,"awaiting_confirmation",JSON.stringify(reviewDraft));
+const reviewAction=await actionService.get(reviewDraft.metadata.action_id);
+const result=await actionService.executeWithAdapter(await actionService.approve(reviewAction,rr),new MaintenanceAppointmentAdapter(review));assert.equal(result.status,"confirmed");
+assert.ok((await card("verified")).card.lifecycle.verified_at);
+assert.equal((await patch({status:"closed"})).statusCode,200);
+const closedCard=await card("closed");assert.ok(closedCard.card.lifecycle.closed_at);
+assert.ok(closedCard.items.some(x=>x.action==="created"));assert.ok(closedCard.items.some(x=>x.to_status==="in_progress"));assert.ok(closedCard.items.some(x=>x.action==="appointment_confirmed"));assert.ok(closedCard.items.some(x=>x.action==="resident_verified"));
+assert.ok(closedCard.items.every(x=>!("note" in x)&&!("metadata" in x)&&!("actor_id" in x)));
+db.home_memberships.find(m=>m.user_id===rr&&m.home_id===hh).status="inactive";
+assert.equal((await read()).status,404);
+console.log("Maintenance conversational execution + exact live card lifecycle regression passed");
 process.exit(0);

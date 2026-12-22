@@ -23,5 +23,6 @@ export function buildMaintenanceResponseCard(fact:IntelligenceFact|null|undefine
  const appointmentState=closed?"closed":v.appointment_status==="rescheduling_requested"?"rescheduling_requested":v.appointment_status==="cancelled"?"cancelled":valid&&v.appointment_status==="confirmed"?"confirmed":valid&&v.appointment_status==="proposed"?"proposed":"not_recorded";
  const appointment=appointmentState==="confirmed"||appointmentState==="proposed"?{status:appointmentState,starts_at:start,ends_at:end}:null;
  const c=asRecord(v.communication),message=!!contact&&!closed&&c.can_message===true;
- return {type:"maintenance_request",version:1,request_id:id,estate_id:estate,home_id:home,title,status,priority:label(v.priority,40),observed_at:observed,contact,contact_state:contact?"verified":v.assigned_to?"unverified":"unassigned",appointment,appointment_state:appointmentState,communication:{message,call:message&&c.can_call===true}};
+ return {type:"maintenance_request",version:1,request_id:id,estate_id:estate,home_id:home,title,status,priority:label(v.priority,40),observed_at:observed,updated_at:date(v.updated_at),
+   lifecycle:{created_at:date(v.created_at),accepted_at:date(v.accepted_at),completed_at:date(v.completed_at),verified_at:date(v.verified_at),closed_at:date(v.closed_at),cancelled_at:date(v.cancelled_at)},contact,contact_state:contact?"verified":v.assigned_to?"unverified":"unassigned",appointment,appointment_state:appointmentState,communication:{message,call:message&&c.can_call===true}};
 }
