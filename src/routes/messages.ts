@@ -1,6 +1,6 @@
 import { hasPermission } from "../core/foundation/permissions";
 import { hasActiveMaintenanceAuthority } from "../services/maintenanceAuthority";
-import { jobMessageEnabled } from "../services/maintenanceCommunicationActions";
+import { jobMessageEnabled, jobTextProductionReadEnabled } from "../services/maintenanceCommunicationActions";
 import { maintenanceCommunicationPilot } from "../services/maintenanceCommunicationPilot";
 import type { RequestHandler } from "express";
 import { Router } from "express";
@@ -33,8 +33,9 @@ function requireMessagesOrAssignedMaintenance(permission:"community.read"|"commu
     const pilot=maintenanceCommunicationPilot();
     const home=String(req.oisContext?.home_id||"");
     const actor=String(req.user?.id||"");
-    if(!jobMessageEnabled()||!pilot||req.oisContext?.surface!=="facility"||estate!==pilot.estate||
-       (home&&home!==pilot.home)||actor!==pilot.technician||
+    const production=jobTextProductionReadEnabled()&&(permission==="community.read"||jobMessageEnabled());
+    if((!production&&(!jobMessageEnabled()||!pilot||estate!==pilot.estate||
+       (home&&home!==pilot.home)||actor!==pilot.technician))||req.oisContext?.surface!=="facility"||
        !hasPermission(req.user,"support.read"))return normal(req,res,next);
     try{
       if(!await hasActiveMaintenanceAuthority(estate,actor))return normal(req,res,next);

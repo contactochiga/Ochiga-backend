@@ -5,6 +5,9 @@ const require=createRequire(import.meta.url);
 const express=require("express");
 const {PGlite}=await import(process.env.PGLITE_MODULE||"@electric-sql/pglite");
 const db=new PGlite();
+const production=process.argv.includes("--production-text");
+delete process.env.OYI_MAINTENANCE_COMMUNICATION_PRODUCTION_TEXT_ENABLED;
+delete process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT;
 const id=n=>`8aefd458-8096-407a-a89c-${String(n).padStart(12,"0")}`;
 const [job,estate,home,resident,tech,replacement,intruder,direct]=[1,2,3,4,5,6,7,8].map(id);
 const key=s=>{assert.match(s,/^[a-z_][a-z_0-9]*$/);return '"'+s+'"';};
@@ -72,7 +75,7 @@ const identity={
   intruder:{id:intruder,username:"Test outsider",permissions:["support.read"]},
 };
 const testAuth=(req,res,next)=>{const name=req.header("x-smoke-seat");req.user=identity[name];req.testSeat=name;if(!req.user)return res.sendStatus(401);next();};
-const scope=(req,_res,next)=>{req.oisContext={estate_id:estate,home_id:req.testSeat==="resident"?home:null,
+const scope=(req,_res,next)=>{req.oisContext={estate_id:estate,home_id:req.testSeat==="resident"?(req.header("x-smoke-home")||home):null,
   surface:req.testSeat==="resident"?"consumer":"facility"};next();};
 const permit=p=>(req,res,next)=>req.user.permissions.includes(p)?next():res.sendStatus(403);
 stub("../dist/middleware/auth.js",{requireAuth:testAuth,requirePermission:permit});
@@ -118,10 +121,10 @@ try{
   await db.exec("set role service_role");
   server=app.listen(0,"127.0.0.1");
   await new Promise((r,j)=>server.once("listening",r).once("error",j));
-  const request=async(seat,path,body)=>{
+  const request=async(seat,path,body,homeOverride)=>{
     const method=body===undefined?"GET":"POST";
     const r=await fetch("http://127.0.0.1:"+server.address().port+path,{method,
-      headers:{"x-smoke-seat":seat,"content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
+      headers:{"x-smoke-seat":seat,"content-type":"application/json",...(homeOverride?{"x-smoke-home":homeOverride}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
     return {status:r.status,body:await r.json().catch(()=>null)};
   };
   const base="/maintenance/"+job+"/communication/thread";
@@ -132,8 +135,12 @@ try{
   process.env.OYI_MAINTENANCE_COMMUNICATION_MESSAGE_ENABLED="true";
   process.env.OYI_MAINTENANCE_COMMUNICATION_READ_ENABLED="true";
 const pilotFor=(seat,from=Date.now()-60000,to=Date.now()+60000)=>[estate,home,job,resident,seat,new Date(from).toISOString(),new Date(to).toISOString()].join(",");
-process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(tech);
+if(production){
+    await expect(request("resident",base,{}),404);
+    process.env.OYI_MAINTENANCE_COMMUNICATION_PRODUCTION_TEXT_ENABLED="true";
+  }else process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(tech);
   await expect(request("resident",base,{}),409);
+  await expect(request("resident",base,{},id(90)),404);
   await expect(request("intruder",staff+"accept",{}),404);
   await db.query("update maintenance_requests set assigned_to=$2 where id=$1",[job,"Old Technician Display Name"]);
   await expect(request("technician",staff+"accept",{}),404);
@@ -162,17 +169,33 @@ process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(tech);
   await expect(send("resident","Do not deliver this to the former technician."),409);
   await expect(send("technician","Former technician cannot send."),409);
   assert.equal((await expect(request("resident","/messages/inbox"),200)).threads.find(t=>t.id===a).context.contact_state,"history_only");
-  await expect(request("replacement",staff+"accept",{}),404);
-  await expect(request("resident",base,{}),404);
-  // An independent, explicitly authorized test window is required for a new technician.
-  process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(replacement);
+  if(production){
+    await expect(request("resident",base,{}),409);
+    await expect(request("intruder",staff+"accept",{}),404);
+    assert.equal((await expect(request("technician","/messages/inbox"),200)).threads.find(t=>t.id===a).context.contact_state,"history_only");
+    await expect(request("resident",threadURL,undefined,id(90)),403);
+  }else{
+    await expect(request("replacement",staff+"accept",{}),404);
+    await expect(request("resident",base,{}),404);
+    // An independent, explicitly authorized test window is required for a new technician.
+    process.env.OYI_MAINTENANCE_COMMUNICATION_PILOT=pilotFor(replacement);
+  }
   await expect(request("replacement",staff+"accept",{}),200);
   const next=(await expect(request("resident",base,{}),200)).thread_id;
   assert.notEqual(next,a);
   await expect(send("replacement","Cannot reach the old thread."),403);
+  if(production){
+    const projection=await require("../dist/services/maintenanceCommunicationActions.js").projectMaintenanceCommunication([{id:job,estate_id:estate,home_id:home,resident_id:resident,assigned_to:replacement,status:"accepted"}],resident,estate,"consumer");
+    assert.deepEqual(projection.get(job),{can_accept:false,can_message:true,can_call:false});
+  }
   await expect(request("replacement","/messages/thread/"+next+"/messages",{body:"I am the new assigned technician."}),200);
   assert.deepEqual(alerts.at(-1),{receiver:resident,thread:next});
   assert.equal(alerts.length,3);
+  if(production){
+    await db.query("update maintenance_requests set status='completed' where id=$1",[job]);
+    await expect(request("resident","/messages/thread/"+next+"/messages",{body:"Not after completion."}),409);
+    assert.equal((await expect(request("resident","/messages/inbox"),200)).threads.find(t=>t.id===next).context.contact_state,"history_only");
+  }
   assert.equal((await db.query("select count(*)::int as n from dm_messages")).rows[0].n,3);
   console.log("Combined job messaging: real Express message routes + local Postgres migrations; exact participants, two-way text, inbox history and reassignment passed.");
 }finally{
