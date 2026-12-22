@@ -40,7 +40,8 @@ function bounded<T>(operation: () => Promise<T>): Promise<T | null> {
 function sameGrant(left: VerifiedThreadVoice, right: VerifiedThreadVoice | null) {
   return Boolean(right && left.threadId === right.threadId && left.pair.estateId === right.pair.estateId &&
     left.pair.homeId === right.pair.homeId && left.pair.facilityActorId === right.pair.facilityActorId &&
-    left.pair.residentActorId === right.pair.residentActorId);
+    left.pair.residentActorId === right.pair.residentActorId &&
+    left.maintenance?.requestId === right.maintenance?.requestId && left.maintenance?.assignmentId === right.maintenance?.assignmentId);
 }
 
 /**

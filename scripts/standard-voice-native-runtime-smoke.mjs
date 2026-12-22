@@ -10,13 +10,15 @@ const env={NODE_ENV:"production",OYI_NATIVE_VOIP_SANDBOX_ENABLED:"true",OYI_VERI
   OYI_VERIFIED_THREAD_VOICE_DEVICE_CANARY:[threadId,estateId,homeId,mgr,res,new Date(Date.now()+120_000).toISOString()].join(",")};
 const ice={iceServers:[{urls:"turn:fixture.invalid",username:"fixture",credential:"fixture"}],iceTransportPolicy:"relay"};
 let allowed=true,current=true;
-function stack(native=true) {
+const maintenance={requestId:id(15),assignmentId:id(16)};
+let generation=maintenance.assignmentId;
+function stack(native=true,job=false) {
   const seen=[], rows=[];
   const runtime=new ThreadVoiceRuntime({
     authorize:async s=>allowed&&s.threadId===threadId&&s.estateId===estateId&&s.homeId===homeId &&
-      ((s.surface==="facility"&&s.actorId===mgr&&s.peerId===res)||(s.surface==="consumer"&&s.actorId===res&&s.peerId===mgr))?{threadId,pair}:null,
+      ((s.surface==="facility"&&s.actorId===mgr&&s.peerId===res)||(s.surface==="consumer"&&s.actorId===res&&s.peerId===mgr))?{threadId,pair,...(job?{maintenance:{...maintenance,assignmentId:generation}}:{})}:null,
     iceConfig:async()=>ice,publish:(socket,event,body)=>{seen.push({socket,event,body});},
-    persist:async(_,entry)=>{rows.push(entry);return true;}
+    persist:async(grant,entry)=>{rows.push({...entry,maintenance:grant.maintenance});return true;}
   },{...env,OYI_NATIVE_VOIP_SANDBOX_ENABLED:native?"true":"false"});
   const rendezvous=new StandardVoiceNativeRendezvous(env,{verifyInstallation:async()=>current,
     verifyRinging:(...args)=>runtime.verifyNativeRinging(...args)});
@@ -28,7 +30,7 @@ function stack(native=true) {
   return {runtime,rendezvous,device,desk,foreground,start,bind,seen,rows};
 }
 const all=[];
-const track=(native)=>{const s=stack(native);all.push(s);return s;};
+const track=(native,job)=>{const s=stack(native,job);all.push(s);return s;};
 try {
   const disabled=track(false);await disabled.desk();assert.equal(await disabled.start(),null);
   const a=track();assert.equal((await a.desk()).ok,true);
@@ -61,6 +63,18 @@ try {
   c.runtime.disconnect("desk");
   assert.equal(await c.runtime.verifyNativeRinging(gone.scope,gone.callId,gone.expires),false);
 
+  const job=track(true,true);await job.desk();await job.rendezvous.register(job.device,"ab".repeat(32));
+  const work=await job.start();assert.ok(work);
+  const jobWake=await job.rendezvous.issue(work.scope,work.callId,work.expires);assert.ok(jobWake);
+  assert.ok(await job.rendezvous.redeemAndAttach(job.device,work.callId,jobWake.payload.handoff,job.bind));
+  assert.equal((await job.runtime.dispatch("native","accept",{threadId,callId:work.callId})).ok,true);
+  assert.equal((await job.runtime.dispatch("native","hangup",{threadId,callId:work.callId})).ok,true);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(job.rows[0].maintenance,maintenance);
+  const changed=track(true,true);await changed.desk();const stale=await changed.start();assert.ok(stale);
+  generation=id(17);
+  assert.equal(await changed.runtime.verifyNativeRinging(stale.scope,stale.callId,stale.expires),false);
+  generation=maintenance.assignmentId;
   const d=track();await d.desk();const lost=await d.start();
   allowed=false;
   assert.equal(await d.runtime.verifyNativeRinging(lost.scope,lost.callId,lost.expires),false);
