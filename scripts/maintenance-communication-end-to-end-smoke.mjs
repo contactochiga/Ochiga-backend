@@ -82,8 +82,13 @@ stub("../dist/middleware/auth.js",{requireAuth:testAuth,requirePermission:permit
 stub("../dist/middleware/contextResolver.js",{resolveRequestContext:scope});
 stub("../dist/middleware/audit.js",{auditOnSuccess:()=>(_req,_res,next)=>next()});
 const {maintenanceCommunicationAction}=require("../dist/services/maintenanceCommunicationActions.js");
+const {readExactMaintenanceCard}=require("../dist/oyi-core/domains/maintenance/maintenanceCardHydration.js");
 const app=express().use(express.json());
 app.use("/messages",require("../dist/routes/messages.js").default);
+app.get("/oyi/runtime/maintenance/:requestId/card",testAuth,scope,async(req,res)=>{
+ const result=await readExactMaintenanceCard({requestId:req.params.requestId,actorId:req.user.id,context:{...req.oisContext,actor_id:req.user.id,permissions:req.user.permissions}});
+ res.status(result.status).json(result.body);
+});
 app.post("/facility/maintenance/:id/communication/accept",testAuth,scope,permit("support.read"),maintenanceCommunicationAction("accept","facility"));
 app.post("/facility/maintenance/:id/communication/thread",testAuth,scope,permit("support.read"),maintenanceCommunicationAction("thread","facility"));
 app.post("/maintenance/:id/communication/thread",testAuth,scope,permit("support.read"),permit("community.write"),maintenanceCommunicationAction("thread","consumer"));
@@ -91,10 +96,13 @@ let server;
 try{
   await db.exec(`
     create role anon; create role authenticated; create role service_role;
-    create table maintenance_requests(id uuid primary key,estate_id uuid,home_id uuid,resident_id uuid,assigned_to text,status text,title text);
+    create table maintenance_requests(id uuid primary key,estate_id uuid,home_id uuid,resident_id uuid,assigned_to text,status text,title text,
+      room_id uuid,description text,category text,priority text,created_at timestamptz default now(),updated_at timestamptz default now(),
+      scheduled_at timestamptz,scheduled_end_at timestamptz,appointment_status text,accepted_at timestamptz,completed_at timestamptz,verified_at timestamptz,closed_at timestamptz,cancelled_at timestamptz);
+    create table maintenance_request_timeline(id uuid default gen_random_uuid(),maintenance_request_id uuid,estate_id uuid,action text,from_status text,to_status text,created_at timestamptz default now());
     create table homes(id uuid primary key,estate_id uuid);
     create table home_memberships(id uuid default gen_random_uuid(),home_id uuid,user_id uuid,status text,role text);
-    create table estate_memberships(user_id uuid,estate_id uuid,role text,status text);
+    create table estate_memberships(user_id uuid,estate_id uuid,role text,status text,maintenance_specialization text);
     create table users(id uuid primary key,estate_id uuid,home_id uuid,username text,full_name text,role text,account_status text,avatar_url text,profile_image_url text);
     create table dm_threads(id uuid primary key default gen_random_uuid(),estate_id uuid,home_id uuid,kind text,scope text,title text,
       user_a_id uuid,user_b_id uuid,created_by uuid,is_archived boolean default false,last_message_at timestamptz,updated_at timestamptz,
@@ -109,12 +117,12 @@ try{
   `);
   await db.query("insert into homes values($1,$2)",[home,estate]);
   await db.query("insert into home_memberships(home_id,user_id,status,role) values($1,$2,'active','resident')",[home,resident]);
-  await db.query("insert into estate_memberships values($1,$4,'maintenance_operator','active'),($2,$4,'maintenance_operator','active'),($3,$4,'maintenance_operator','active')",[tech,replacement,intruder,estate]);
+  await db.query("insert into estate_memberships(user_id,estate_id,role,status) values($1,$4,'maintenance_operator','active'),($2,$4,'maintenance_operator','active'),($3,$4,'maintenance_operator','active')",[tech,replacement,intruder,estate]);
   for(const [key,x] of Object.entries(identity)){
     await db.query("insert into users(id,estate_id,home_id,username,full_name,role,account_status) values($1,$2,$3,$4,$4,$5,'active')",
       [x.id,estate,key==="resident"?home:null,x.username,key==="resident"?"resident":"maintenance_operator"]);
   }
-  await db.query("insert into maintenance_requests values($1,$2,$3,$4,$5,'accepted','Electrical issue')",[job,estate,home,resident,tech]);
+  await db.query("insert into maintenance_requests(id,estate_id,home_id,resident_id,assigned_to,status,title) values($1,$2,$3,$4,$5,'accepted','Electrical issue')",[job,estate,home,resident,tech]);
   await db.query("insert into dm_threads(id,estate_id,home_id,kind,scope,user_a_id,user_b_id,created_by) values($1,$2,$3,'direct','home',$4,$5,$4)",[direct,estate,home,resident,tech]);
   await db.query("insert into dm_thread_members(thread_id,estate_id,home_id,user_id,role,is_active) values($1,$2,$3,$4,'member',true),($1,$2,$3,$5,'member',true)",[direct,estate,home,resident,tech]);
   for(const m of ["20261221173000_maintenance_communication_binding.sql","20261221174500_maintenance_communication_text_guard.sql"])await db.exec(readFileSync(new URL("../supabase/migrations/"+m,import.meta.url),"utf8"));
@@ -149,6 +157,14 @@ if(production){
   const a=(await expect(request("resident",base,{}),200)).thread_id;
   assert.ok(a);assert.notEqual(a,direct);
   assert.equal((await expect(request("technician",staff+"thread",{}),200)).thread_id,a);
+  if(production){
+    const url="/oyi/runtime/maintenance/"+job+"/card";
+    const r=await expect(request("resident",url),200);
+    assert.equal(r.card.request_id,job);assert.equal(r.card.contact.id,tech);assert.deepEqual(r.card.communication,{message:true,call:false});
+    assert.equal((await expect(request("technician",url),200)).card.contact.id,tech);
+    await expect(request("intruder",url),404);
+    await expect(request("resident",url,undefined,id(90)),404);
+  }
   const threadURL="/messages/thread/"+a+"/messages";
   const send=(seat,text)=>request(seat,threadURL,{body:text});
   await expect(send("resident","The breaker trips when I turn the light on."),200);
@@ -187,6 +203,9 @@ if(production){
   if(production){
     const projection=await require("../dist/services/maintenanceCommunicationActions.js").projectMaintenanceCommunication([{id:job,estate_id:estate,home_id:home,resident_id:resident,assigned_to:replacement,status:"accepted"}],resident,estate,"consumer");
     assert.deepEqual(projection.get(job),{can_accept:false,can_message:true,can_call:false});
+    const url="/oyi/runtime/maintenance/"+job+"/card";
+    await expect(request("technician",url),404);assert.equal((await expect(request("resident",url),200)).card.contact.id,replacement);
+    assert.deepEqual((await expect(request("resident",url),200)).card.communication,{message:true,call:false});
   }
   await expect(request("replacement","/messages/thread/"+next+"/messages",{body:"I am the new assigned technician."}),200);
   assert.deepEqual(alerts.at(-1),{receiver:resident,thread:next});
@@ -204,6 +223,7 @@ if(production){
     await db.query("update home_memberships set status='active' where user_id=$1",[resident]);
     await db.query("update maintenance_requests set status='completed' where id=$1",[job]);
     await expect(request("resident","/messages/thread/"+next+"/messages",{body:"Not after completion."}),409);
+    assert.deepEqual((await expect(request("resident","/oyi/runtime/maintenance/"+job+"/card"),200)).card.communication,{message:false,call:false});
     assert.equal((await expect(request("resident","/messages/inbox"),200)).threads.find(t=>t.id===next).context.contact_state,"history_only");
   }
   assert.equal((await db.query("select count(*)::int as n from dm_messages")).rows[0].n,3);

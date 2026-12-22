@@ -110,6 +110,11 @@ function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<type
       scheduled_end_at: row.scheduled_end_at || null,
       created_at: row.created_at || null,
       updated_at: row.updated_at || null,
+      accepted_at: row.accepted_at || null,
+      completed_at: row.completed_at || null,
+      verified_at: row.verified_at || null,
+      closed_at: row.closed_at || null,
+      cancelled_at: row.cancelled_at || null,
     },
     previous_value: null,
     occurred_at: text(row.created_at) || null,
@@ -129,6 +134,8 @@ function maintenanceFromRow(row: Record<string, unknown>, scope: ReturnType<type
 // server-side (home_id for the consumer surface, estate_id for facility
 // staff), modelled on wallet/walletEvidence.ts's loadWalletTransactionFacts.
 // Never reads client-supplied `input.relationships` for this capability.
+export const maintenanceFactColumns = "id,estate_id,home_id,room_id,title,description,category,priority,status,assigned_to,resident_id,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status,accepted_at,completed_at,verified_at,closed_at,cancelled_at";
+
 export async function loadMaintenanceRequestFacts(
   input: CanonicalConversationRequest,
   oisContext: OisContext | null | undefined,
@@ -149,7 +156,7 @@ export async function loadMaintenanceRequestFacts(
     // Ownership is enforced below and need not be projected into evidence.
     let query = supabaseAdmin
       .from("maintenance_requests")
-      .select("id,estate_id,home_id,room_id,title,description,category,priority,status,assigned_to,resident_id,created_at,updated_at,scheduled_at,scheduled_end_at,appointment_status")
+      .select(maintenanceFactColumns)
       .order("created_at", { ascending: false })
       .limit(50);
     query = query.eq("estate_id", scope.estate_id);
@@ -158,6 +165,28 @@ export async function loadMaintenanceRequestFacts(
     const { data, error } = await query;
     if (error) throw error;
     const rows = Array.isArray(data) ? data : [];
+    const facts = await projectMaintenanceFacts(rows,scope,oisContext.actor_id,input.surface);
+    logger.info("oyi_maintenance_request_evidence_loaded", {
+      ...diagnosticBase,
+      query_row_count: rows.length,
+      fact_count: facts.length,
+      result_type: facts.length ? "answered" : "empty",
+    });
+    return facts;
+  } catch (error) {
+    logger.warn("conversation_maintenance_request_load_failed", {
+      ...diagnosticBase,
+      query_row_count: 0,
+      fact_count: 1,
+      result_type: "unavailable",
+      error,
+    });
+    return [unavailableMaintenanceFact({ scope, reason: "maintenance_request_query_failed", contract })];
+  }
+}
+
+/** Shared verified projector for both chat evidence and exact card hydration. */
+export async function projectMaintenanceFacts(rows:(Parameters<typeof projectMaintenanceCommunication>[0][number]&Record<string,unknown>)[],scope:ReturnType<typeof currentScope>,actorId:string,surface:unknown):Promise<IntelligenceFact[]> {
     // Old Consumer rows may contain a display label instead of a user UUID.
     // One such row must not invalidate the lookup for every other assignment.
     const assigneeKey = (value: unknown) => {
@@ -185,10 +214,10 @@ export async function loadMaintenanceRequestFacts(
     } catch (error) {
       professionalEvidenceUnavailable = true;
       verified.clear();
-      logger.warn("conversation_maintenance_professional_evidence_load_failed", { ...diagnosticBase, error });
+      logger.warn("conversation_maintenance_professional_evidence_load_failed", { estate_id: scope.estate_id, error });
     }
-    const communication = await projectMaintenanceCommunication(rows,oisContext.actor_id,scope.estate_id,input.surface).catch(()=>new Map());
-    const facts = rows.map((row: any) => {
+    const communication = await projectMaintenanceCommunication(rows,actorId,scope.estate_id!,surface).catch(()=>new Map());
+    return rows.map((row: any) => {
       const key = assigneeKey(row.assigned_to);
       return maintenanceFromRow({
         ...row,
@@ -197,21 +226,4 @@ export async function loadMaintenanceRequestFacts(
         assigned_professional_evidence_unavailable: Boolean(text(row.assigned_to)) && (!key || professionalEvidenceUnavailable),
       }, scope);
     });
-    logger.info("oyi_maintenance_request_evidence_loaded", {
-      ...diagnosticBase,
-      query_row_count: rows.length,
-      fact_count: facts.length,
-      result_type: facts.length ? "answered" : "empty",
-    });
-    return facts;
-  } catch (error) {
-    logger.warn("conversation_maintenance_request_load_failed", {
-      ...diagnosticBase,
-      query_row_count: 0,
-      fact_count: 1,
-      result_type: "unavailable",
-      error,
-    });
-    return [unavailableMaintenanceFact({ scope, reason: "maintenance_request_query_failed", contract })];
-  }
 }

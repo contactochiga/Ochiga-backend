@@ -1,4 +1,5 @@
 import { Router } from "express";
+import {readExactMaintenanceCard} from "../oyi-core/domains/maintenance/maintenanceCardHydration";
 import { projectHomeReadPermissions } from "../oyi-core/capabilities/readPermissionPolicy";
 import { listActiveAwareness } from "../oyi-core/read/canonicalAwarenessReadService";
 import { readHomeRoutineSuggestions } from "../oyi-core/read/homeRoutineSuggestionService";
@@ -219,6 +220,14 @@ router.post("/runtime/outbox/process", requireAuth, resolveRequestContext, async
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || "Unable to process Oyi delivery outbox" });
   }
+});
+
+// Scoped read only: no model turn, workflow, notification or mutation.
+router.get("/runtime/maintenance/:requestId/card",requireAuth,resolveRequestContext,async (req,res)=>{
+  res.set("Cache-Control","private, no-store");
+  const result=await readExactMaintenanceCard({requestId:String(req.params.requestId||""),actorId:String(req.user?.id||""),
+    context:req.oisContext,deniedPermissions:req.user?.household_denied_permissions});
+  return res.status(result.status).json(result.body);
 });
 
 router.post("/runtime/conversation", requireAuth, resolveRequestContext, async (req, res) => {

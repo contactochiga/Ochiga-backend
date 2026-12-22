@@ -1,3 +1,4 @@
+import {readExactMaintenanceCard} from "../domains/maintenance/maintenanceCardHydration";
 import { buildFacilityEventRulePauseCapability, FacilityEventRulePauseAdapter, facilityEventRulePauseKey, facilityEventRulePauseName } from "../capabilities/FacilityEventRulePauseCapability";
 import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
 import { facilityAutomationApprovalsIntent } from "../interpretation/facilityAutomationApprovalsIntent";
@@ -438,10 +439,17 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   const target = executed.target.label || "the selected device";
   const expressionDomain = community ? "community" : visitor ? "visitor" : scene ? "scene" : automation ? "automation" : message ? "message" : notification ? "notification" : maintenance ? "maintenance" : null;
   const answer = expressionDomain ? governedOutcomeExpression(expressionDomain, executed.requested_operation, target, executed.status, executed.safe_error?.message) : deviceOutcomeExpression(target, executed.status, executed.safe_error?.message, Boolean(executed.provider_accepted_at));
+  // A verified maintenance mutation may now show the same exact live card
+  // as ordinary reads. Never use an action draft as evidence of a job.
+  const hydrated=maintenance&&executed.status==="confirmed"&&context.actor?.id
+    ? await readExactMaintenanceCard({requestId:executed.target.canonical_id,actorId:context.actor.id,context:context.oisContext,deniedPermissions:context.actor.household_denied_permissions})
+    : null;
+  const maintenanceCard=hydrated?.status===200&&"card" in hydrated.body?hydrated.body.card:null;
   return {
     status: executed.status === "confirmed" || executed.status === "unobservable" ? "answered" : "unavailable",
     answer,
-    presentation_policy: { primary: "execution", allowed_supporting_blocks: ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: "none", auto_navigation: false },
+    ...(maintenanceCard ? {blocks:[maintenanceCard]} : {}),
+    presentation_policy: { primary: maintenanceCard ? "detail" : "execution", allowed_supporting_blocks: maintenanceCard ? ["text","maintenance_request"] : ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: maintenanceCard ? "current_state_snapshot" : "none", auto_navigation: false },
     metadata: { workflow_id: terminalWorkflow.workflow_id, workflow_status: terminalWorkflow.status, action_id: executed.action_id, action_status: executed.status, action: { action_id: executed.action_id, status: executed.status, requested_operation: executed.requested_operation, requested_state: typeof executed.requested_state === "boolean" ? executed.requested_state : null, target: { label: executed.target.label } } },
   };
 }
