@@ -1,3 +1,4 @@
+import { isVisitorObjectType, isExplicitVisitorList, parseVisitorReadTarget } from "./visitorReadTarget";
 import { supabaseAdmin } from "../../../supabase/supabaseClient";
 import { logger } from "../../../observability/logger";
 import type { OisContext } from "../../../types/oisContext";
@@ -141,7 +142,7 @@ export async function loadVisitorAccessFacts(
   input: CanonicalConversationRequest,
   oisContext: OisContext | null | undefined,
   contract: IntelligenceRequestContract,
-  options?: { pendingConsumerOnly?: boolean },
+  options?: { pendingConsumerOnly?: boolean; targetType?:string|null; targetId?:string|null },
 ): Promise<IntelligenceFact[]> {
   const scope = currentScope(input, oisContext);
   // Wave 6 Slice 1B -- surface alone must never widen a home-scoped read to
@@ -161,15 +162,24 @@ export async function loadVisitorAccessFacts(
     return [unavailableVisitorFact({ scope, reason: "visitor_pending_scope_unavailable", contract })];
   }
   try {
+    const request=parseVisitorReadTarget(input.message);
+    const exactId=!isExplicitVisitorList(input.message)&&isVisitorObjectType(options?.targetType)&&uuidPattern.test(String(options?.targetId||""))&&request?.kind!=="named"&&request?.kind!=="latest"?options!.targetId:null;
     let query = supabaseAdmin
       .from("visitor_access")
       // visitor_access has no updated_at contract. Its authoritative
       // freshness marker is created_at; selecting an imagined column turns
       // every otherwise-authorised visitor read into an unavailable result.
       .select("id,estate_id,home_id,visitor_name,purpose,status,expires_at,created_at")
-      .order("created_at", { ascending: false })
-      .limit(50);
+      .order("created_at", { ascending: false }).order("id",{ascending:false})
+      .limit(request?.kind==="latest"?2:50);
     query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("estate_id",scope.estate_id).eq("home_id", scope.home_id).or(`created_by.eq.${actorId},resident_id.eq.${actorId}`);
+    if(exactId)query=query.eq("id",exactId);
+    if(request?.kind==="named"){
+      // PostgREST ilike uses '*' as wildcard alias; avoid pattern semantics.
+      // For a literal wildcard-looking name use case-sensitive equality.
+      const name=request.name;
+      query=/[%_*\\]/.test(name)?query.eq("visitor_name",name):query.ilike("visitor_name",name);
+    }
     if (pending) {
       // Created passes use active; both active and pending await approval.
       // A missing/expired credential is not valid and cannot count as pending.
@@ -177,7 +187,9 @@ export async function loadVisitorAccessFacts(
     }
     const { data, error } = await query;
     if (error) throw error;
-    const rows = Array.isArray(data) ? data : [];
+    let rows = Array.isArray(data) ? data : [];
+    if(exactId)rows=rows.filter(row=>row.id===exactId);
+    if(request?.kind==="named")rows=rows.filter(row=>text(row.visitor_name).toLocaleLowerCase()===request.name.toLocaleLowerCase());
     const facts = rows.map((row: any) => visitorFromRow(row, scope));
     logger.info("oyi_visitor_access_evidence_loaded", {
       ...diagnosticBase,

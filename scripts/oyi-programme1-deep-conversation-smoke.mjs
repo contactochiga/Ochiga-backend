@@ -16,57 +16,58 @@ function clone(value) {
 
 function createFakeSupabase() {
   const db = {
-    home_memberships: [{ id: "membership-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", status: "active" }],
-    wallets: [{ id: "wallet-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", balance: 15000, currency: "NGN", is_frozen: false, updated_at: daysAgo(0) }],
+    homes:[{id:"10000000-0000-4000-8000-000000000002",estate_id:"10000000-0000-4000-8000-000000000001",name:"Fixture Home"}],
+    home_memberships: [{ id: "membership-1", home_id: "10000000-0000-4000-8000-000000000002", user_id: "11111111-1111-4111-8111-111111111111", status: "active" }],
+    wallets: [{ id: "wallet-1", home_id: "10000000-0000-4000-8000-000000000002", user_id: "11111111-1111-4111-8111-111111111111", balance: 15000, currency: "NGN", is_frozen: false, updated_at: daysAgo(0) }],
     wallet_transactions: [
-      { id: "tx-old", wallet_id: "wallet-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", direction: "debit", type: "electricity", amount: 4200, reference: "ref-old", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(10), updated_at: daysAgo(10) },
-      { id: "tx-new", wallet_id: "wallet-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", direction: "debit", type: "electricity", amount: 6100, reference: "ref-new", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "tx-old", wallet_id: "wallet-1", home_id: "10000000-0000-4000-8000-000000000002", user_id: "11111111-1111-4111-8111-111111111111", direction: "debit", type: "electricity", amount: 4200, reference: "ref-old", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(10), updated_at: daysAgo(10) },
+      { id: "tx-new", wallet_id: "wallet-1", home_id: "10000000-0000-4000-8000-000000000002", user_id: "11111111-1111-4111-8111-111111111111", direction: "debit", type: "electricity", amount: 6100, reference: "ref-new", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(1), updated_at: daysAgo(1) },
     ],
     maintenance_requests: [
-      { id: "mr-old", estate_id: "estate-1", home_id: "home-1", resident_id: "11111111-1111-4111-8111-111111111111", title: "Leaking kitchen tap", description: null, category: "plumbing", priority: "medium", status: "open", assigned_to: null, created_at: daysAgo(20), updated_at: daysAgo(20) },
-      { id: "mr-new", estate_id: "estate-1", home_id: "home-1", resident_id: "11111111-1111-4111-8111-111111111111", title: "AC not cooling", description: null, category: "hvac", priority: "high", status: "open", assigned_to: "Tech Dele", created_at: daysAgo(2), updated_at: daysAgo(2) },
+      { id: "mr-old", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", resident_id: "11111111-1111-4111-8111-111111111111", title: "Leaking kitchen tap", description: null, category: "plumbing", priority: "medium", status: "open", assigned_to: null, created_at: daysAgo(20), updated_at: daysAgo(20) },
+      { id: "mr-new", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", resident_id: "11111111-1111-4111-8111-111111111111", title: "AC not cooling", description: null, category: "hvac", priority: "high", status: "open", assigned_to: "Tech Dele", created_at: daysAgo(2), updated_at: daysAgo(2) },
     ],
     visitor_access: [
-      { id: "va-old", estate_id: "estate-1", home_id: "home-1", created_by: "11111111-1111-4111-8111-111111111111", resident_id: "11111111-1111-4111-8111-111111111111", visitor_name: "Chidi Okafor", purpose: "Delivery", access_code: "9911", status: "entered", expires_at: daysAgo(4), created_at: daysAgo(5), updated_at: daysAgo(4) },
-      { id: "va-new", estate_id: "estate-1", home_id: "home-1", created_by: "11111111-1111-4111-8111-111111111111", resident_id: "11111111-1111-4111-8111-111111111111", visitor_name: "Amara Bello", purpose: "Guest", access_code: "4471", status: "active", expires_at: daysAgo(-1), created_at: daysAgo(1), updated_at: daysAgo(1) },
-      { id: "va-other", estate_id: "estate-1", home_id: "home-1", created_by: "22222222-2222-4222-8222-222222222222", resident_id: "22222222-2222-4222-8222-222222222222", visitor_name: "Other resident visitor", purpose: "Private", access_code: "9999", status: "active", expires_at: daysAgo(-1), created_at: daysAgo(0) },
+      { id: "10000000-0000-4000-8000-000000000011", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", created_by: "11111111-1111-4111-8111-111111111111", resident_id: "11111111-1111-4111-8111-111111111111", visitor_name: "Chidi Okafor", purpose: "Delivery", access_code: "9911", status: "entered", expires_at: daysAgo(4), created_at: daysAgo(5), updated_at: daysAgo(4) },
+      { id: "10000000-0000-4000-8000-000000000012", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", created_by: "11111111-1111-4111-8111-111111111111", resident_id: "11111111-1111-4111-8111-111111111111", visitor_name: "Amara Bello", purpose: "Guest", access_code: "4471", status: "active", expires_at: daysAgo(-1), created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "10000000-0000-4000-8000-000000000013", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", created_by: "22222222-2222-4222-8222-222222222222", resident_id: "22222222-2222-4222-8222-222222222222", visitor_name: "Other resident visitor", purpose: "Private", access_code: "9999", status: "active", expires_at: daysAgo(-1), created_at: daysAgo(0) },
     ],
     facility_incidents: [
-      { id: "fi-1", estate_id: "estate-1", home_id: "home-1", room_id: null, title: "Gate sensor fault", incident_type: "access", severity: "medium", status: "open", location: "Main gate", opened_at: daysAgo(3), acknowledged_at: null, resolved_at: null, closed_at: null, updated_at: daysAgo(3) },
+      { id: "fi-1", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", room_id: null, title: "Gate sensor fault", incident_type: "access", severity: "medium", status: "open", location: "Main gate", opened_at: daysAgo(3), acknowledged_at: null, resolved_at: null, closed_at: null, updated_at: daysAgo(3) },
     ],
     estate_memberships: [
-      {id:"membership-1",estate_id:"estate-1",user_id:"11111111-1111-4111-8111-111111111111",role:"resident",status:"active"},
-      {id:"membership-manager",estate_id:"estate-1",user_id:"manager-1",role:"facility_manager",status:"active"},
-      {id:"membership-resident-2",estate_id:"estate-1",user_id:"resident-2",role:"resident",status:"active"},
+      {id:"membership-1",estate_id:"10000000-0000-4000-8000-000000000001",user_id:"11111111-1111-4111-8111-111111111111",role:"resident",status:"active"},
+      {id:"membership-manager",estate_id:"10000000-0000-4000-8000-000000000001",user_id:"manager-1",role:"facility_manager",status:"active"},
+      {id:"membership-resident-2",estate_id:"10000000-0000-4000-8000-000000000001",user_id:"resident-2",role:"resident",status:"active"},
     ],
     community_posts: [
-      { id: "cp-1", estate_id: "estate-1", author_id: "manager-1", title: "Water shutdown notice", body: "Water will be off 9am-11am.", status: "active", category: "notice", is_pinned: true, priority: "high", audience_type: "all_estate", created_at: daysAgo(1), updated_at: daysAgo(1) },
-      { id: "cp-2", estate_id: "estate-1", author_id: "resident-2", title: "Lost cat", body: "Has anyone seen a grey cat?", status: "active", category: "general", is_pinned: false, priority: "low", audience_type: "all_estate", created_at: daysAgo(2), updated_at: daysAgo(2) },
+      { id: "cp-1", estate_id: "10000000-0000-4000-8000-000000000001", author_id: "manager-1", title: "Water shutdown notice", body: "Water will be off 9am-11am.", status: "active", category: "notice", is_pinned: true, priority: "high", audience_type: "all_estate", created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "cp-2", estate_id: "10000000-0000-4000-8000-000000000001", author_id: "resident-2", title: "Lost cat", body: "Has anyone seen a grey cat?", status: "active", category: "general", is_pinned: false, priority: "low", audience_type: "all_estate", created_at: daysAgo(2), updated_at: daysAgo(2) },
     ],
     users: [{ id: "manager-1", role: "facility_manager" }, { id: "resident-2", role: "resident" }],
     consumer_scenes: [
-      { id: "sc-1", estate_id: "estate-1", home_id: "home-1", name: "Evening lights", actions: [{ device: "dev-1" }], enabled: true, updated_at: daysAgo(3) },
-      { id: "sc-2", estate_id: "estate-1", home_id: "home-1", name: "Morning routine", actions: [{ device: "dev-2" }], enabled: true, updated_at: daysAgo(6) },
+      { id: "sc-1", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", name: "Evening lights", actions: [{ device: "dev-1" }], enabled: true, updated_at: daysAgo(3) },
+      { id: "sc-2", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", name: "Morning routine", actions: [{ device: "dev-2" }], enabled: true, updated_at: daysAgo(6) },
     ],
     consumer_automations: [
-      { id: "au-1", estate_id: "estate-1", home_id: "home-1", name: "Low battery alert", trigger: { type: "battery_low" }, actions: [], enabled: true, next_run_at: null, last_run_at: daysAgo(1), last_run_status: "failed", updated_at: daysAgo(1) },
+      { id: "au-1", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", name: "Low battery alert", trigger: { type: "battery_low" }, actions: [], enabled: true, next_run_at: null, last_run_at: daysAgo(1), last_run_status: "failed", updated_at: daysAgo(1) },
     ],
     consumer_automation_runs: [
-      { id: "run-1", automation_id: "au-1", estate_id: "estate-1", home_id: "home-1", trigger_type: "battery_low", source: "system", status: "failed", started_at: daysAgo(1), completed_at: daysAgo(1), error_code: "SENSOR_TIMEOUT", error_message: "Sensor did not respond in time", created_at: daysAgo(1) },
+      { id: "run-1", automation_id: "au-1", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", trigger_type: "battery_low", source: "system", status: "failed", started_at: daysAgo(1), completed_at: daysAgo(1), error_code: "SENSOR_TIMEOUT", error_message: "Sensor did not respond in time", created_at: daysAgo(1) },
     ],
     home_service_assignments: [
-      { home_id: "home-1", service_key: "utility_token", enabled: true, scope: "home", updated_at: daysAgo(2) },
-      { home_id: "home-1", service_key: "service_charge", enabled: true, scope: "home", updated_at: daysAgo(2) },
+      { home_id: "10000000-0000-4000-8000-000000000002", service_key: "utility_token", enabled: true, scope: "home", updated_at: daysAgo(2) },
+      { home_id: "10000000-0000-4000-8000-000000000002", service_key: "service_charge", enabled: true, scope: "home", updated_at: daysAgo(2) },
     ],
     home_service_accounts: [
-      { id: "hsa-1", home_id: "home-1", service_key: "utility_token", provider: "PowerCo", status: "active", linked: true, due_date: null, expires_at: null, updated_at: daysAgo(2) },
-      { id: "hsa-2", home_id: "home-1", service_key: "service_charge", provider: "Estate Ops", status: "active", linked: true, due_date: null, expires_at: null, updated_at: daysAgo(2) },
+      { id: "hsa-1", home_id: "10000000-0000-4000-8000-000000000002", service_key: "utility_token", provider: "PowerCo", status: "active", linked: true, due_date: null, expires_at: null, updated_at: daysAgo(2) },
+      { id: "hsa-2", home_id: "10000000-0000-4000-8000-000000000002", service_key: "service_charge", provider: "Estate Ops", status: "active", linked: true, due_date: null, expires_at: null, updated_at: daysAgo(2) },
     ],
     estate_service_configs: [
-      { id: "esc-1", estate_id: "estate-1", service_key: "utility_token", title: "Electricity", unit_cost: 209.5, unit_name: "kWh", currency: "NGN", active: true, billing_mode: "metered", metadata: {}, updated_at: daysAgo(10) },
+      { id: "esc-1", estate_id: "10000000-0000-4000-8000-000000000001", service_key: "utility_token", title: "Electricity", unit_cost: 209.5, unit_name: "kWh", currency: "NGN", active: true, billing_mode: "metered", metadata: {}, updated_at: daysAgo(10) },
     ],
     service_transactions: [
-      { id: "st-1", estate_id: "estate-1", home_id: "home-1", service_key: "utility_token", provider: "PowerCo", amount: 5000, currency: "NGN", status: "completed", computed_units: 23.8, fulfilment_method: "token", token_reference: "TKN-1", completed_at: daysAgo(1), failure_code: null, safe_failure_message: null, created_at: daysAgo(1) },
+      { id: "st-1", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", service_key: "utility_token", provider: "PowerCo", amount: 5000, currency: "NGN", status: "completed", computed_units: 23.8, fulfilment_method: "token", token_reference: "TKN-1", completed_at: daysAgo(1), failure_code: null, safe_failure_message: null, created_at: daysAgo(1) },
     ],
     oyi_conversation_threads: [],
     oyi_conversation_messages: [],
@@ -215,14 +216,14 @@ const { readFile } = await import("node:fs/promises");
 
 for (const capability of readModules.buildPhaseBReadCapabilities()) registryModule.capabilityRegistry.register(capability);
 
-const resident = { id: "11111111-1111-4111-8111-111111111111", role: "resident", estate_id: "estate-1", home_id: "home-1", permissions: ["maintenance.read", "wallets.read", "community.read"] };
-const context = { actor_id: "11111111-1111-4111-8111-111111111111", surface: "consumer", role: "resident", permissions: resident.permissions, estate_id: "estate-1", home_id: "home-1", module: "home", resolved_at: now.toISOString() };
+const resident = { id: "11111111-1111-4111-8111-111111111111", role: "resident", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", permissions: ["maintenance.read", "wallets.read", "community.read"] };
+const context = { actor_id: "11111111-1111-4111-8111-111111111111", surface: "consumer", role: "resident", permissions: resident.permissions, estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", module: "home", resolved_at: now.toISOString() };
 
 async function run(prompt, threadId = null) {
   return orchestratorModule.conversationOrchestrator.run({
     actor: resident,
     oisContext: context,
-    input: { message: prompt, surface: "consumer", estate_id: "estate-1", home_id: "home-1", thread_id: threadId || undefined, context },
+    input: { message: prompt, surface: "consumer", estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002", thread_id: threadId || undefined, context },
   });
 }
 
@@ -360,7 +361,7 @@ check("hydration returns unsupported (not a query error) for stale/invalid objec
   const result = await hydrationModule.hydrateCanonicalTarget({
     target: { objectType: "maintenance_request", objectId: "does-not-exist", ambiguous: false },
     actor: null,
-    oisContext: { estate_id: "estate-1", home_id: "home-1" },
+    oisContext: { estate_id: "10000000-0000-4000-8000-000000000001", home_id: "10000000-0000-4000-8000-000000000002" },
     activeContext: null,
     visibleState: null,
   });
@@ -471,7 +472,9 @@ await check("visitors thread: who visited this week -> latest -> did they arrive
 
   const latestResponse = await run("Who was the latest?", threadId);
   assert.equal(latestResponse.execution.orchestrator_v2.followup.reference_type, "ordinal");
-  assert.equal(latestResponse.execution.orchestrator_v2.followup.resolved_object_ref, "va-new");
+  assert.equal(latestResponse.execution.orchestrator_v2.followup.resolved_object_ref, "10000000-0000-4000-8000-000000000012");
+  assert.equal(latestResponse.display_mode,"detail");
+  assert.equal(latestResponse.cards.find(c=>c.type==="visitor_pass")?.visitor_id,"10000000-0000-4000-8000-000000000012");
   assert.doesNotMatch(latestResponse.answer, /4471|9911/, "answer must never expose a raw access code");
 
   const arrivedResponse = await run("Did that person arrive?", threadId);
@@ -583,7 +586,7 @@ await check("cross-domain switch: maintenance -> visitors -> back to maintenance
 
   const latestVisitor = await run("Who was the latest?", threadId);
   assert.equal(latestVisitor.execution.orchestrator_v2.followup.source_domain, "visitors");
-  assert.equal(latestVisitor.execution.orchestrator_v2.followup.resolved_object_ref, "va-new");
+  assert.equal(latestVisitor.execution.orchestrator_v2.followup.resolved_object_ref, "10000000-0000-4000-8000-000000000012");
 
   const goBack = await run("Go back to that maintenance issue.", threadId);
   assert.equal(goBack.execution.orchestrator_v2.followup.reference_type, "pronoun");

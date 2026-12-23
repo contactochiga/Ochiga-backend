@@ -1,3 +1,4 @@
+import { isVisitorObjectType, isExplicitVisitorList, parseVisitorReadTarget } from "../domains/visitors/visitorReadTarget";
 import { visitorCard } from "../../services/visitorLifecycle";
 import { buildMaintenanceResponseCard } from "../presentation/maintenanceResponseCard";
 import { loadFacilityAutomationApprovals } from "../domains/automations/facilityAutomationApprovalsRead";
@@ -979,7 +980,10 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
       evidenceRequirements: [readRequirement("visitors", "visitor_access")],
       supports: (frame) => frame.domain === "visitors" && (frame.operation === "list" || frame.operation === "inspect" || /\bvisitors?|visited|visiting|guest|access code|pending arrival\b/i.test(frame.normalizedText)),
       collect: async (context) => {
-        const facts = await loadVisitorAccessFacts(context.input, context.oisContext, requestContract(context), { pendingConsumerOnly: requestsPendingVisitorAccess(context.input.message) });
+        const target=targetRecord(context);
+        const ordinal=parseVisitorReadTarget(context.input.message)?.kind==="ordinal";
+        const validOrdinal=!ordinal||context.verifiedVisitorReferenceId===target.objectId;
+        const facts = await loadVisitorAccessFacts(context.input, context.oisContext, requestContract(context), { pendingConsumerOnly: requestsPendingVisitorAccess(context.input.message),targetType: validOrdinal?target.objectType:null,targetId:validOrdinal?target.objectId:null });
         return facts.map(evidenceFromFact);
       },
       answer: (context, evidence) => {
@@ -998,20 +1002,38 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
             : `You have ${count === 50 ? "at least " : ""}${count} pending visitor requests for this home.`;
           return { status: count ? "answered" : "empty", answer, presentation_policy: resultPresentation("list") };
         }
-        if(context.input.surface==="consumer"){
-          const target=context.resolvedTurn.target;
-          const prompt=String(context.input.message||"").toLowerCase();
-          const matched=facts.filter(fact=>fact.truth_state==="confirmed"&&fact.fact_type==="visitor_access"&&(
-            target?.object_type==="visitor_access"?target.canonical_id===fact.object?.canonical_id:
-              context.resolvedTurn.semantic_frame.operation==="inspect"&&!!fact.object?.label&&prompt.includes(String(fact.object.label).toLowerCase())));
-          const fact=matched.length===1?matched[0]:null;
-          if(fact){
-            const value=fact.value as Record<string,unknown>;
-            const card=visitorCard({id:fact.object?.canonical_id,estate_id:fact.scope.estate_id,home_id:fact.scope.home_id,visitor_name:value.visitor_name,status:value.recorded_status,expires_at:value.expires_at});
-            if(card)return {status:"answered",answer:`${value.visitor_name}'s visitor pass is ${value.status==="active"?"awaiting approval":value.status}. Open the pass for current details and sharing if eligible.`,blocks:[card],presentation_policy:{...resultPresentation("detail"),allowed_supporting_blocks:["text","visitor_pass"],snapshot_mode:"current_state_snapshot"}};
-          }
+        const request=parseVisitorReadTarget(context.input.message);
+        const target=context.resolvedTurn.target;
+        const exactTarget=!isExplicitVisitorList(context.input.message)&&!!target&&isVisitorObjectType(target.object_type)&&request?.kind!=="named"&&request?.kind!=="latest"&&(request?.kind!=="ordinal"||context.verifiedVisitorReferenceId===target.canonical_id);
+        const available=facts.filter(fact=>fact.truth_state==="confirmed"&&fact.fact_type==="visitor_access");
+        const explicitDetail=Boolean(request)||exactTarget;
+        function setFor(selected:IntelligenceFact[],operation:string){
+          return buildResultSetContext({domain:"visitors",capabilityKey:"visitors.pending.read",operation,facts:selected,contract:{conversation_request_id:context.resolvedTurn.request_id,thread_id:context.input.thread_id||null,temporal_scope:requestContract(context).temporal_scope},message:context.input.message||""});
         }
-        return { status: facts.length ? "answered" : "empty", answer: buildVisitorAccessAnswer(facts), presentation_policy: resultPresentation("list") };
+        if(explicitDetail){
+          let matches:IntelligenceFact[]=[];
+          if(request?.kind==="named")matches=available.filter(f=>String(f.object?.label||"").trim().toLocaleLowerCase()===request.name.toLocaleLowerCase());
+          else if(request?.kind==="latest"){
+            const first=available[0];
+            matches=first?available.filter(f=>f.occurred_at===first.occurred_at):[];
+            if(!first?.occurred_at)matches=[];
+          } else if(exactTarget)matches=available.filter(f=>f.object?.canonical_id===target!.canonical_id);
+          // Ordinals require a checked stored result-set reference from the
+          // orchestrator. Never select an unseen fresh list by position.
+          // Selected/detail prompts without an exact reference or name never
+          // pick an arbitrary pass, even when the list has only one item.
+          if(matches.length!==1)return {status:"answered",answer:matches.length>1?"More than one visitor pass matches. Please select the exact pass in Visitors.": "I could not confirm the specific visitor pass in your active scope. Select it in Visitors or provide its full name.",presentation_policy:resultPresentation("text")};
+          const fact=matches[0],value=fact.value as Record<string,unknown>;
+          const card=visitorCard({id:fact.object?.canonical_id,estate_id:fact.scope.estate_id,home_id:fact.scope.home_id,visitor_name:value.visitor_name,status:value.recorded_status,expires_at:value.expires_at});
+          const resultSet=setFor([fact],"inspect");
+          if(card)return {status:"answered",answer:`${value.visitor_name}'s visitor pass is ${["active","pending"].includes(String(value.status))?"awaiting approval":value.status}. Open the pass for current details and sharing if eligible.`,blocks:[card],presentation_policy:{...resultPresentation("detail"),allowed_supporting_blocks:["text","visitor_pass"],snapshot_mode:"current_state_snapshot"},...(resultSet?{metadata:{result_set:resultSet}}:{})};
+          return {status:"unavailable",answer:"The selected visitor pass could not be presented safely. Open Visitors for current status.",presentation_policy:resultPresentation("text")};
+        }
+        // Number the visible list in its exact sorted order so later ordinal
+        // references refer to something the resident actually saw.
+        const listed=available.slice(0,20),resultSet=setFor(listed,"list");
+        const labels=listed.map((fact,i)=>`${i+1}. ${fact.object?.label} — ${String((fact.value as any)?.status)==="active"?"awaiting approval":String((fact.value as any)?.status||"unknown")}`);
+        return {status:facts.length?"answered":"empty",answer:buildVisitorAccessAnswer(facts)+(labels.length?"\n"+labels.join("\n"):""),presentation_policy:resultPresentation("list"),...(resultSet?{metadata:{result_set:resultSet}}:{})};
       },
       primary: "list",
     }),
