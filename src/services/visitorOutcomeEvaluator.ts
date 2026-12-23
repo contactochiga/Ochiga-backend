@@ -1,48 +1,7 @@
-// Wave 8 Slice 6 -- Visitor Outcome Evaluator.
-//
-// Generalizes deviceOutcomeEvaluator.ts's own proven pattern to the
-// visitor lifecycle: does the real, concurrency-safe visitor_access/
-// visitor_analytics record now show the ONE narrow supported objective
-// -- "authorized visitor successfully entered" -- was satisfied.
-//
-// Authority boundary (Section 15/17): reads only visitor_access.status
-// and visitor_analytics.arrived_at/exited_at, both written exclusively
-// through transitionVisitorAccessStatus()'s real CAS
-// (src/services/visitorAccessTransition.ts, Wave 6 Slice 11) and
-// markEntry/markExit (visitorController.ts) -- never infers a visitor's
-// identity from name/phone/gate-code/conversation text (Section 17);
-// always keys strictly by the canonical visitor_access.id the caller
-// supplies.
-//
-// Lifecycle semantics preserved exactly (Section 16):
-//   approved            -> authorization only, NOT an outcome. A Goal
-//                           still at "approved" has not yet achieved
-//                           "visitor entered" -- honestly unverified,
-//                           still possible.
-//   entered / exited    -> factual lifecycle outcome. Entry is what the
-//                           evaluator's one supported target actually
-//                           asks about; exited does not undo it.
-//   denied / expired     -> establishes not_achieved, but ONLY when no
-//                           entry evidence exists at all -- a denial or
-//                           expiry after a real entry is structurally
-//                           impossible here (the CAS preconditions in
-//                           visitorAccessTransition.ts only allow
-//                           entered from "approved" and exited from
-//                           "entered"), so this ordering is never
-//                           actually ambiguous in practice.
-//
-// Historical preservation (Section 18): visitor_analytics.arrived_at is
-// its own durable, independently-timestamped column, written once by
-// markEntry and never cleared by markExit (confirmed by direct read of
-// visitorController.ts -- markExit only ever adds exited_at/
-// duration_minutes to the same row). This evaluator treats arrived_at
-// non-null as the PRIMARY achieved evidence -- current status "exited"
-// can never erase it. Falls back to visitor_access.status in
-// ('entered','exited') only if the analytics row itself is missing
-// (defensive: the CAS to "entered" and the analytics upsert are two
-// separate writes, so a caller should not treat their absence as proof
-// entry never happened -- it is weaker evidence, still honestly
-// consulted, never silently dropped).
+// Visitor outcome evidence is the existing canonical visitor_access row and
+// its scope-matched, uniquely keyed event history. Production has no
+// visitor_analytics relation. A terminal status can prove a staff-recorded
+// entry, not a physical gate actuation; only event timestamps supply times.
 import { logger } from "../observability/logger";
 import { operationalMetrics } from "../observability/metrics";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -64,7 +23,7 @@ export type VisitorOutcomeEvaluation = {
   observedStatus: string | null;
   arrivedAt: string | null;
   exitedAt: string | null;
-  evidenceSource: "visitor_analytics" | "visitor_access_status" | "not_found";
+  evidenceSource: "visitor_event_history" | "visitor_access_status" | "not_found";
   lineage: VisitorOutcomeLineage;
   causalNote: string;
   notes: string;
@@ -111,18 +70,21 @@ export async function evaluateVisitorOutcomes(inputs: VisitorOutcomeEvaluationIn
 
   const { data: accessRows, error: accessError } = await supabaseAdmin
     .from("visitor_access")
-    .select("id,status")
+    .select("id,status,estate_id,home_id")
     .in("id", visitorAccessIds);
   if (accessError) logger.warn("oyi_visitor_outcome_access_load_failed", { error: accessError, ids: visitorAccessIds });
   const accessByid = new Map((accessRows || []).map((r: any) => [String(r.id), r]));
 
-  const { data: analyticsRows, error: analyticsError } = await supabaseAdmin
-    .from("visitor_analytics")
-    .select("visitor_access_id,arrived_at,exited_at")
-    .in("visitor_access_id", visitorAccessIds);
-  if (analyticsError) logger.warn("oyi_visitor_outcome_analytics_load_failed", { error: analyticsError, ids: visitorAccessIds });
-  const analyticsById = new Map((analyticsRows || []).map((r: any) => [String(r.visitor_access_id), r]));
-
+  const {data: events,error: eventError}=await supabaseAdmin.from("ochiga_intelligence_events").select("estate_id,home_id,event_type,source_event_id,occurred_at").eq("source_table","visitor_access").in("source_event_id",visitorAccessIds.flatMap(id=>[`${id}:visitor_access.used`,`${id}:visitor_access.entered`,`${id}:visitor_access.exited`]));
+  if(eventError)logger.warn("oyi_visitor_outcome_event_load_failed",{error:eventError,ids:visitorAccessIds});
+  const analyticsById=new Map<string,{arrived_at:string|null;exited_at:string|null}>();
+  if(!eventError)for(const access of accessByid.values()){
+    if(!access.estate_id||!access.home_id)continue;
+    const matches=(events||[]).filter(e=>e.estate_id===access.estate_id&&e.home_id===access.home_id&&e.source_event_id===`${access.id}:${e.event_type}`&&Number.isFinite(Date.parse(e.occurred_at)));
+    const entry=matches.filter(e=>["visitor_access.used","visitor_access.entered"].includes(e.event_type)).sort((a,b)=>Date.parse(a.occurred_at)-Date.parse(b.occurred_at))[0];
+    const exit=matches.find(e=>e.event_type==="visitor_access.exited");
+    analyticsById.set(String(access.id),{arrived_at:entry?.occurred_at||null,exited_at:entry&&exit&&Date.parse(exit.occurred_at)>=Date.parse(entry.occurred_at)?exit.occurred_at:null});
+  }
   const evaluated: Array<{ evaluation: VisitorOutcomeEvaluation; evidenceKey: string; objectId: string }> = [];
 
   for (const input of inputs) {
@@ -142,17 +104,17 @@ export async function evaluateVisitorOutcomes(inputs: VisitorOutcomeEvaluationIn
       notes = "No visitor_access row resolves for this id -- outcome not currently provable, never guessed.";
     } else if (arrivedAt) {
       result = "achieved";
-      evidenceSource = "visitor_analytics";
+      evidenceSource = "visitor_event_history";
       notes = exitedAt
-        ? `Entry recorded at ${arrivedAt} (visitor_analytics.arrived_at); the visitor has since exited at ${exitedAt}, which does not undo the historical fact that entry occurred.`
-        : `Entry recorded at ${arrivedAt} (visitor_analytics.arrived_at) -- target satisfied.`;
+        ? `Entry recorded at ${arrivedAt} (canonical visitor entry event); the visitor has since exited at ${exitedAt}, which does not undo the historical fact that entry occurred.`
+        : `Entry recorded at ${arrivedAt} (canonical visitor entry event) -- target satisfied.`;
     } else if (status === "entered" || status === "exited") {
       // Defensive fallback: the CAS status transition succeeded but the
       // analytics upsert row could not be found -- still real evidence
       // of entry, just from the weaker of the two sources.
       result = "achieved";
       evidenceSource = "visitor_access_status";
-      notes = `visitor_access.status is "${status}" with no visitor_analytics row found -- entry is still treated as achieved from status alone, a weaker but real evidence source.`;
+      notes = `visitor_access.status is "${status}" with no matching entry event found -- entry is still treated as achieved from status alone, a weaker but real evidence source.`;
     } else if (status && TERMINAL_WITHOUT_ENTRY.has(status)) {
       result = "not_achieved";
       evidenceSource = "visitor_access_status";

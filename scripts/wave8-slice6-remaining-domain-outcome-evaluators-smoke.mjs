@@ -198,10 +198,11 @@ function seedMaintenance({ id, status = null, completedAt = null, verifiedByResi
 
 function seedVisitor({ id, status, arrivedAt = null, exitedAt = null }) {
   tables.visitor_access = tables.visitor_access || [];
-  tables.visitor_access.push({ id, status });
+  tables.visitor_access.push({ id, status, estate_id:ESTATE_ID,home_id:"fixture-home" });
   if (arrivedAt) {
-    tables.visitor_analytics = tables.visitor_analytics || [];
-    tables.visitor_analytics.push({ visitor_access_id: id, arrived_at: arrivedAt, exited_at: exitedAt });
+    tables.ochiga_intelligence_events = tables.ochiga_intelligence_events || [];
+    tables.ochiga_intelligence_events.push({source_table:"visitor_access",source_event_id:`${id}:visitor_access.used`,event_type:"visitor_access.used",estate_id:ESTATE_ID,home_id:"fixture-home",occurred_at:arrivedAt});
+    if(exitedAt)tables.ochiga_intelligence_events.push({source_table:"visitor_access",source_event_id:`${id}:visitor_access.exited`,event_type:"visitor_access.exited",estate_id:ESTATE_ID,home_id:"fixture-home",occurred_at:exitedAt});
   }
 }
 
@@ -390,7 +391,7 @@ await check("entered status with analytics arrived_at yields achieved", async ()
   seedVisitor({ id: "visit-l", status: "entered", arrivedAt: "2026-09-25T10:00:00.000Z" });
   const [evaluation] = await evaluateVisitorOutcomes([{ lineage: { visitorAccessId: "visit-l" } }]);
   assert.equal(evaluation.result, "achieved");
-  assert.equal(evaluation.evidenceSource, "visitor_analytics");
+  assert.equal(evaluation.evidenceSource, "visitor_event_history");
 });
 
 console.log("\n=== M: entered then exited -> historical entry achieved, not undone ===");

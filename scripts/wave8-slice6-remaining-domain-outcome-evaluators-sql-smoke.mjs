@@ -24,7 +24,7 @@ const db = 'oyi_wave8_slice6_' + Date.now();
 // parameter_governance.sql (the partial unique index this slice
 // reuses), migrations/schema.sql + 20260924130000_maintenance_requests_
 // schema_drift_closure.sql (maintenance_requests, columns this slice's
-// SELECT actually reads), and the real visitor_access/visitor_analytics
+// SELECT actually reads), and the production visitor_access and canonical event
 // shape read directly from visitorController.ts/visitorAccessTransition.ts.
 const DDL = `
 create table if not exists public.intelligence_feedback (
@@ -57,17 +57,13 @@ create table if not exists public.maintenance_requests (
 
 create table if not exists public.visitor_access (
   id uuid primary key default gen_random_uuid(),
-  status text not null,
-  updated_at timestamptz not null default now()
+  estate_id uuid not null, home_id uuid not null, status text not null
 );
-
-create table if not exists public.visitor_analytics (
-  id uuid primary key default gen_random_uuid(),
-  visitor_access_id uuid not null,
-  arrived_at timestamptz,
-  exited_at timestamptz,
-  duration_minutes integer
+create table if not exists public.ochiga_intelligence_events (
+  id uuid primary key default gen_random_uuid(), estate_id uuid, home_id uuid,
+  source_table text, source_event_id text, event_type text not null, occurred_at timestamptz not null
 );
+create unique index idx_ochiga_intelligence_events_source_unique on public.ochiga_intelligence_events(source_table,source_event_id) where source_table is not null and source_event_id is not null;
 `;
 
 function sql(q, database = db) {
@@ -162,22 +158,20 @@ try {
   });
 
   console.log('\n=== Visitor: lifecycle evidence query shape + historical entry preservation ===');
-  const visitorId = await sql(`insert into visitor_access (status) values ('entered') returning id`);
-  await sql(`insert into visitor_analytics (visitor_access_id, arrived_at) values ('${visitorId}', '2026-09-25T10:00:00.000Z')`);
-  await test('entered status with a real visitor_analytics.arrived_at row is queryable', async () => {
-    const row = await sql(`select va.status, an.arrived_at from visitor_access va join visitor_analytics an on an.visitor_access_id = va.id where va.id='${visitorId}'`);
-    const [status, arrivedAt] = row.split('|');
-    assert.equal(status, 'entered');
-    assert.ok(arrivedAt);
+  const estateId='11111111-1111-4111-8111-111111111111',homeId='22222222-2222-4222-8222-222222222222';
+  const visitorId = await sql(`insert into visitor_access (estate_id,home_id,status) values ('${estateId}','${homeId}','entered') returning id`);
+  await sql(`insert into ochiga_intelligence_events (estate_id,home_id,source_table,source_event_id,event_type,occurred_at) values ('${estateId}','${homeId}','visitor_access','${visitorId}:visitor_access.used','visitor_access.used','2026-09-25T10:00:00.000Z')`);
+  const exactEntry=`select va.status,e.occurred_at from visitor_access va join ochiga_intelligence_events e on e.estate_id=va.estate_id and e.home_id=va.home_id and e.source_table='visitor_access' and e.source_event_id=va.id::text||':visitor_access.used' where va.id='${visitorId}'`;
+  await test('entered status with exact scoped entry event is queryable', async()=>{
+    const [status,arrivedAt]=(await sql(exactEntry)).split('|');assert.equal(status,'entered');assert.ok(arrivedAt);
   });
-  await sql(`update visitor_access set status='exited' where id='${visitorId}'`);
-  await sql(`update visitor_analytics set exited_at='2026-09-25T12:00:00.000Z', duration_minutes=120 where visitor_access_id='${visitorId}'`);
-  await test('after exit, arrived_at remains untouched -- the historical entry fact survives the later status change', async () => {
-    const row = await sql(`select va.status, an.arrived_at, an.exited_at from visitor_access va join visitor_analytics an on an.visitor_access_id = va.id where va.id='${visitorId}'`);
-    const [status, arrivedAt, exitedAt] = row.split('|');
-    assert.equal(status, 'exited');
-    assert.ok(arrivedAt.startsWith('2026-09-25 10:00:00'), `expected arrived_at to still be the original entry timestamp, got: ${arrivedAt}`);
-    assert.ok(exitedAt);
+  await sql(`update visitor_access set status='exited' where id='${visitorId}'; insert into ochiga_intelligence_events (estate_id,home_id,source_table,source_event_id,event_type,occurred_at) values ('${estateId}','${homeId}','visitor_access','${visitorId}:visitor_access.exited','visitor_access.exited','2026-09-25T12:00:00.000Z')`);
+  await test('exit preserves independently observed entry timestamp', async()=>{
+    const [status,arrivedAt]=(await sql(exactEntry)).split('|');assert.equal(status,'exited');assert.ok(arrivedAt.startsWith('2026-09-25 10:00:00'));
+  });
+  await test('event source uniqueness prevents duplicate entry receipts',async()=>{
+    const n=await sql(`select count(*) from ochiga_intelligence_events where source_table='visitor_access' and source_event_id='${visitorId}:visitor_access.used'`);assert.equal(n,'1');
+    await assert.rejects(sql(`insert into ochiga_intelligence_events (estate_id,home_id,source_table,source_event_id,event_type,occurred_at) values ('${estateId}','${homeId}','visitor_access','${visitorId}:visitor_access.used','visitor_access.used',now())`),/duplicate key/i);
   });
 
   console.log('\n=== Query plan sanity ===');

@@ -121,9 +121,9 @@ const HOME_A = "home-a-aaaaaaaaaa";
 const HOME_B = "home-b-bbbbbbbbbb";
 const ESTATE_Y = "estate-y-99999999";
 
-const residentA = { id: "resident-a", role: "resident", estate_id: ESTATE_X, home_id: HOME_A };
-const residentB = { id: "resident-b", role: "resident", estate_id: ESTATE_X, home_id: HOME_B };
-const residentY = { id: "resident-y", role: "resident", estate_id: ESTATE_Y, home_id: "home-y" };
+const residentA = { id: "resident-a", role: "resident", permission_scopes:["visitors.manage"], estate_id: ESTATE_X, home_id: HOME_A };
+const residentB = { id: "resident-b", role: "resident", permission_scopes:["visitors.manage"], estate_id: ESTATE_X, home_id: HOME_B };
+const residentY = { id: "resident-y", role: "resident", permission_scopes:["visitors.manage"], estate_id: ESTATE_Y, home_id: "home-y" };
 // home_id is set (rather than null) purely so this fixture actor can pass
 // approveVisitor/denyVisitor's requireUserContext home-context check in
 // this test harness -- isEstateOperator already lets an operator act on
@@ -181,6 +181,8 @@ async function main() {
       maintenanceRow("m-exec-race"),
     ],
     maintenance_request_timeline: [],
+    home_memberships:[ {id:"resident-a-home",home_id:HOME_A,user_id:residentA.id,status:"active",permissions:{}},{id:"resident-b-home",home_id:HOME_B,user_id:residentB.id,status:"active",permissions:{}},{id:"resident-y-home",home_id:residentY.home_id,user_id:residentY.id,status:"active",permissions:{}} ],
+    homes:[{id:HOME_A,estate_id:ESTATE_X},{id:HOME_B,estate_id:ESTATE_X},{id:residentY.home_id,estate_id:ESTATE_Y}],
     estate_memberships: [{id:"fm-active",estate_id:ESTATE_X,user_id:facilityManager.id,role:"facility_manager",status:"active"}],
   });
   supabaseClientMod.supabaseAdmin.from = mock.from;
@@ -341,7 +343,7 @@ async function main() {
 
   console.log("\n=== VISITOR: 7/8/9 authority preservation (unchanged by CAS) ===");
   {
-    const unrelatedActor = { id: "stranger-1", role: "resident", estate_id: ESTATE_X, home_id: "home-stranger" };
+    const unrelatedActor = { id: "stranger-1", role: "resident", permission_scopes:["visitors.manage"], estate_id: ESTATE_X, home_id: "home-stranger" };
     const res = mockRes();
     await visitorController.approveVisitor(mockReq({ params: { id: "v-unauth" }, ...ctxFor(unrelatedActor) }), res);
     check("7. unauthorized actor still denied (403, not a CAS concern)", res.statusCode === 403);
@@ -349,12 +351,12 @@ async function main() {
   {
     const res = mockRes();
     await visitorController.approveVisitor(mockReq({ params: { id: "v-wronghome" }, ...ctxFor(residentB) }), res);
-    check("8. wrong-home actor denied", res.statusCode === 403);
+    check("8. wrong-home actor denied", res.statusCode === 404);
   }
   {
     const res = mockRes();
     await visitorController.approveVisitor(mockReq({ params: { id: "v-crossestate" }, ...ctxFor(residentY) }), res);
-    check("9. cross-estate actor denied", res.statusCode === 403);
+    check("9. cross-estate actor denied", res.statusCode === 404);
   }
 
   console.log("\n=== VISITOR: 10/11 side-effect gating ===");

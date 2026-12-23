@@ -99,7 +99,7 @@ async function approvalDraft(c:CapabilityContext):Promise<DomainResult>{
  if(!decision)return result("answered","Specify the exact visitor name and requested access change. No access changed.");
  const {name,operation}=decision;
  try{if(!await authority(s,"visitors.manage"))return result("permission_restricted","Visitor management permission is required.");}catch{return result("unavailable","Visitor permission could not be verified.");}
- const {data,error}=await supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at,created_at").eq("estate_id",s.estateId).eq("home_id",s.homeId) .in("status",visitorDecisionStates(operation)).gt("expires_at",new Date().toISOString()).limit(501);
+ const {data,error}=await supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at,created_at").eq("estate_id",s.estateId).eq("home_id",s.homeId).or(`created_by.eq.${s.actorId},resident_id.eq.${s.actorId}`).in("status",visitorDecisionStates(operation)).gt("expires_at",new Date().toISOString()).limit(501);
  if(error||!data||data.length>500)return result("unavailable","Could not verify eligible visitor passes.");
  const row=chooseVisitorApproval(data,name,Date.now(),operation);
  if(!row)return result("answered","I need one unique, unexpired visitor pass eligible for that change. Review Visitors. No access changed.");
@@ -119,7 +119,7 @@ function validApproval(a:OyiAction,s:Scope){
  return a.actor_id===s.actorId&&a.target.home_id===s.homeId&&a.target.estate_id===s.estateId&&a.target.object_type==="visitor_access"&&isVisitorDecision(a.requested_operation)&&a.capability_key===visitorApprovalKey&&Boolean(a.approved_at)&&p&&(a.requested_operation==="visitor.extend"?p.status===p.expected_status&&typeof p.new_expires_at==="string"&&visitorExtendedExpiry({estate_id:s.estateId,home_id:s.homeId,visitor_name:a.target.label||"",status:p.expected_status,expires_at:p.expected_expires_at,created_at:p.expected_created_at},p.hours)===p.new_expires_at:p.status===visitorDecisionStatus(a.requested_operation))&&visitorDecisionStates(a.requested_operation).includes(p.expected_status)&&typeof p.expected_expires_at==="string"&&Date.parse(p.expected_expires_at)>Date.now()?p:null;
 }
 async function readApprovalTarget(a:OyiAction,s:Scope){
- return supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at,created_at").eq("id",a.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).maybeSingle();
+ return supabaseAdmin.from("visitor_access").select("id,visitor_name,status,expires_at,created_at").eq("id",a.target.canonical_id).eq("estate_id",s.estateId).eq("home_id",s.homeId).or(`created_by.eq.${s.actorId},resident_id.eq.${s.actorId}`).maybeSingle();
 }
 export function buildConsumerVisitorApprovalCapability():CapabilityModule{
  return {key:visitorApprovalKey,domain:"visitors",rolloutStatus:"enabled",operations:["visitor.approve","visitor.deny","visitor.revoke","visitor.extend"],supported_surfaces:["consumer"],scope_requirements:[{scope:"home",required:true},{scope:"estate",required:true}],permission_requirements:["visitors.manage"],risk_class:"consequential_action",confirmation_policy:"explicit_confirmation",presentation_policy:{primary:"approval",expose_evidence:"summary",allow_internal_ids:false},supports:f=>f.domain==="visitors"&&isVisitorDecision(f.operation),resolve:async()=>({supported:true,reason:null}),collectEvidence:async()=>[],createDraft:approvalDraft};

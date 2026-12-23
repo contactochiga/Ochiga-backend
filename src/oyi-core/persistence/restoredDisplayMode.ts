@@ -6,7 +6,7 @@ export function restoreCanonicalDisplayMode(role: unknown, metadata: unknown, ca
   if (role !== "assistant" || meta.canonical_response_authoritative !== true || typeof meta.display_mode === "string" || !Array.isArray(cards)) return meta;
   const policy = record(meta.presentation_policy);
   const allowed = Array.isArray(policy.allowed_supporting_blocks) ? policy.allowed_supporting_blocks : [];
-  if (policy.primary === "detail" && allowed.includes("maintenance_request") && cards.some(card => record(card).type === "maintenance_request" && record(card).version === 1)) return {...meta, display_mode:"detail"};
+  if (policy.primary === "detail" && ["maintenance_request","visitor_pass"].some(type=>allowed.includes(type)&&cards.some(card=>record(card).type===type&&record(card).version===1))) return {...meta, display_mode:"detail"};
   if (policy.primary === "table" && allowed.includes("table") && cards.some(card => ["table", "record_list"].includes(String(record(card).type)))) return {...meta, display_mode:"report"};
   return meta;
 }

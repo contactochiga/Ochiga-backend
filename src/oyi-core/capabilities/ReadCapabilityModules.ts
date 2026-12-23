@@ -1,3 +1,4 @@
+import { visitorCard } from "../../services/visitorLifecycle";
 import { buildMaintenanceResponseCard } from "../presentation/maintenanceResponseCard";
 import { loadFacilityAutomationApprovals } from "../domains/automations/facilityAutomationApprovalsRead";
 import { facilityOperationalReportIntent } from "../interpretation/facilityOperationalReportIntent";
@@ -996,6 +997,19 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
             ? "You have 1 pending visitor request for this home."
             : `You have ${count === 50 ? "at least " : ""}${count} pending visitor requests for this home.`;
           return { status: count ? "answered" : "empty", answer, presentation_policy: resultPresentation("list") };
+        }
+        if(context.input.surface==="consumer"){
+          const target=context.resolvedTurn.target;
+          const prompt=String(context.input.message||"").toLowerCase();
+          const matched=facts.filter(fact=>fact.truth_state==="confirmed"&&fact.fact_type==="visitor_access"&&(
+            target?.object_type==="visitor_access"?target.canonical_id===fact.object?.canonical_id:
+              context.resolvedTurn.semantic_frame.operation==="inspect"&&!!fact.object?.label&&prompt.includes(String(fact.object.label).toLowerCase())));
+          const fact=matched.length===1?matched[0]:null;
+          if(fact){
+            const value=fact.value as Record<string,unknown>;
+            const card=visitorCard({id:fact.object?.canonical_id,estate_id:fact.scope.estate_id,home_id:fact.scope.home_id,visitor_name:value.visitor_name,status:value.recorded_status,expires_at:value.expires_at});
+            if(card)return {status:"answered",answer:`${value.visitor_name}'s visitor pass is ${value.status==="active"?"awaiting approval":value.status}. Open the pass for current details and sharing if eligible.`,blocks:[card],presentation_policy:{...resultPresentation("detail"),allowed_supporting_blocks:["text","visitor_pass"],snapshot_mode:"current_state_snapshot"}};
+          }
         }
         return { status: facts.length ? "answered" : "empty", answer: buildVisitorAccessAnswer(facts), presentation_policy: resultPresentation("list") };
       },
