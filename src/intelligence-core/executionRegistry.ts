@@ -1,7 +1,7 @@
 import type { AuthUser } from "../middleware/auth";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { publishSourceIntelligenceEvent } from "./sourceEventPublisher";
-import { transitionVisitorAccessStatus } from "../services/visitorAccessTransition";
+import { applyVisitorLifecycle, hasVisitorGateAuthority, hasVisitorHomeAuthority, ownsVisitorPass, visitorResponseRow } from "../services/visitorLifecycle";
 
 export type RegisteredExecutionAction = {
   id: "visitor.approve" | "visitor.revoke" | "visitor.expire" | "maintenance.assign" | "maintenance.complete" | "maintenance.cancel" | "device.on" | "device.off" | "device.toggle" | "notification.notify" | "community.approve" | "community.reject" | "community.post_announcement" | "maintenance.create" | "security.create_incident" | "service.assign" | "service.complete" | "wallet.approve" | "wallet.cancel";
@@ -82,30 +82,24 @@ export async function executeRegisteredAction(input: { action_id: string; actor:
   const ENTITY_LESS_ACTIONS = ["notification.notify", "maintenance.create", "community.post_announcement", "security.create_incident"];
   if (!input.entity_id && !ENTITY_LESS_ACTIONS.includes(action.id)) return safeFailure("entity_required");
   if (["visitor.approve", "visitor.revoke", "visitor.expire"].includes(action.id)) {
-    const { data: visitor, error } = await supabaseAdmin.from("visitor_access").select("*").eq("id", input.entity_id).maybeSingle();
-    if (error || !visitor) return safeFailure("visitor_lookup_failed");
-    if (!inActorScope(input.actor, visitor)) return { ok: false, status: "denied", reason: "scope_mismatch" };
-    if (!operationalRole(input.actor) && ![visitor.created_by, visitor.resident_id].map(String).includes(String(input.actor.id))) return { ok: false, status: "denied", reason: "visitor_operation_not_permitted" };
-    const status = action.id === "visitor.approve" ? "approved" : action.id === "visitor.expire" ? "expired" : "denied";
-    // Wave 6 Slice 11 -- same fromAny sets facilityAutomationService.ts's
-    // validatePrecondition already checks (non-atomically, before this
-    // function's own separate unconditional write) for these exact three
-    // actions: approve tolerates "active"/"pending"; expire/revoke require
-    // "active". CAS makes that precondition atomic with the write instead
-    // of a separate earlier read that a race could invalidate.
-    const fromAny = action.id === "visitor.approve" ? ["active", "pending"] : ["active"];
-    const outcome = await transitionVisitorAccessStatus(visitor.id, fromAny, status);
-    if (outcome.code === "db_error") return { ok: false, status: "failed", reason: "visitor_access_update_failed" };
-    if (outcome.code === "not_found") return safeFailure("visitor_lookup_failed");
-    if (outcome.code === "conflict") return { ok: false, status: "conflict", reason: `conflicting_state: visitor is already ${outcome.currentStatus}` };
-    const updated = outcome.row;
-    // Side effects only for a real transition -- a repeat of an
-    // already-applied decision is reported as executed (idempotent) but
-    // must not re-publish a duplicate event.
-    if (outcome.code === "applied") {
-      void publishSourceIntelligenceEvent({ source: operationalRole(input.actor) ? "facility" : "consumer", surface: operationalRole(input.actor) ? "facility" : "consumer", event_type: `visitor_access.${status}`, category: "visitor", estate_id: updated.estate_id, home_id: updated.home_id, actor_id: input.actor.id, entity_type: "visitor_access", entity_id: updated.id, entity_label: updated.visitor_name || "Visitor", severity: status === "denied" ? "attention" : "info", title: `Visitor access ${status}`, summary: `${updated.visitor_name || "Visitor"} access is ${status}.`, payload: { status }, automation_origin: input.source === "automation" }, { source_table: "visitor_access", source_event_id: `${updated.id}:visitor_access.${status}` });
+    const estateId=String(input.actor.estate_id||"");
+    if(!estateId)return {ok:false,status:"denied",reason:"estate_context_required"};
+    const {data:visitor,error}=await supabaseAdmin.from("visitor_access").select("*").eq("id",input.entity_id).eq("estate_id",estateId).maybeSingle();
+    if(error||!visitor||visitor.estate_id!==estateId||!visitor.home_id)return safeFailure("visitor_lookup_failed");
+    let gate=false;
+    try{
+      gate=await hasVisitorGateAuthority(input.actor,estateId);
+      if(!gate&&(!input.actor.home_id||visitor.home_id!==input.actor.home_id||!ownsVisitorPass(visitor,input.actor.id)||!await hasVisitorHomeAuthority(input.actor,estateId,visitor.home_id,"visitors.manage")))return {ok:false,status:"denied",reason:"visitor_operation_not_permitted"};
+    }catch{return safeFailure("visitor_authority_unavailable");}
+    const status=action.id==="visitor.approve"?"approved":action.id==="visitor.expire"?"expired":"denied";
+    if(visitor.status!==status&&!(action.id==="visitor.approve"?["active","pending"]:["active"]).includes(visitor.status))return {ok:false,status:"conflict",reason:"visitor_state_conflict"};
+    try{
+      const result=await applyVisitorLifecycle(visitor,status,input.actor.id,gate?"facility":"consumer",undefined,input.source==="automation");
+      return {ok:true,status:"executed",result:visitorResponseRow(result.row),effects_complete:result.effectsComplete};
+    }catch(err:any){
+      if(err?.statusCode===409)return {ok:false,status:"conflict",reason:"visitor_state_conflict"};
+      return safeFailure("visitor_access_update_failed");
     }
-    return { ok: true, status: "executed", result: updated };
   }
   if (["maintenance.complete", "maintenance.cancel", "maintenance.assign"].includes(action.id)) {
     const estateId=String(input.actor.estate_id||"");

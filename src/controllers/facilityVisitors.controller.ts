@@ -2,31 +2,21 @@
 import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { normalizeNotificationRouting, routingColumns } from "../services/notifications/notificationRoutingService";
-import { publishSourceIntelligenceEvent } from "../intelligence-core";
-import { transitionVisitorAccessStatus, visitorCredentialValid, visitorTransitionAllowed } from "../services/visitorAccessTransition";
+import { visitorCredentialValid } from "../services/visitorAccessTransition";
+import { applyVisitorLifecycle, hasVisitorGateAuthority, readVisitorHomeLabel, readVisitorTimeline, recordVisitorCodeCheck, visitorResponseRow } from "../services/visitorLifecycle";
+import { sendPublicApiError, createPublicApiError } from "../services/publicApi";
 
 type AuthReq = Request & { user?: { id: string; estate_id?: string; role?: string } };
 
 async function resolveEstateId(req: AuthReq): Promise<string> {
-  const estateId = req.user?.estate_id;
-  if (estateId) return estateId;
-
-  const userId = req.user?.id;
-  if (!userId) throw new Error("Unauthorized");
-
-  const { data, error } = await supabaseAdmin
-    .from("estate_memberships")
-    .select("estate_id, status")
-    .eq("user_id", userId)
-    .eq("status", "active")
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) throw new Error(error.message);
-  if (!data?.estate_id) throw new Error("No estate linked");
-
-  return data.estate_id;
+  const userId=req.user?.id;
+  if(!userId)throw createPublicApiError(401,"unauthenticated","Not authenticated");
+  // A selected facility estate is explicit. Never pick a random first
+  // membership for an operator with multiple estates.
+  const requested=(req as any).oisContext?.estate_id || req.headers?.["x-oyi-estate-id"];
+  const estateId=typeof requested==="string"&&requested.trim()?requested.trim():req.user?.estate_id;
+  if(!estateId||!await hasVisitorGateAuthority(req.user,estateId))throw createPublicApiError(403,"visitor_gate_authority_required","Current gate authority in the selected estate is required.");
+  return estateId;
 }
 
 function parseBool(v: any) {
@@ -64,7 +54,8 @@ export async function listFacilityVisitors(req: AuthReq, res: Response) {
       .eq("estate_id", estateId)
       .order("created_at", { ascending: false });
 
-    if (status) q = q.eq("status", status);
+    if (status==="pending") q=q.in("status",["active","pending"]).gt("expires_at",new Date().toISOString());
+    else if(status) q=q.eq("status", status);
 
     if (today) {
       const { startISO, endISO } = utcDayRange();
@@ -73,12 +64,15 @@ export async function listFacilityVisitors(req: AuthReq, res: Response) {
 
     const { data, error } = await q;
 
-    if (error) return res.status(500).json({ error: error.message });
+    if (error) throw createPublicApiError(503,"visitor_lookup_failed","Visitor records could not be retrieved.");
 
-    return res.json({ visitors: data || [] });
+    const items=(data||[]).filter(row=>row.estate_id===estateId&&row.home_id);
+    const ids=[...new Set(items.map(row=>row.home_id))];
+    const homes=ids.length?await supabaseAdmin.from("homes").select("id,name,block,unit").eq("estate_id",estateId).in("id",ids):{data:[],error:null};
+    const byId=new Map((homes.data||[]).map(home=>[home.id,home]));
+    return res.json({visitors:items.map(row=>({...visitorResponseRow(row),home:!homes.error?byId.get(row.home_id)||null:null}))});
   } catch (e: any) {
-    console.error("listFacilityVisitors error:", e?.message || e);
-    return res.status(400).json({ error: e?.message || "Failed to load visitors" });
+    return sendPublicApiError(res,e,{statusCode:500,code:"facility_visitor_list_failed",message:"Visitor operation could not be completed."},{operation:"facility.visitor.list",actor_id:req.user?.id});
   }
 }
 
@@ -91,23 +85,16 @@ export async function verifyVisitorCodeFacility(req: AuthReq, res: Response) {
     if (!req.user?.id) return res.status(401).json({ error: "Unauthorized" });
     const estateId = await resolveEstateId(req);
 
-    const code = String(req.body?.code || "").trim();
-    if (!code) return res.status(400).json({ error: "code is required" });
-
-    const { data, error } = await supabaseAdmin
-      .from("visitor_access")
-      .select("*")
-      .eq("estate_id", estateId)
-      .eq("access_code", code)
-      .maybeSingle();
-
-    if (error) return res.status(500).json({ error: error.message });
-    if (!visitorCredentialValid(data)) return res.status(404).json({ error: "Invalid or expired access code" });
-
-    return res.json({ valid: true, visitor: data });
+    const code=typeof req.body?.code==="string"?req.body.code.trim():"";
+    if(!/^\d{4,12}$/.test(code))throw createPublicApiError(400,"code_required","Enter a valid visitor code.");
+    const {data,error}=await supabaseAdmin.from("visitor_access").select("*").eq("estate_id",estateId).eq("access_code",code).maybeSingle();
+    if(error||!data||data.estate_id!==estateId||!data.home_id||!visitorCredentialValid(data))throw createPublicApiError(404,"invalid_access_code","Invalid or expired access code");
+    const home=await readVisitorHomeLabel(data);
+    if(!home)throw createPublicApiError(404,"invalid_access_code","Visitor destination could not be verified.");
+    const check_recorded=await recordVisitorCodeCheck(data,req.user.id);
+    return res.json({valid:true,visitor:{...visitorResponseRow(data),home},check_recorded});
   } catch (e: any) {
-    console.error("verifyVisitorCodeFacility error:", e?.message || e);
-    return res.status(400).json({ error: e?.message || "Verify failed" });
+    return sendPublicApiError(res,e,{statusCode:500,code:"facility_visitor_verify_failed",message:"Visitor operation could not be completed."},{operation:"facility.visitor.verify",actor_id:req.user?.id});
   }
 }
 
@@ -124,59 +111,15 @@ export async function updateVisitorStatusFacility(req: AuthReq, res: Response) {
     if (!id) return res.status(400).json({ error: "id is required" });
     if (!status) return res.status(400).json({ error: "status is required" });
 
-    // Ensure the visitor belongs to this estate
-    const { data: existing, error: exErr } = await supabaseAdmin
-      .from("visitor_access")
-      .select("id, estate_id, status, expires_at")
-      .eq("id", id)
-      .maybeSingle();
-
-    if (exErr) return res.status(500).json({ error: exErr.message });
-    if (!existing) return res.status(404).json({ error: "Visitor not found" });
-    if (existing.estate_id !== estateId) return res.status(403).json({ error: "Forbidden" });
-
-    // Facility updates obey the same forward-only visitor lifecycle as the
-    // dedicated approval/entry endpoints. Never reactivate a used pass.
-    if (!visitorTransitionAllowed(String(existing.status), status)) return res.status(409).json({ error: "Visitor lifecycle transition is not permitted." });
-    if (status === "approved" && !visitorCredentialValid(existing)) return res.status(409).json({ error: "Visitor credential is expired or invalid." });
-    let data;
-    let applied;
-    if (String(existing.status) === String(status)) {
-      data = existing;
-      applied = false;
-    } else {
-      const outcome = await transitionVisitorAccessStatus(id, [String(existing.status)], status);
-      if (outcome.code === "db_error") return res.status(500).json({ error: "Visitor status could not be updated." });
-      if (outcome.code === "not_found") return res.status(404).json({ error: "Visitor not found" });
-      if (outcome.code === "conflict") return res.status(409).json({ error: `Visitor status has already changed to "${outcome.currentStatus}".`, current_status: outcome.currentStatus });
-      data = outcome.row;
-      applied = outcome.code === "applied";
-    }
-
-    if (applied) {
-      void publishSourceIntelligenceEvent({
-        source: "facility",
-        surface: "facility",
-        event_type: `visitor_access.${status}`,
-        category: "visitor",
-        estate_id: data?.estate_id || estateId,
-        home_id: data?.home_id || null,
-        actor_id: req.user.id,
-        entity_type: "visitor_access",
-        entity_id: data?.id || id,
-        entity_label: data?.visitor_name || "Visitor access",
-        severity: /denied|expired/i.test(status) ? "attention" : "info",
-        title: `${data?.visitor_name || "Visitor"} access ${status}`,
-        summary: `Visitor access was updated to ${status}.`,
-        payload: { status, purpose: data?.purpose || null },
-        occurred_at: data?.updated_at,
-      }, { source_table: "visitor_access", source_event_id: `${data?.id || id}:visitor_access.${status}` });
-    }
-
-    return res.json({ ok: true, visitor: data });
+    const {data,error}=await supabaseAdmin.from("visitor_access").select("*").eq("id",id).eq("estate_id",estateId).maybeSingle();
+    if(error)throw createPublicApiError(503,"visitor_lookup_failed","Visitor could not be verified.");
+    if(!data||data.estate_id!==estateId||!data.home_id)throw createPublicApiError(404,"visitor_not_found","Visitor not found.");
+    const home=await readVisitorHomeLabel(data);
+    if(!home)throw createPublicApiError(409,"visitor_home_unavailable","Visitor destination could not be verified.");
+    const result=await applyVisitorLifecycle(data,status,req.user.id,"facility");
+    return res.json({ok:true,visitor:{...visitorResponseRow(result.row),home},analytics:result.analytics,durationMinutes:result.durationMinutes,effects_complete:result.effectsComplete});
   } catch (e: any) {
-    console.error("updateVisitorStatusFacility error:", e?.message || e);
-    return res.status(400).json({ error: e?.message || "Update failed" });
+    return sendPublicApiError(res,e,{statusCode:500,code:"facility_visitor_update_failed",message:"Visitor operation could not be completed."},{operation:"facility.visitor.update",actor_id:req.user?.id});
   }
 }
 
@@ -196,25 +139,14 @@ export async function getVisitorTimelineFacility(req: AuthReq, res: Response) {
       .eq("id", id)
       .eq("estate_id", estateId)
       .maybeSingle();
-    if (error) return res.status(500).json({ error: error.message });
+    if (error) throw createPublicApiError(503,"visitor_lookup_failed","Visitor records could not be retrieved.");
     if (!row?.id) return res.status(404).json({ error: "Visitor not found" });
 
-    const timeline: Array<{ at: string; type: string; note: string }> = [];
-    if (row.created_at) timeline.push({ at: row.created_at, type: "created", note: "Access request created" });
-    if (String(row.status || "").toLowerCase() === "approved")
-      timeline.push({ at: row.updated_at || row.created_at, type: "approved", note: "Access approved" });
-    if (String(row.status || "").toLowerCase() === "entered")
-      timeline.push({ at: row.updated_at || row.created_at, type: "entered", note: "Visitor entry logged" });
-    if (String(row.status || "").toLowerCase() === "exited")
-      timeline.push({ at: row.updated_at || row.created_at, type: "exited", note: "Visitor exit logged" });
-    if (String(row.status || "").toLowerCase() === "denied")
-      timeline.push({ at: row.updated_at || row.created_at, type: "denied", note: "Access denied" });
-    if (row.expires_at) timeline.push({ at: row.expires_at, type: "expires", note: "Access code expiry" });
-
-    timeline.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
-    return res.json({ ok: true, visitor: row, timeline });
+    const evidence=await readVisitorTimeline(row);
+    const home=await readVisitorHomeLabel(row);
+    return res.json({ok:true,visitor:{...visitorResponseRow(row),home},timeline:evidence.timeline,timeline_complete:evidence.timeline_complete});
   } catch (e: any) {
-    return res.status(400).json({ error: e?.message || "Failed to load timeline" });
+    return sendPublicApiError(res,e,{statusCode:500,code:"facility_visitor_timeline_failed",message:"Visitor operation could not be completed."},{operation:"facility.visitor.timeline",actor_id:req.user?.id});
   }
 }
 
@@ -265,7 +197,7 @@ export async function triggerLockdownFacility(req: AuthReq, res: Response) {
       recipients: recipients.length,
     });
   } catch (e: any) {
-    return res.status(400).json({ error: e?.message || "Failed to activate lockdown" });
+    return sendPublicApiError(res,e,{statusCode:500,code:"facility_visitor_lockdown_failed",message:"Visitor operation could not be completed."},{operation:"facility.visitor.lockdown",actor_id:req.user?.id});
   }
 }
 
@@ -292,8 +224,8 @@ export async function exportVisitorReportFacility(req: AuthReq, res: Response) {
     }
 
     const { data, error } = await q;
-    if (error) return res.status(500).json({ error: error.message });
-    const rows = data || [];
+    if (error) throw createPublicApiError(503,"visitor_lookup_failed","Visitor records could not be retrieved.");
+    const rows = (data || []).filter(row=>row.estate_id===estateId&&row.home_id).map(row=>visitorResponseRow(row));
 
     const summary = rows.reduce(
       (acc: Record<string, number>, r: any) => {
@@ -306,7 +238,7 @@ export async function exportVisitorReportFacility(req: AuthReq, res: Response) {
     );
 
     if (format === "csv") {
-      const header = ["id", "visitor_name", "visitor_phone", "purpose", "status", "access_code", "created_at", "expires_at"];
+      const header = ["id", "visitor_name", "visitor_phone", "purpose", "status", "created_at", "expires_at"];
       const lines = [header.join(",")];
       for (const r of rows as any[]) {
         const line = [
@@ -315,7 +247,6 @@ export async function exportVisitorReportFacility(req: AuthReq, res: Response) {
           `"${String(r.visitor_phone || "").replace(/"/g, '""')}"`,
           `"${String(r.purpose || "").replace(/"/g, '""')}"`,
           r.status || "",
-          r.access_code || "",
           r.created_at || "",
           r.expires_at || "",
         ];
@@ -335,6 +266,6 @@ export async function exportVisitorReportFacility(req: AuthReq, res: Response) {
       generated_at: new Date().toISOString(),
     });
   } catch (e: any) {
-    return res.status(400).json({ error: e?.message || "Failed to export report" });
+    return sendPublicApiError(res,e,{statusCode:500,code:"facility_visitor_report_failed",message:"Visitor operation could not be completed."},{operation:"facility.visitor.report",actor_id:req.user?.id});
   }
 }

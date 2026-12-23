@@ -594,7 +594,7 @@ function visitorAccessRows(facts: IntelligenceFact[]) {
 export function buildVisitorAccessAnswer(facts: IntelligenceFact[]) {
   const rows = visitorAccessRows(facts);
   if (!rows.length) return "I do not see any visitor access records for this scope.";
-  const pending = rows.filter((row) => row.status === "pending").length;
+  const pending = rows.filter((row) => row.status === "pending" || row.status === "active").length;
   return `${rows.length} visitor access record${rows.length === 1 ? "" : "s"} are on file${pending ? `, ${pending} pending` : ""}. Access codes are never shared in conversation.`;
 }
 

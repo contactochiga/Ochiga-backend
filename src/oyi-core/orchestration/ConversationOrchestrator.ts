@@ -1,3 +1,4 @@
+import { hasVisitorHomeAuthority, ownsVisitorPass, visitorCard } from "../../services/visitorLifecycle";
 import {readExactMaintenanceCard} from "../domains/maintenance/maintenanceCardHydration";
 import { buildFacilityEventRulePauseCapability, FacilityEventRulePauseAdapter, facilityEventRulePauseKey, facilityEventRulePauseName } from "../capabilities/FacilityEventRulePauseCapability";
 import { facilityAutomationInventoryIntent } from "../interpretation/facilityAutomationInventoryIntent";
@@ -445,11 +446,25 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
     ? await readExactMaintenanceCard({requestId:executed.target.canonical_id,actorId:context.actor.id,context:context.oisContext,deniedPermissions:context.actor.household_denied_permissions})
     : null;
   const maintenanceCard=hydrated?.status===200&&"card" in hydrated.body?hydrated.body.card:null;
+  let passCard:Record<string,unknown>|null=null;
+  if(visitor&&executed.status==="confirmed"&&context.actor?.id&&context.oisContext?.estate_id&&context.oisContext?.home_id&&context.input.surface==="consumer"){
+    try{
+      const estate=context.oisContext.estate_id,home=context.oisContext.home_id,actor=context.actor;
+      if(await hasVisitorHomeAuthority(actor,estate,home)){
+        const pass=await supabaseAdmin.from("visitor_access").select("id,estate_id,home_id,created_by,resident_id,visitor_name,status,expires_at").eq("id",executed.target.canonical_id).eq("estate_id",estate).eq("home_id",home).maybeSingle();
+        // The verified action receipt identifies the exact pass; the live
+        // record independently confirms it still belongs to this actor.
+        if(!pass.error&&ownsVisitorPass(pass.data,actor.id)&&executed.result?.visitor_id===pass.data?.id)passCard=visitorCard(pass.data);
+      }
+    }catch{/* verified action status remains; no unverified card */}
+  }
+  const detailCard=maintenanceCard||passCard;
+
   return {
     status: executed.status === "confirmed" || executed.status === "unobservable" ? "answered" : "unavailable",
     answer,
-    ...(maintenanceCard ? {blocks:[maintenanceCard]} : {}),
-    presentation_policy: { primary: maintenanceCard ? "detail" : "execution", allowed_supporting_blocks: maintenanceCard ? ["text","maintenance_request"] : ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: maintenanceCard ? "current_state_snapshot" : "none", auto_navigation: false },
+    ...(detailCard ? {blocks:[detailCard]} : {}),
+    presentation_policy: { primary: detailCard ? "detail" : "execution", allowed_supporting_blocks: maintenanceCard ? ["text","maintenance_request"] : passCard ? ["text","visitor_pass"] : ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: detailCard ? "current_state_snapshot" : "none", auto_navigation: false },
     metadata: { workflow_id: terminalWorkflow.workflow_id, workflow_status: terminalWorkflow.status, action_id: executed.action_id, action_status: executed.status, action: { action_id: executed.action_id, status: executed.status, requested_operation: executed.requested_operation, requested_state: typeof executed.requested_state === "boolean" ? executed.requested_state : null, target: { label: executed.target.label } } },
   };
 }

@@ -162,9 +162,10 @@ check("legitimate visitor thread references preserve exact visitor context", () 
 });
 
 check("visitor controller preserves resident home and estate operator boundaries", () => {
-  assert.match(visitorController, /ESTATE_OPERATOR_ROLES/);
-  assert.match(visitorController, /rowEstateId && rowEstateId !== String\(context\.estateId\)/);
-  assert.match(visitorController, /rowHomeId !== String\(context\.homeId/);
+  assert.match(visitorController, /hasVisitorGateAuthority/);
+  assert.match(visitorController, /eq\("estate_id",ctx\.estateId\)/);
+  assert.match(visitorController, /eq\("home_id",ctx\.homeId\)/);
+  assert.match(visitorController, /ownsVisitorPass/);
   assert.match(visitorController, /access_code: String\(accessCode\)/);
 });
 
@@ -181,7 +182,7 @@ check("visitor info lookup does not re-introduce the unresolvable visitor_analyt
   // resolve an embedded "visitor_analytics(*)" select and authorizeVisitorForUser
   // threw its generic 500 for every row, valid or not.
   assert.doesNotMatch(getVisitorInfoBody, /,\s*visitor_analytics\(/);
-  assert.match(getVisitorInfoBody, /authorizeVisitorForUser\(id, ctx, "\*"\)/);
+  assert.match(getVisitorInfoBody, /authorizeVisitorForUser\(id,ctx\)/);
 });
 
 check("visitor info lookup still enforces ownership scope, not a suppressed error", () => {
@@ -190,8 +191,8 @@ check("visitor info lookup still enforces ownership scope, not a suppressed erro
   // invalid/unrelated visitor id is denied or not-found, never silently
   // swallowed into a generic success.
   assert.match(getVisitorInfoBody, /authorizeVisitorForUser/);
-  assert.match(visitorController, /visitor_not_found", "Visitor not found"/);
-  assert.match(visitorController, /visitor_access_denied", "You are not authorized to access this visitor\."/);
+  assert.match(visitorController, /visitor_not_found","Visitor not found/);
+  assert.match(visitorController, /visitor_access_denied","Visitor home authority is required/);
 });
 
 console.log("visitor-domain-extraction-smoke passed");

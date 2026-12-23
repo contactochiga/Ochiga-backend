@@ -16,25 +16,26 @@ function clone(value) {
 
 function createFakeSupabase() {
   const db = {
-    home_memberships: [{ id: "membership-1", home_id: "home-1", user_id: "resident-1", status: "active" }],
-    wallets: [{ id: "wallet-1", home_id: "home-1", user_id: "resident-1", balance: 15000, currency: "NGN", is_frozen: false, updated_at: daysAgo(0) }],
+    home_memberships: [{ id: "membership-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", status: "active" }],
+    wallets: [{ id: "wallet-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", balance: 15000, currency: "NGN", is_frozen: false, updated_at: daysAgo(0) }],
     wallet_transactions: [
-      { id: "tx-old", wallet_id: "wallet-1", home_id: "home-1", user_id: "resident-1", direction: "debit", type: "electricity", amount: 4200, reference: "ref-old", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(10), updated_at: daysAgo(10) },
-      { id: "tx-new", wallet_id: "wallet-1", home_id: "home-1", user_id: "resident-1", direction: "debit", type: "electricity", amount: 6100, reference: "ref-new", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "tx-old", wallet_id: "wallet-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", direction: "debit", type: "electricity", amount: 4200, reference: "ref-old", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(10), updated_at: daysAgo(10) },
+      { id: "tx-new", wallet_id: "wallet-1", home_id: "home-1", user_id: "11111111-1111-4111-8111-111111111111", direction: "debit", type: "electricity", amount: 6100, reference: "ref-new", status: "confirmed", metadata: { service_category: "electricity" }, created_at: daysAgo(1), updated_at: daysAgo(1) },
     ],
     maintenance_requests: [
-      { id: "mr-old", estate_id: "estate-1", home_id: "home-1", resident_id: "resident-1", title: "Leaking kitchen tap", description: null, category: "plumbing", priority: "medium", status: "open", assigned_to: null, created_at: daysAgo(20), updated_at: daysAgo(20) },
-      { id: "mr-new", estate_id: "estate-1", home_id: "home-1", resident_id: "resident-1", title: "AC not cooling", description: null, category: "hvac", priority: "high", status: "open", assigned_to: "Tech Dele", created_at: daysAgo(2), updated_at: daysAgo(2) },
+      { id: "mr-old", estate_id: "estate-1", home_id: "home-1", resident_id: "11111111-1111-4111-8111-111111111111", title: "Leaking kitchen tap", description: null, category: "plumbing", priority: "medium", status: "open", assigned_to: null, created_at: daysAgo(20), updated_at: daysAgo(20) },
+      { id: "mr-new", estate_id: "estate-1", home_id: "home-1", resident_id: "11111111-1111-4111-8111-111111111111", title: "AC not cooling", description: null, category: "hvac", priority: "high", status: "open", assigned_to: "Tech Dele", created_at: daysAgo(2), updated_at: daysAgo(2) },
     ],
     visitor_access: [
-      { id: "va-old", estate_id: "estate-1", home_id: "home-1", visitor_name: "Chidi Okafor", purpose: "Delivery", access_code: "9911", status: "used", expires_at: daysAgo(4), created_at: daysAgo(5), updated_at: daysAgo(4) },
-      { id: "va-new", estate_id: "estate-1", home_id: "home-1", visitor_name: "Amara Bello", purpose: "Guest", access_code: "4471", status: "expected", expires_at: daysAgo(-1), created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "va-old", estate_id: "estate-1", home_id: "home-1", created_by: "11111111-1111-4111-8111-111111111111", resident_id: "11111111-1111-4111-8111-111111111111", visitor_name: "Chidi Okafor", purpose: "Delivery", access_code: "9911", status: "entered", expires_at: daysAgo(4), created_at: daysAgo(5), updated_at: daysAgo(4) },
+      { id: "va-new", estate_id: "estate-1", home_id: "home-1", created_by: "11111111-1111-4111-8111-111111111111", resident_id: "11111111-1111-4111-8111-111111111111", visitor_name: "Amara Bello", purpose: "Guest", access_code: "4471", status: "active", expires_at: daysAgo(-1), created_at: daysAgo(1), updated_at: daysAgo(1) },
+      { id: "va-other", estate_id: "estate-1", home_id: "home-1", created_by: "22222222-2222-4222-8222-222222222222", resident_id: "22222222-2222-4222-8222-222222222222", visitor_name: "Other resident visitor", purpose: "Private", access_code: "9999", status: "active", expires_at: daysAgo(-1), created_at: daysAgo(0) },
     ],
     facility_incidents: [
       { id: "fi-1", estate_id: "estate-1", home_id: "home-1", room_id: null, title: "Gate sensor fault", incident_type: "access", severity: "medium", status: "open", location: "Main gate", opened_at: daysAgo(3), acknowledged_at: null, resolved_at: null, closed_at: null, updated_at: daysAgo(3) },
     ],
     estate_memberships: [
-      {id:"membership-1",estate_id:"estate-1",user_id:"resident-1",role:"resident",status:"active"},
+      {id:"membership-1",estate_id:"estate-1",user_id:"11111111-1111-4111-8111-111111111111",role:"resident",status:"active"},
       {id:"membership-manager",estate_id:"estate-1",user_id:"manager-1",role:"facility_manager",status:"active"},
       {id:"membership-resident-2",estate_id:"estate-1",user_id:"resident-2",role:"resident",status:"active"},
     ],
@@ -164,6 +165,11 @@ function createFakeSupabase() {
         const walletIds = this.orFilter.match(/wallet_id\.in\.\(([^)]+)\)/)?.[1]?.split(",").map((item) => item.trim()) || [];
         rows = rows.filter((row) => String(row.home_id || "") === home || walletIds.includes(String(row.wallet_id || "")));
       }
+      if(this.orFilter && this.table === "visitor_access") {
+        const owner=this.orFilter.match(/^created_by\.eq\.([0-9a-f-]+),resident_id\.eq\.\1$/i)?.[1];
+        assert.ok(owner, "visitor evidence must apply exact canonical owner filter");
+        rows=rows.filter(row=>row.created_by===owner||row.resident_id===owner);
+      }
       if (this.orderColumn) rows.sort((a, b) => String(b[this.orderColumn] || "").localeCompare(String(a[this.orderColumn] || "")));
       if (this.limitCount) rows = rows.slice(0, this.limitCount);
       if (this.countMode) return { data: null, count: rows.length, error: null };
@@ -209,8 +215,8 @@ const { readFile } = await import("node:fs/promises");
 
 for (const capability of readModules.buildPhaseBReadCapabilities()) registryModule.capabilityRegistry.register(capability);
 
-const resident = { id: "resident-1", role: "resident", estate_id: "estate-1", home_id: "home-1", permissions: ["maintenance.read", "wallets.read", "community.read"] };
-const context = { actor_id: "resident-1", surface: "consumer", role: "resident", permissions: resident.permissions, estate_id: "estate-1", home_id: "home-1", module: "home", resolved_at: now.toISOString() };
+const resident = { id: "11111111-1111-4111-8111-111111111111", role: "resident", estate_id: "estate-1", home_id: "home-1", permissions: ["maintenance.read", "wallets.read", "community.read"] };
+const context = { actor_id: "11111111-1111-4111-8111-111111111111", surface: "consumer", role: "resident", permissions: resident.permissions, estate_id: "estate-1", home_id: "home-1", module: "home", resolved_at: now.toISOString() };
 
 async function run(prompt, threadId = null) {
   return orchestratorModule.conversationOrchestrator.run({
@@ -460,6 +466,7 @@ await check("wallet history excludes reconciled accounting shadows without dropp
 await check("visitors thread: who visited this week -> latest -> did they arrive", async () => {
   const listResponse = await run("Show visitor access this week.");
   assert.match(listResponse.answer, /2 visitor access record/i);
+  assert.doesNotMatch(listResponse.answer, /Other resident visitor|9999|4471|9911/, "same-home nonowner and bearer credentials must never enter the answer");
   const threadId = listResponse.thread_id;
 
   const latestResponse = await run("Who was the latest?", threadId);
@@ -469,7 +476,7 @@ await check("visitors thread: who visited this week -> latest -> did they arrive
 
   const arrivedResponse = await run("Did that person arrive?", threadId);
   assert.equal(arrivedResponse.execution.orchestrator_v2.followup.reference_type, "status_check");
-  assert.match(arrivedResponse.answer, /expected/i);
+  assert.match(arrivedResponse.answer, /active|pending|awaiting|not yet/i);
 });
 
 await check("security thread: incidents -> latest -> where -> resolved", async () => {

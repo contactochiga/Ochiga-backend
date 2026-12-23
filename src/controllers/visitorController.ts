@@ -3,125 +3,38 @@ import type { VisitorTransitionSnapshot } from "../services/visitorAccessTransit
 import { Request, Response } from "express";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { generateAccessCode } from "../services/codeService";
-import { createQrForLink } from "../services/qrService";
-import { notifyUser, NotificationPayload } from "../services/NotificationService";
-import { publishSourceIntelligenceEvent } from "../intelligence-core";
 import { createPublicApiError, sendPublicApiError } from "../services/publicApi";
-import { transitionVisitorAccessStatus, visitorCredentialValid } from "../services/visitorAccessTransition";
-
-// Wave 6 Slice 11 -- the observed prior-state vocabulary a decision can
-// legitimately act on. Matches facilityAutomationService.ts's own existing
-// visitor.approve precondition (`["active", "pending"]`) exactly rather
-// than inventing a third interpretation -- "pending" is defensively
-// tolerated there even though createVisitor only ever writes "active".
-const VISITOR_DECISION_FROM_STATES = ["active", "pending"];
-
-// Office roles (facility operators / staff) may act on visitor rows across the
-// estate they belong to, even when they have no home_id of their own.
-const ESTATE_OPERATOR_ROLES = new Set([
-  "facility_manager",
-  "security_operator",
-  "maintenance_operator",
-  "finance_operator",
-  "estate_admin",
-  "ochiga_admin",
-  "super_admin",
-]);
+import { visitorCredentialValid } from "../services/visitorAccessTransition";
+import { applyVisitorLifecycle, hasVisitorGateAuthority, hasVisitorHomeAuthority, ownsVisitorPass, readVisitorHomeLabel, readVisitorTimeline, recordVisitorCodeCheck, recordVisitorCreated, visitorResponseRow } from "../services/visitorLifecycle";
 
 const DEFAULT_EXPIRES_HOURS = Number(process.env.VISITOR_DEFAULT_EXPIRES_HOURS || 12);
-const VISITOR_LINK_BASE = process.env.VISITOR_LINK_BASE || "";
-
-function requireUserContext(req: Request) {
-  const user = (req as any).user as any;
-
-  const estateId = (req as any).oisContext?.estate_id || user?.estate_id || user?.estateId;
-  const homeId = (req as any).oisContext?.home_id || user?.home_id || user?.homeId;
-  const userId = user?.id;
-
-  if (!userId) throw new Error("Not authenticated");
-  if (!estateId) throw new Error("User has no estate context");
-  if (!homeId) throw new Error("User has no home context");
-
-  return { user, userId, estateId, homeId };
-}
 
 function readUserContext(req: Request) {
-  const user = (req as any).user as any;
-  return {
-    user,
-    userId: user?.id ? String(user.id) : "",
-    estateId: (req as any).oisContext?.estate_id || user?.estate_id || user?.estateId || null,
-    homeId: (req as any).oisContext?.home_id || user?.home_id || user?.homeId || null,
-    role: String(user?.role || "guest").toLowerCase(),
-  };
+  const user = (req as any).user;
+  // Once the membership-checked context resolver runs, a null home/estate
+  // is meaningful. Never restore an unverified claim from req.user.
+  const context = (req as any).oisContext;
+  return {user,userId:String(user?.id||""),estateId:context ? context.estate_id : user?.estate_id||user?.estateId||null,homeId:context ? context.home_id : user?.home_id||user?.homeId||null};
+}
+function requireUserContext(req:Request){
+ const ctx=readUserContext(req);
+ if(!ctx.userId)throw createPublicApiError(401,"unauthenticated","Not authenticated");
+ if(!ctx.estateId||!ctx.homeId)throw createPublicApiError(403,"missing_home_context","Select your authorised home first.");
+ return ctx;
 }
 
-function isEstateOperator(role: string) {
-  return ESTATE_OPERATOR_ROLES.has(String(role || "").toLowerCase());
-}
-
-/**
- * Security: assert the caller actually owns / is authorized to act on a
- * specific visitor_access row. Prevents IDOR (cross-estate / cross-home
- * access by forged :id). Residents may only act on rows in their own home;
- * estate operators may act on any row in their own estate.
- *
- * Returns the verified visitor row or throws a PublicApiError.
- */
-async function authorizeVisitorForUser(
-  visitorId: string,
-  context: { userId: string; estateId: string | null; homeId: string | null; role: string },
-  select: string = "*"
-): Promise<any> {
-  if (!context.userId) throw createPublicApiError(401, "unauthenticated", "Not authenticated");
-  if (!context.estateId) throw createPublicApiError(403, "missing_estate_context", "User has no estate context");
-
-  const { data: row, error } = await supabaseAdmin
-    .from("visitor_access")
-    .select(select)
-    .eq("id", visitorId)
-    .maybeSingle();
-
-  if (error) throw createPublicApiError(500, "visitor_lookup_failed", "Visitor could not be verified.");
-  if (!row) throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
-
-  const rowEstateId = String((row as any).estate_id || "");
-  const rowHomeId = String((row as any).home_id || "");
-
-  // Estate must always match.
-  if (rowEstateId && rowEstateId !== String(context.estateId)) {
-    throw createPublicApiError(403, "visitor_access_denied", "You are not authorized to access this visitor.");
-  }
-
-  // Residents are scoped to their home; operators are scoped to the estate.
-  const operator = isEstateOperator(context.role);
-  if (!operator) {
-    if (!rowHomeId || rowHomeId !== String(context.homeId || "")) {
-      throw createPublicApiError(403, "visitor_access_denied", "You are not authorized to access this visitor.");
-    }
-  }
-
-  return row as any;
-}
-
-function publishVisitorAccessEvent(visitor: any, eventType: string, actorId?: string | null) {
-  void publishSourceIntelligenceEvent({
-    source: "consumer",
-    surface: "consumer",
-    event_type: eventType,
-    category: "visitor",
-    estate_id: visitor?.estate_id || null,
-    home_id: visitor?.home_id || null,
-    actor_id: actorId || visitor?.created_by || visitor?.resident_id || null,
-    entity_type: "visitor_access",
-    entity_id: visitor?.id || null,
-    entity_label: visitor?.visitor_name || "Visitor access",
-    severity: /denied|expired/i.test(eventType) ? "attention" : "info",
-    title: `${visitor?.visitor_name || "Visitor"} access ${eventType.split(".").pop() || "updated"}`,
-    summary: `Visitor access is ${visitor?.status || "updated"}.`,
-    payload: { status: visitor?.status || null, purpose: visitor?.purpose || null, expires_at: visitor?.expires_at || null },
-    occurred_at: visitor?.updated_at || visitor?.created_at,
-  }, { source_table: "visitor_access", source_event_id: `${visitor?.id || "unknown"}:${eventType}` });
+async function authorizeVisitorForUser(visitorId:string,ctx:ReturnType<typeof readUserContext>,permission:"visitors.create"|"visitors.manage"="visitors.create",gateOnly=false){
+ if(!ctx.userId)throw createPublicApiError(401,"unauthenticated","Not authenticated");
+ if(!ctx.estateId)throw createPublicApiError(403,"missing_estate_context","Select the authorised estate first.");
+ const gate=await hasVisitorGateAuthority(ctx.user,ctx.estateId);
+ if(gateOnly&&!gate)throw createPublicApiError(403,"visitor_gate_authority_required","Current gate authority is required.");
+ if(!gate&&!await hasVisitorHomeAuthority(ctx.user,ctx.estateId,ctx.homeId,permission))throw createPublicApiError(403,"visitor_access_denied","Visitor home authority is required.");
+ let query=supabaseAdmin.from("visitor_access").select("*").eq("id",visitorId).eq("estate_id",ctx.estateId);
+ if(!gate)query=query.eq("home_id",ctx.homeId);
+ const {data,error}=await query.maybeSingle();
+ if(error)throw createPublicApiError(503,"visitor_lookup_failed","Visitor could not be verified.");
+ if(!data||String(data.estate_id)!==String(ctx.estateId)||!data.home_id||(!gate&&(String(data.home_id)!==String(ctx.homeId)||!ownsVisitorPass(data,ctx.userId))))throw createPublicApiError(404,"visitor_not_found","Visitor not found.");
+ return {row:data,gate};
 }
 
 /**
@@ -142,7 +55,8 @@ export async function createGovernedVisitor(req: Request, res: Response, visitor
 async function createVisitorRecord(req: Request, res: Response, governedId?: string) {
   const ctx = readUserContext(req);
   try {
-    const { userId, estateId, homeId } = requireUserContext(req);
+    const { userId, estateId, homeId, user } = requireUserContext(req);
+    if (!await hasVisitorHomeAuthority(user,estateId,homeId)) throw createPublicApiError(403,"visitor_access_denied","Current visitor creation permission in this home is required.");
 
     const {
       name,
@@ -152,25 +66,31 @@ async function createVisitorRecord(req: Request, res: Response, governedId?: str
       expires_hours,   // optional
     } = req.body || {};
 
-    if (!name || !String(name).trim()) {
-      return res.status(400).json({ error: "name is required" });
+    const visitorName=typeof name==="string"?name.trim():"";
+    const visitorPhone=typeof phone==="string"?phone.trim().replace(/[ ()-]/g,""):"";
+    const visitorPurpose=typeof purpose==="string"?purpose.trim():"";
+    const hours=expires_hours===undefined||expires_hours===null?DEFAULT_EXPIRES_HOURS:Number(expires_hours);
+    if(!visitorName||visitorName.length>80||/[\p{Cc}\p{Cf}]/u.test(visitorName))throw createPublicApiError(400,"visitor_name_invalid","A visitor name of 1–80 characters is required.");
+    if(!/^\+?\d{7,15}$/.test(visitorPhone))throw createPublicApiError(400,"visitor_phone_invalid","Enter a valid visitor phone number.");
+    if(visitorPurpose.length>240||/[\p{Cc}\p{Cf}]/u.test(visitorPurpose))throw createPublicApiError(400,"visitor_purpose_invalid","Visitor purpose must be 240 characters or less.");
+    if(!Number.isInteger(hours)||hours<1||hours>12)throw createPublicApiError(400,"visitor_expiry_invalid","Visitor access validity must be 1–12 whole hours.");
+    if(navigation_mode&&navigation_mode!=="code")throw createPublicApiError(400,"visitor_navigation_unavailable","Only code-based visitor access is currently available.");
+    const expiresAt=new Date(Date.now()+hours*3600000).toISOString();
+    // Match conversational duplicate protection and avoid knowingly issuing
+    // another unexpired token to the same owner/phone.
+    const existing=await supabaseAdmin.from("visitor_access").select("id").eq("estate_id",estateId).eq("home_id",homeId).eq("created_by",userId).eq("visitor_phone",visitorPhone).in("status",["active","pending","approved"]).gt("expires_at",new Date().toISOString()).limit(1);
+    if(existing.error)throw createPublicApiError(503,"visitor_lookup_failed","Existing visitor passes could not be verified.");
+    if(existing.data?.length)throw createPublicApiError(409,"visitor_pass_exists","An unexpired pass already exists for this visitor phone.");
+    // Application-level collision avoidance; DB uniqueness remains a later
+    // migration gate. A duplicate code at verification always fails closed.
+    let accessCode="";
+    for(let attempt=0;attempt<5;attempt++){
+     const candidate=await generateAccessCode();
+     const lookup=await supabaseAdmin.from("visitor_access").select("id").eq("estate_id",estateId).eq("access_code",candidate).limit(1);
+     if(lookup.error)throw createPublicApiError(503,"visitor_code_unavailable","Visitor code could not be generated safely.");
+     if(!lookup.data?.length){accessCode=candidate;break;}
     }
-
-    // Your DB column is NOT NULL, so enforce it.
-    if (!phone || !String(phone).trim()) {
-      return res.status(400).json({ error: "phone is required" });
-    }
-
-    const accessCode = await generateAccessCode();
-
-    const hours = Number(expires_hours || DEFAULT_EXPIRES_HOURS);
-    const expiresAt =
-      Number.isFinite(hours) && hours > 0
-        ? new Date(Date.now() + hours * 3600 * 1000).toISOString()
-        : null;
-
-    const navMode = String(navigation_mode || "code");
-
+    if(!accessCode)throw createPublicApiError(503,"visitor_code_unavailable","Visitor code could not be generated safely.");
     // Insert matching your actual visitor_access columns
     const { data, error } = await supabaseAdmin
       .from("visitor_access")
@@ -181,13 +101,13 @@ async function createVisitorRecord(req: Request, res: Response, governedId?: str
           home_id: homeId,
           created_by: userId,
           resident_id: userId, // optional in table, but we set it (helps)
-          visitor_name: String(name).trim(),
-          visitor_phone: String(phone).trim(),
-          purpose: purpose ? String(purpose).trim() : null,
+          visitor_name: visitorName,
+          visitor_phone: visitorPhone,
+          purpose: visitorPurpose || null,
           access_code: String(accessCode),
           status: "active",
           expires_at: expiresAt,
-          navigation_mode: navMode,
+          navigation_mode: "code",
         },
       ])
       .select()
@@ -197,42 +117,12 @@ async function createVisitorRecord(req: Request, res: Response, governedId?: str
       throw createPublicApiError(500, "visitor_create_failed", "Visitor could not be created.");
     }
 
-    const visitorId = data.id as string;
-    publishVisitorAccessEvent(data, "visitor_access.created", userId);
-
-    // Build link + QR (optional)
-    const link = VISITOR_LINK_BASE ? `${VISITOR_LINK_BASE}/${visitorId}` : null;
-
-    let qrS3Url: string | null = null;
-    if (link) {
-      try {
-        qrS3Url = await createQrForLink(link, visitorId);
-        // If you have qr_s3_url column later, you can update it safely.
-        // For now: don’t hard-fail if column doesn't exist.
-        await supabaseAdmin.from("visitor_access").update({ qr_s3_url: qrS3Url } as any).eq("id", visitorId);
-      } catch {
-        // ignore QR failures; creation still succeeds
-      }
-    }
-
-    // Notify resident
-    const payload: NotificationPayload = {
-      title: "New Visitor Created",
-      type: "visitor",
-      entityId: visitorId,
-      message: `New visitor "${data.visitor_name}" created.`,
-      payload: { link, accessCode, visitorName: data.visitor_name, visitorId, visitor_id: visitorId, estate_id: estateId, home_id: homeId },
-    };
-
-    await notifyUser(userId, payload);
-
-    return res.json({
-      ok: true,
-      visitor: data,
-      link,
-      code: accessCode,
-      qr: qrS3Url,
-    });
+    // Durable record already exists. Notification delivery cannot turn
+    // creation into a failed insert and invite duplicate retries.
+    try { await recordVisitorCreated(data,userId); } catch { /* record remains authoritative */ }
+    // No public guest-link verifier exists; a record UUID is not a usable
+    // public credential. Only the authenticated owner sees the code.
+    return res.json({ok:true,visitor:visitorResponseRow(data,true),link:null,code:accessCode,qr:null});
   } catch (err: any) {
     return sendPublicApiError(res, err, { statusCode: 500, code: "create_visitor_failed", message: "Create visitor failed." }, { operation: "visitor.create", actor_id: ctx.userId });
   }
@@ -245,12 +135,13 @@ async function createVisitorRecord(req: Request, res: Response, governedId?: str
 export async function listMyVisitors(req: Request, res: Response) {
   const ctx = readUserContext(req);
   try {
-    const { userId, estateId, homeId } = ctx;
+    const { userId, estateId, homeId, user } = ctx;
     if (!userId) throw createPublicApiError(401, "unauthenticated", "Not authenticated");
     if (!estateId || !homeId) {
       return res.json({ items: [] });
     }
 
+    if(!await hasVisitorHomeAuthority(user,estateId,homeId))throw createPublicApiError(403,"visitor_access_denied","Current visitor home authority is required.");
     const { data, error } = await supabaseAdmin
       .from("visitor_access")
       .select("*")
@@ -261,7 +152,7 @@ export async function listMyVisitors(req: Request, res: Response) {
 
     if (error) throw createPublicApiError(500, "visitor_list_failed", "Visitor list could not be loaded.");
 
-    return res.json({ items: data || [] });
+    return res.json({ items: (data || []).filter(row=>ownsVisitorPass(row,userId)).map(row=>visitorResponseRow(row,true)) });
   } catch (err: any) {
     return sendPublicApiError(res, err, { statusCode: 500, code: "list_my_visitors_failed", message: "List my visitors failed." }, { operation: "visitor.listMine", actor_id: ctx.userId });
   }
@@ -271,299 +162,42 @@ export async function listMyVisitors(req: Request, res: Response) {
  * VERIFY VISITOR BY CODE (estate-scoped)
  * - estateId comes from req.user
  */
-export async function verifyVisitor(req: Request, res: Response) {
-  try {
-    const { estateId } = requireUserContext(req);
-    const { code } = req.body || {};
-
-    if (!code) throw createPublicApiError(400, "code_required", "code is required");
-
-    const { data, error } = await supabaseAdmin
-      .from("visitor_access")
-      .select("*")
-      .eq("access_code", String(code))
-      .eq("estate_id", estateId)
-      .single();
-
-    if (error || !visitorCredentialValid(data)) {
-      throw createPublicApiError(404, "invalid_access_code", "Invalid or expired access code");
-    }
-
-    return res.json({ valid: true, visitor: data });
-  } catch (err: any) {
-    return sendPublicApiError(res, err, { statusCode: 500, code: "verify_visitor_failed", message: "Verify visitor failed." }, { operation: "visitor.verify", actor_id: readUserContext(req).userId });
-  }
+export async function verifyVisitor(req:Request,res:Response) {
+ const ctx=readUserContext(req);
+ try {
+   if(!await hasVisitorGateAuthority(ctx.user,ctx.estateId))throw createPublicApiError(403,"visitor_gate_authority_required","Current gate authority is required.");
+   const code=typeof req.body?.code==="string"?req.body.code.trim():"";
+   if(!/^\d{4,12}$/.test(code))throw createPublicApiError(400,"code_required","Enter a valid access code.");
+   const {data,error}=await supabaseAdmin.from("visitor_access").select("*").eq("access_code",code).eq("estate_id",ctx.estateId).maybeSingle();
+   if(error||!data?.home_id||!visitorCredentialValid(data))throw createPublicApiError(404,"invalid_access_code","Invalid or expired access code");
+   const home=await readVisitorHomeLabel(data);
+   if(!home)throw createPublicApiError(404,"invalid_access_code","Visitor destination could not be verified.");
+   const check_recorded=await recordVisitorCodeCheck(data,ctx.userId);
+   return res.json({valid:true,visitor:{...visitorResponseRow(data),home},check_recorded});
+ }catch(err){return sendPublicApiError(res,err,{statusCode:500,code:"verify_visitor_failed",message:"Verify visitor failed."},{operation:"visitor.verify",actor_id:ctx.userId});}
 }
 
-/**
- * APPROVE VISITOR
- * - keep simple: update status only (your table doesn't show verified_at)
- */
-export async function approveVisitor(req: Request, res: Response) {
-  return approveVisitorRecord(req,res);
+async function changeVisitor(req:Request,res:Response,target:string,snapshot?:VisitorTransitionSnapshot) {
+ const ctx=readUserContext(req);
+ try{
+  const id=String(req.params.id||"");
+  if(!id)throw createPublicApiError(400,"id_required","id is required");
+  const {row,gate}=await authorizeVisitorForUser(id,ctx,"visitors.manage",target==="entered"||target==="exited");
+  if(snapshot&&(snapshot.estate_id!==row.estate_id||snapshot.home_id!==row.home_id||snapshot.visitor_name!==row.visitor_name||snapshot.status!==row.status||snapshot.expires_at!==row.expires_at))throw createPublicApiError(409,"visitor_state_conflict","Reviewed visitor pass changed.");
+  // Preserve the original dedicated deny decision semantics. Revocation
+  // of an already-approved pass requires a reviewed snapshot (or explicit
+  // Facility status action); an old unreviewed deny must not undo approval.
+  if(target==="denied"&&!snapshot&&!["active","pending","denied"].includes(row.status))throw createPublicApiError(409,"visitor_state_conflict","Review the current visitor status before requesting revocation.");
+  const result=await applyVisitorLifecycle(row,target,ctx.userId,gate?"facility":"consumer",snapshot);
+  return res.json({ok:true,visitor:visitorResponseRow(result.row,!gate),analytics:result.analytics,durationMinutes:result.durationMinutes,effects_complete:result.effectsComplete});
+ }catch(err){return sendPublicApiError(res,err,{statusCode:500,code:"visitor_update_failed",message:"Visitor status could not be updated."},{operation:`visitor.${target}`,actor_id:ctx.userId,visitor_id:String(req.params.id||"")});}
 }
-
-// Server-only entry point; the reviewed snapshot is never accepted from the HTTP body.
-export async function approveGovernedVisitor(req: Request, res: Response, snapshot: VisitorTransitionSnapshot) {
-  return approveVisitorRecord(req,res,snapshot);
-}
-
-async function approveVisitorRecord(req: Request, res: Response, snapshot?: VisitorTransitionSnapshot) {
-  const ctx = readUserContext(req);
-  try {
-    requireUserContext(req);
-    const id = String(req.params.id || "");
-    if (!id) throw createPublicApiError(400, "id_required", "id is required");
-
-    // Security: verify the caller owns this visitor row before mutating.
-    await authorizeVisitorForUser(id, ctx, "id");
-
-    // Wave 6 Slice 11 -- compare-and-set: a concurrent deny/approve/expire
-    // on this exact row must not both succeed. Side effects (notify,
-    // publish) below only ever run on "applied" -- a losing decision emits
-    // nothing, so no actor can observe a phantom "approved" after another
-    // actor already decided the row.
-    const outcome = await transitionVisitorAccessStatus(id, VISITOR_DECISION_FROM_STATES, "approved", {}, snapshot);
-    if (outcome.code === "db_error") throw createPublicApiError(500, "visitor_update_failed", "Visitor could not be updated.");
-    if (outcome.code === "not_found") throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
-    if (outcome.code === "conflict") throw createPublicApiError(409, "visitor_state_conflict", `Visitor could not be approved: current status is "${outcome.currentStatus}".`, { current_status: outcome.currentStatus });
-    // "already_in_target" (idempotent repeat of a winning approve) and
-    // "applied" (this call won the CAS) both return the current row as a
-    // success -- neither re-emits side effects for an already-applied
-    // decision except "applied", which is the only branch that follows.
-    const data = outcome.row;
-    if (outcome.code === "applied") {
-      const residentId = data.resident_id || data.created_by;
-      if (residentId) {
-        const payload: NotificationPayload = {
-          title: "Visitor Approved",
-          type: "visitor",
-          entityId: id,
-          message: `Visitor "${data.visitor_name}" approved.`,
-          payload: { visitorId: id, visitor_id: id, estate_id: data.estate_id || null, home_id: data.home_id || null },
-        };
-        await notifyUser(residentId, payload);
-      }
-      publishVisitorAccessEvent(data, "visitor_access.approved");
-    }
-
-    return res.json({ ok: true, visitor: data });
-  } catch (err: any) {
-    return sendPublicApiError(res, err, { statusCode: 500, code: "approve_visitor_failed", message: "Approve visitor failed." }, { operation: "visitor.approve", actor_id: ctx.userId, visitor_id: String(req.params.id || "") });
-  }
-}
-
-/**
- * DENY VISITOR (so your "Deny" button works)
- */
-export async function denyVisitor(req: Request, res: Response) {
-  return denyVisitorRecord(req,res);
-}
-
-// Server-only reviewed revocation; never accept the snapshot from HTTP input.
-export async function denyGovernedVisitor(req: Request, res: Response, snapshot: VisitorTransitionSnapshot) {
-  return denyVisitorRecord(req,res,snapshot);
-}
-
-async function denyVisitorRecord(req: Request, res: Response, snapshot?: VisitorTransitionSnapshot) {
-  const ctx = readUserContext(req);
-  try {
-    requireUserContext(req);
-    const id = String(req.params.id || "");
-    if (!id) throw createPublicApiError(400, "id_required", "id is required");
-
-    // Security: verify the caller owns this visitor row before mutating.
-    await authorizeVisitorForUser(id, ctx, "id");
-
-    // Wave 6 Slice 11 -- same CAS discipline as approveVisitor above.
-    const outcome = await transitionVisitorAccessStatus(id, snapshot ? [snapshot.status] : VISITOR_DECISION_FROM_STATES, "denied", {}, snapshot);
-    if (outcome.code === "db_error") throw createPublicApiError(500, "visitor_update_failed", "Visitor could not be updated.");
-    if (outcome.code === "not_found") throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
-    if (outcome.code === "conflict") throw createPublicApiError(409, "visitor_state_conflict", `Visitor could not be denied: current status is "${outcome.currentStatus}".`, { current_status: outcome.currentStatus });
-    const data = outcome.row;
-    if (outcome.code === "applied") {
-      const residentId = data.resident_id || data.created_by;
-      if (residentId) {
-        const payload: NotificationPayload = {
-          title: "Visitor Denied",
-          type: "visitor",
-          entityId: id,
-          message: `Visitor "${data.visitor_name}" denied.`,
-          payload: { visitorId: id, visitor_id: id, estate_id: data.estate_id || null, home_id: data.home_id || null },
-        };
-        await notifyUser(residentId, payload);
-      }
-      publishVisitorAccessEvent(data, "visitor_access.denied");
-    }
-
-    return res.json({ ok: true, visitor: data });
-  } catch (err: any) {
-    return sendPublicApiError(res, err, { statusCode: 500, code: "deny_visitor_failed", message: "Deny visitor failed." }, { operation: "visitor.deny", actor_id: ctx.userId, visitor_id: String(req.params.id || "") });
-  }
-}
-
-/**
- * MARK ENTRY
- */
-export async function markEntry(req: Request, res: Response) {
-  const ctx = readUserContext(req);
-  try {
-    const { estateId, homeId, userId } = requireUserContext(req);
-    const id = String(req.params.id || "");
-    if (!id) throw createPublicApiError(400, "id_required", "id is required");
-
-    // Security: verify the caller owns this visitor row.
-    await authorizeVisitorForUser(id, ctx);
-
-    const arrivedAt = new Date().toISOString();
-
-    // Wave 6 Final B -- compare-and-set: entry is only legitimate from
-    // "approved" (the only real status meaning the visitor was cleared for
-    // physical entry -- see visitorAccessTransition.ts and approveVisitor
-    // above; nothing ever writes "entered" from any other prior status).
-    // A denied/expired/never-approved/already-entered visitor must not be
-    // silently overwritten by an unconditional update, and side effects
-    // (analytics write, notify, publish) below only ever run on "applied".
-    const outcome = await transitionVisitorAccessStatus(id, ["approved"], "entered");
-    if (outcome.code === "db_error") throw createPublicApiError(500, "visitor_update_failed", "Visitor could not be updated.");
-    if (outcome.code === "not_found") throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
-    if (outcome.code === "conflict") throw createPublicApiError(409, "visitor_state_conflict", `Visitor could not be marked entered: current status is "${outcome.currentStatus}".`, { current_status: outcome.currentStatus });
-
-    if (outcome.code === "already_in_target") {
-      // Idempotent repeat of a winning markEntry -- return the existing
-      // analytics row, never a second write.
-      const { data: existingAnalytics } = await supabaseAdmin.from("visitor_analytics").select("*").eq("visitor_access_id", id).maybeSingle();
-      return res.json({ ok: true, analytics: existingAnalytics || null });
-    }
-
-    const data = outcome.row;
-
-    // Upsert analytics by visitor_access_id -- only for the actor that
-    // actually won the transition.
-    const { data: analytics, error: aErr } = await supabaseAdmin
-      .from("visitor_analytics")
-      .upsert(
-        {
-          visitor_access_id: id,
-          estate_id: estateId,
-          home_id: homeId,
-          created_by: userId,
-          arrived_at: arrivedAt,
-        } as any,
-        { onConflict: "visitor_access_id" }
-      )
-      .select()
-      .single();
-
-    if (aErr) throw createPublicApiError(500, "visitor_analytics_failed", "Visitor analytics could not be updated.");
-
-    publishVisitorAccessEvent(data, "visitor_access.used", userId);
-
-    const residentId = data.resident_id || data.created_by;
-    if (residentId) {
-      const payload: NotificationPayload = {
-        title: "Visitor Entered",
-        type: "visitor",
-        entityId: id,
-        message: `Visitor "${data.visitor_name}" entered.`,
-        payload: { visitorId: id, visitor_id: id, arrivedAt, estate_id: data.estate_id || null, home_id: data.home_id || null },
-      };
-      await notifyUser(residentId, payload);
-    }
-
-    return res.json({ ok: true, analytics });
-  } catch (err: any) {
-    return sendPublicApiError(res, err, { statusCode: 500, code: "mark_entry_failed", message: "Mark entry failed." }, { operation: "visitor.markEntry", actor_id: ctx.userId, visitor_id: String(req.params.id || "") });
-  }
-}
-
-/**
- * MARK EXIT
- * - if analytics missing, create a 0-min record instead of 404
- */
-export async function markExit(req: Request, res: Response) {
-  const ctx = readUserContext(req);
-  try {
-    const { estateId, homeId, userId } = requireUserContext(req);
-    const id = String(req.params.id || "");
-    if (!id) throw createPublicApiError(400, "id_required", "id is required");
-
-    const exitedAt = new Date().toISOString();
-
-    // Security: verify the caller owns this visitor row.
-    await authorizeVisitorForUser(id, ctx);
-
-    // Wave 6 Final B -- compare-and-set: exit is only legitimate from
-    // "entered" (a visitor must have actually entered before they can
-    // exit). A never-entered or already-exited visitor must not be
-    // silently overwritten by an unconditional update, and side effects
-    // (analytics write, notify, publish) below only ever run on "applied".
-    const outcome = await transitionVisitorAccessStatus(id, ["entered"], "exited");
-    if (outcome.code === "db_error") throw createPublicApiError(500, "visitor_update_failed", "Visitor could not be updated.");
-    if (outcome.code === "not_found") throw createPublicApiError(404, "visitor_not_found", "Visitor not found");
-    if (outcome.code === "conflict") throw createPublicApiError(409, "visitor_state_conflict", `Visitor could not be marked exited: current status is "${outcome.currentStatus}".`, { current_status: outcome.currentStatus });
-
-    if (outcome.code === "already_in_target") {
-      // Idempotent repeat of a winning markExit -- return the existing
-      // duration, never a second write.
-      const { data: existingAnalytics } = await supabaseAdmin.from("visitor_analytics").select("*").eq("visitor_access_id", id).maybeSingle();
-      return res.json({ ok: true, durationMinutes: existingAnalytics?.duration_minutes ?? 0 });
-    }
-
-    const data = outcome.row;
-
-    // Try get analytics -- only for the actor that actually won the transition.
-    const { data: analytics } = await supabaseAdmin
-      .from("visitor_analytics")
-      .select("*")
-      .eq("visitor_access_id", id)
-      .maybeSingle();
-
-    let durationMinutes = 0;
-
-    if (analytics?.arrived_at) {
-      durationMinutes = Math.round(
-        (new Date(exitedAt).getTime() - new Date(analytics.arrived_at).getTime()) / 60000
-      );
-      await supabaseAdmin
-        .from("visitor_analytics")
-        .update({
-          exited_at: exitedAt,
-          duration_minutes: durationMinutes,
-        } as any)
-        .eq("visitor_access_id", id);
-    } else {
-      // Create fallback analytics
-      await supabaseAdmin.from("visitor_analytics").insert({
-        visitor_access_id: id,
-        estate_id: estateId,
-        home_id: homeId,
-        created_by: userId,
-        arrived_at: exitedAt,
-        exited_at: exitedAt,
-        duration_minutes: 0,
-      } as any);
-    }
-
-    publishVisitorAccessEvent(data, "visitor_access.exited", userId);
-
-    const residentId = data.resident_id || data.created_by;
-    if (residentId) {
-      const payload: NotificationPayload = {
-        title: "Visitor Exited",
-        type: "visitor",
-        entityId: id,
-        message: `Visitor "${data.visitor_name}" exited.`,
-        payload: { visitorId: id, visitor_id: id, exitedAt, durationMinutes, estate_id: data.estate_id || null, home_id: data.home_id || null },
-      };
-      await notifyUser(residentId, payload);
-    }
-
-    return res.json({ ok: true, durationMinutes });
-  } catch (err: any) {
-    return sendPublicApiError(res, err, { statusCode: 500, code: "mark_exit_failed", message: "Mark exit failed." }, { operation: "visitor.markExit", actor_id: ctx.userId, visitor_id: String(req.params.id || "") });
-  }
-}
+export async function approveVisitor(req:Request,res:Response){return changeVisitor(req,res,"approved");}
+export async function approveGovernedVisitor(req:Request,res:Response,snapshot:VisitorTransitionSnapshot){return changeVisitor(req,res,"approved",snapshot);}
+export async function denyVisitor(req:Request,res:Response){return changeVisitor(req,res,"denied");}
+export async function denyGovernedVisitor(req:Request,res:Response,snapshot:VisitorTransitionSnapshot){return changeVisitor(req,res,"denied",snapshot);}
+export async function markEntry(req:Request,res:Response){return changeVisitor(req,res,"entered");}
+export async function markExit(req:Request,res:Response){return changeVisitor(req,res,"exited");}
 
 /**
  * GET VISITOR INFO
@@ -571,21 +205,16 @@ export async function markExit(req: Request, res: Response) {
 export async function getVisitorInfo(req: Request, res: Response) {
   const ctx = readUserContext(req);
   try {
-    requireUserContext(req);
-    const id = String(req.params.id || "");
-    if (!id) throw createPublicApiError(400, "id_required", "id is required");
-
-    // Security: verify the caller owns this visitor row. The embedded
-    // "visitor_analytics(*)" projection was removed here -- no migration
-    // ever declared a foreign-key relationship from visitor_access to
-    // visitor_analytics, so PostgREST could not resolve the embed and this
-    // request failed for every visitor row with a generic "Visitor could
-    // not be verified." error, independent of the row's actual validity.
-    // The frontend's VisitorAccess type also never read an analytics field,
-    // so nothing depended on the embed succeeding.
-    const data = await authorizeVisitorForUser(id, ctx, "*");
-
-    return res.json({ visitor: data });
+    const id=String(req.params.id||"");
+    if(!id)throw createPublicApiError(400,"id_required","id is required");
+    const {row,gate}=await authorizeVisitorForUser(id,ctx);
+    const evidence=await readVisitorTimeline(row);
+    // Return only an exact authorized pass, and do not expose a credential
+    // if state/expiry changed while reading the timeline.
+    const owner=ownsVisitorPass(row,ctx.userId)&&row.home_id===ctx.homeId&&await hasVisitorHomeAuthority(ctx.user,ctx.estateId,ctx.homeId);
+    const latest=await supabaseAdmin.from("visitor_access").select("*").eq("id",row.id).eq("estate_id",row.estate_id).eq("home_id",row.home_id).maybeSingle();
+    if(latest.error||!latest.data||latest.data.status!==row.status||latest.data.expires_at!==row.expires_at||latest.data.created_by!==row.created_by||latest.data.resident_id!==row.resident_id)throw createPublicApiError(409,"visitor_state_conflict","Visitor pass changed; refresh for current details.");
+    return res.json({visitor:visitorResponseRow(latest.data,owner),timeline:evidence.timeline,timeline_complete:evidence.timeline_complete,link:null});
   } catch (err: any) {
     return sendPublicApiError(res, err, { statusCode: 500, code: "get_visitor_info_failed", message: "Get visitor info failed." }, { operation: "visitor.getInfo", actor_id: ctx.userId, visitor_id: String(req.params.id || "") });
   }
@@ -597,7 +226,8 @@ export async function getVisitorInfo(req: Request, res: Response) {
 export async function getAnalyticsForEstate(req: Request, res: Response) {
   const ctx = readUserContext(req);
   try {
-    const { estateId } = requireUserContext(req);
+    const { estateId, user } = ctx;
+    if(!await hasVisitorGateAuthority(user,estateId))throw createPublicApiError(403,"visitor_gate_authority_required","Current gate authority is required.");
 
     // only allow current estate
     const requestedEstateId = String(req.params.estateId || "");
@@ -605,18 +235,10 @@ export async function getAnalyticsForEstate(req: Request, res: Response) {
       throw createPublicApiError(403, "forbidden", "Forbidden");
     }
 
-    const { data: analytics, error } = await supabaseAdmin
-      .from("visitor_analytics")
-      .select("*")
-      .eq("estate_id", estateId);
-
-    if (error) throw createPublicApiError(500, "analytics_unavailable", "Visitor analytics could not be loaded.");
-
-    return res.json({
-      estateId,
-      totalVisitors: analytics?.length || 0,
-      records: analytics || [],
-    });
+    const { data: rows, error } = await supabaseAdmin.from("visitor_access").select("id,estate_id,home_id,status,created_at,expires_at").eq("estate_id",estateId).in("status",["entered","exited"]).order("created_at",{ascending:false}).limit(501);
+    if(error||!rows||rows.length>500)throw createPublicApiError(503,"analytics_unavailable","Visitor analytics could not be loaded for this estate.");
+    const history=await Promise.all(rows.map(row=>readVisitorTimeline(row)));
+    return res.json({estateId,totalVisitors:rows.length,records:history.map(e=>e.analytics).filter(Boolean),timeline_complete:history.every(e=>e.timeline_complete)});
   } catch (err: any) {
     return sendPublicApiError(res, err, { statusCode: 500, code: "get_analytics_failed", message: "Get analytics failed." }, { operation: "visitor.analytics", actor_id: ctx.userId, estate_id: String(req.params.estateId || "") });
   }

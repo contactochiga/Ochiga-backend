@@ -8,7 +8,7 @@ import crypto from "crypto";
  */
 export async function generateAccessCode(length = Number(process.env.VISITOR_CODE_LENGTH || 8)) {
   // numeric code
-  const safeLength = Number.isFinite(length) && length >= 4 ? Math.floor(length) : 8;
+  const safeLength = Number.isFinite(length) && length >= 4 && length <= 12 ? Math.floor(length) : 8;
   const min = Math.pow(10, safeLength - 1);
   const max = Math.pow(10, safeLength) - 1;
   return crypto.randomInt(min, max + 1).toString();

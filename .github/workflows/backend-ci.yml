@@ -135,6 +135,7 @@ jobs:
         run: |
           node scripts/consumer-visitor-clarification-regression.mjs
           node scripts/consumer-pending-visitors-regression.mjs
+          node scripts/visitor-lifecycle-release-regression.mjs
           node scripts/wave6-slice11-visitor-maintenance-transition-safety-smoke.mjs
 
       - name: Camera notification audience and policy regression

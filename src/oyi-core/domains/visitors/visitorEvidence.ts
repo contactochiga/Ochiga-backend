@@ -37,9 +37,10 @@ export function visitorRecordsFromContext(
 
 export function visitorAccessStatus(value: unknown) {
   const raw = text(value).toLowerCase();
-  if (/expired|revoked|denied|cancelled|cancelled/i.test(raw)) return "inactive";
-  if (/arrived|entered|checked_in|active|approved|valid/i.test(raw)) return "active";
-  if (/pending|waiting|requested/i.test(raw)) return "pending";
+  if (["active","pending","approved","entered","exited","denied","expired"].includes(raw)) return raw;
+  if (/revoked|cancelled/i.test(raw)) return "denied";
+  if (/arrived|checked_in/i.test(raw)) return "entered";
+  if (/waiting|requested/i.test(raw)) return "pending";
   return raw || "unknown";
 }
 
@@ -63,8 +64,8 @@ export function redactAccessCredentialForConversation(value: unknown) {
 // home_id rather than lose to it.
 function currentScope(input: CanonicalConversationRequest, oisContext: OisContext | null | undefined) {
   return {
-    estate_id: oisContext?.estate_id || input.estate_id || null,
-    home_id: oisContext?.home_id || input.home_id || null,
+    estate_id: oisContext?.estate_id || null,
+    home_id: oisContext?.home_id || null,
   };
 }
 
@@ -98,7 +99,8 @@ function unavailableVisitorFact(input: {
 
 function visitorFromRow(row: Record<string, unknown>, scope: ReturnType<typeof currentScope>): IntelligenceFact {
   const name = text(row.visitor_name) || "Visitor";
-  const status = visitorAccessStatus(row.status);
+  const rawStatus = visitorAccessStatus(row.status);
+  const status = ["active","pending","approved"].includes(rawStatus)&&!(Date.parse(String(row.expires_at||""))>Date.now())?"expired":rawStatus;
   return {
     fact_id: `visitor-access:${row.id}`,
     domain: "visitors",
@@ -110,9 +112,10 @@ function visitorFromRow(row: Record<string, unknown>, scope: ReturnType<typeof c
       visitor_name: name,
       purpose: text(row.purpose) || null,
       status,
+      recorded_status: rawStatus,
       // Never carry the raw access code into conversation evidence —
       // redacted at the source, matching redactAccessCredentialForConversation.
-      access_code: redactAccessCredentialForConversation(row.access_code),
+      access_code: null,
       expires_at: row.expires_at || null,
       created_at: row.created_at || null,
     },
@@ -144,7 +147,7 @@ export async function loadVisitorAccessFacts(
   // Wave 6 Slice 1B -- surface alone must never widen a home-scoped read to
   // an estate-wide one; the actor's real role must also carry Facility scope.
   const isFacilitySurface = input.surface === "facility" && actorHasFacilityReadScope(oisContext?.role);
-  if (isFacilitySurface ? !scope.estate_id : !scope.home_id) return [];
+  if (!oisContext?.actor_id||!scope.estate_id||(!isFacilitySurface&&!scope.home_id)) return [unavailableVisitorFact({scope,reason:"visitor_scope_unavailable",contract})];
   const diagnosticBase = {
     capability_key: "visitors.pending.read",
     surface: input.surface,
@@ -154,7 +157,7 @@ export async function loadVisitorAccessFacts(
   };
   const pending = options?.pendingConsumerOnly === true && input.surface === "consumer";
   const actorId = oisContext?.actor_id || "";
-  if (pending && (!oisContext?.home_id || !oisContext.estate_id || !uuidPattern.test(actorId))) {
+  if (!isFacilitySurface && (!oisContext?.home_id || !oisContext.estate_id || !uuidPattern.test(actorId))) {
     return [unavailableVisitorFact({ scope, reason: "visitor_pending_scope_unavailable", contract })];
   }
   try {
@@ -163,17 +166,14 @@ export async function loadVisitorAccessFacts(
       // visitor_access has no updated_at contract. Its authoritative
       // freshness marker is created_at; selecting an imagined column turns
       // every otherwise-authorised visitor read into an unavailable result.
-      .select("id,estate_id,home_id,visitor_name,purpose,access_code,status,expires_at,created_at")
+      .select("id,estate_id,home_id,visitor_name,purpose,status,expires_at,created_at")
       .order("created_at", { ascending: false })
       .limit(50);
-    query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("home_id", scope.home_id);
+    query = isFacilitySurface ? query.eq("estate_id", scope.estate_id) : query.eq("estate_id",scope.estate_id).eq("home_id", scope.home_id).or(`created_by.eq.${actorId},resident_id.eq.${actorId}`);
     if (pending) {
-      // Match the Consumer Visitors page: the resident's own pending passes,
-      // excluding expired passes (a missing expiry does not imply expiry).
-      // Filter in the database before the history limit is applied.
-      const now = new Date().toISOString();
-      query = query.eq("estate_id", scope.estate_id).ilike("status", "pending")
-        .or(`and(or(created_by.eq.${actorId},resident_id.eq.${actorId}),or(expires_at.is.null,expires_at.gt.${now}))`);
+      // Created passes use active; both active and pending await approval.
+      // A missing/expired credential is not valid and cannot count as pending.
+      query=query.in("status",["active","pending"]).gt("expires_at",new Date().toISOString());
     }
     const { data, error } = await query;
     if (error) throw error;

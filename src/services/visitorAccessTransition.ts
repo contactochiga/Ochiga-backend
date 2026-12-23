@@ -54,7 +54,7 @@ function missingUpdatedAtColumn(error: any) {
 // element array expresses a plain optimistic-concurrency snapshot guard
 // (the generic Facility status-setter's use case) rather than a named
 // lifecycle transition.
-export type VisitorTransitionSnapshot = { estate_id: string; home_id: string; visitor_name: string; status: string; expires_at: string };
+export type VisitorTransitionSnapshot = { estate_id: string; home_id: string; visitor_name: string; status: string; expires_at: string | null };
 
 export async function transitionVisitorAccessStatus(
   id: string,
@@ -73,7 +73,8 @@ export async function transitionVisitorAccessStatus(
   const requiresValidity = to === "approved" || to === "entered";
   const update = (values: Record<string, unknown>) => {
     let query = supabaseAdmin.from("visitor_access").update(values as any).eq("id", id).in("status", permitted);
-    if (snapshot) query = query.eq("estate_id", snapshot.estate_id).eq("home_id", snapshot.home_id).eq("visitor_name", snapshot.visitor_name).eq("status", snapshot.status).eq("expires_at", snapshot.expires_at);
+    if (snapshot) query = query.eq("estate_id", snapshot.estate_id).eq("home_id", snapshot.home_id).eq("visitor_name", snapshot.visitor_name).eq("status", snapshot.status);
+    if (snapshot) query = snapshot.expires_at===null ? query.is("expires_at",null) : query.eq("expires_at",snapshot.expires_at);
     if (requiresValidity) query = query.gt("expires_at", new Date().toISOString());
     return query.select("*").maybeSingle();
   };
@@ -104,7 +105,7 @@ export async function transitionVisitorAccessStatus(
 export const VISITOR_CONVERSATIONAL_MAX_HOURS=12;
 export type VisitorExtensionSnapshot=VisitorTransitionSnapshot & {created_at:string};
 export function visitorExtendedExpiry(snapshot:VisitorExtensionSnapshot,hours:number,now=Date.now()):string|null{
- const created=Date.parse(snapshot.created_at),old=Date.parse(snapshot.expires_at);
+ const created=Date.parse(snapshot.created_at),old=Date.parse(snapshot.expires_at||"");
  if(!visitorCredentialValid(snapshot,now)||!Number.isFinite(created)||created>now||old<=created||!Number.isInteger(hours)||hours<1||hours>VISITOR_CONVERSATIONAL_MAX_HOURS)return null;
  const next=old+hours*3600000;
  return next<=created+VISITOR_CONVERSATIONAL_MAX_HOURS*3600000?new Date(next).toISOString():null;

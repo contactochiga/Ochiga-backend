@@ -21,7 +21,7 @@ let dbError = null;
 supabaseAdmin.from = (table) => {
   assert.equal(table, "visitor_access");
   const q = { then(resolve) { resolve({ data: rows, error: dbError }); } };
-  for (const op of ["select", "order", "limit", "eq", "ilike", "or"]) {
+  for (const op of ["select", "order", "limit", "eq", "in", "gt", "or"]) {
     q[op] = (...args) => { calls.push([op, ...args]); return q; };
   }
   return q;
@@ -44,11 +44,12 @@ assert.equal(requestsPendingVisitorAccess("Show me my visitor history."), false)
 const empty = await list(pending);
 assert.equal(empty.result.status, "empty");
 assert.match(empty.response.answer, /no pending visitor requests/);
-assert.deepEqual(calls.filter(([op]) => op === "eq"), [["eq", "home_id", home_id], ["eq", "estate_id", estate_id]]);
-assert.ok(calls.some(([op, field, val]) => op === "ilike" && field === "status" && val === "pending"));
-assert.ok(calls.some(([op, value]) => op === "or" && value.includes(`or(created_by.eq.${actor_id},resident_id.eq.${actor_id})`) && /or\(expires_at\.is\.null,expires_at\.gt\./.test(value)));
+assert.deepEqual(calls.filter(([op]) => op === "eq"), [["eq", "estate_id", estate_id], ["eq", "home_id", home_id]]);
+assert.ok(calls.some(([op, field, val]) => op === "in" && field === "status" && JSON.stringify(val)==JSON.stringify(["active","pending"])));
+assert.ok(calls.some(([op, value]) => op === "or" && value===`created_by.eq.${actor_id},resident_id.eq.${actor_id}`));
+assert.ok(calls.some(([op, field, val]) => op === "gt" && field === "expires_at" && Number.isFinite(Date.parse(val))));
 
-rows = [{ id: "pass-a", visitor_name: "Expected visitor", status: "pending", access_code: "SECRET_VISITOR_CODE" }];
+rows = [{ id: "pass-a", visitor_name: "Expected visitor", status: "active", expires_at:new Date(Date.now()+3600000).toISOString(), access_code: "SECRET_VISITOR_CODE" }];
 const found = await list(pending);
 assert.match(found.response.answer, /1 pending visitor request/);
 assert.doesNotMatch(JSON.stringify(found), /SECRET_VISITOR_CODE/);
@@ -57,7 +58,8 @@ calls.length = 0;
 rows = [{ id: "pass-b", visitor_name: "Old visitor", status: "expired" }];
 const history = await list("Show me my visitor history.");
 assert.match(history.response.answer, /1 visitor access record/);
-assert.ok(!calls.some(([op]) => ["ilike", "or"].includes(op)));
+assert.ok(!calls.some(([op]) => ["in", "gt"].includes(op)));
+assert.ok(calls.some(([op,value])=>op==="or"&&value===`created_by.eq.${actor_id},resident_id.eq.${actor_id}`));
 
 calls.length = 0;
 const notScoped = await list(pending, null);
