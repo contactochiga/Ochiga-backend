@@ -1026,7 +1026,17 @@ export function buildPhaseBReadCapabilities(): CapabilityModule[] {
           const fact=matches[0],value=fact.value as Record<string,unknown>;
           const card=visitorCard({id:fact.object?.canonical_id,estate_id:fact.scope.estate_id,home_id:fact.scope.home_id,visitor_name:value.visitor_name,status:value.recorded_status,expires_at:value.expires_at});
           const resultSet=setFor([fact],"inspect");
-          if(card)return {status:"answered",answer:context.input.surface==="consumer"?"Here is the visitor pass. Open the pass for current details.":`${value.visitor_name}'s visitor pass is ${["active","pending"].includes(String(value.status))?"awaiting approval":value.status}.`,blocks:[card],presentation_policy:{...resultPresentation("detail"),allowed_supporting_blocks:["text","visitor_pass"],snapshot_mode:"current_state_snapshot"},...(resultSet?{metadata:{result_set:resultSet}}:{})};
+          if(card){
+            // A direct question about arrival, departure or status deserves a
+            // spoken/text answer too. General details use the live card.
+            const prompt=String(context.input.message||"");
+            const asksStatus=/\b(arriv\w*|enter\w*|leave|left|depart\w*|check(?:ed)? (?:in|out)|approved|denied|expired)\b/i.test(prompt)||/^(?:what|is|has|did|was)\b.*\bstatus\b/i.test(prompt);
+            const state=String(value.status||"unknown");
+            const statusLabel=({"active":"awaiting approval","pending":"awaiting approval","approved":"approved","entered":"checked in","exited":"checked out","denied":"denied","rejected":"denied","expired":"expired"} as Record<string,string>)[state]||"unverified";
+            const observed=`${value.visitor_name}'s recorded pass status is ${statusLabel}.`;
+            const answer=context.input.surface==="consumer"?(asksStatus?observed:request?.kind==="latest"?`The latest visitor pass is for ${value.visitor_name}.`:"Here is the visitor pass.")+" Open the pass for current details.":observed;
+            return {status:"answered",answer,blocks:[card],presentation_policy:{...resultPresentation("detail"),allowed_supporting_blocks:["text","visitor_pass"],snapshot_mode:"current_state_snapshot"},...(resultSet?{metadata:{result_set:resultSet}}:{})};
+          }
           return {status:"unavailable",answer:"The selected visitor pass could not be presented safely. Open Visitors for current status.",presentation_policy:resultPresentation("text")};
         }
         // Number the visible list in its exact sorted order so later ordinal
