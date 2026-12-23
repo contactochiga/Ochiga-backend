@@ -1,3 +1,4 @@
+import { isSecurityDeskThread } from "./services/securityDeskCommunication";
 import { createThreadVoiceSocketRegistrar } from "./services/internalCalls/threadVoiceSocketRegistrar";
 import { createInternalCallSocketRegistrar } from "./services/internalCalls/internalCallSocketHandlers";
 // src/server.ts
@@ -79,6 +80,8 @@ async function canAccessHomeSocketResource(user: any, homeId: string) {
 
 async function canAccessThreadSocketResource(user: any, threadId: string) {
   if (!user?.id || !threadId) return false;
+  const thread=await supabaseAdmin.from("dm_threads").select("kind,title").eq("id",threadId).maybeSingle();
+  if(thread.error||!thread.data||isSecurityDeskThread(thread.data))return false;
   if (hasPermission(user, "office.read")) return true;
   const { data: member } = await supabaseAdmin
     .from("dm_thread_members")

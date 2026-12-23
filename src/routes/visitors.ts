@@ -34,6 +34,8 @@ router.post("/exit/:id", requirePermission("visitors.manage"), auditOnSuccess("v
 // so residents can read their own visitor records without broad manage permission.
 router.get("/info/:id", (req,res,next)=>{if(!hasPermission(req.user,"visitors.create") && !hasPermission(req.user,"visitors.manage"))return res.status(403).json({error:"Household permission denied"});return next();}, VisitorCtrl.getVisitorInfo);
 
+router.post("/:id/security-thread", requirePermission("visitors.create"), requirePermission("community.write"), VisitorCtrl.openVisitorSecurityThread);
+
 // Estate analytics
 router.get("/analytics/estate/:estateId", requirePermission("visitors.manage"), VisitorCtrl.getAnalyticsForEstate);
 
