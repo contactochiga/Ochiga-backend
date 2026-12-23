@@ -403,6 +403,7 @@ await check("temporal follow-up and utility comparison are wired to real capabil
 await check("maintenance thread: list -> oldest -> detail -> why, fully resolved through the real orchestrator", async () => {
   const listResponse = await run("What maintenance issues are open?");
   assert.match(listResponse.answer, /2 maintenance requests/i);
+  assert.ok(listResponse.suggested_actions?.some(a=>a.route==="/maintenance"&&a.label==="View maintenance"),JSON.stringify(listResponse.suggested_actions));
   const threadId = listResponse.thread_id;
   assert.ok(threadId, "list turn must persist a thread");
 

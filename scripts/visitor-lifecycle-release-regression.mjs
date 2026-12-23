@@ -183,6 +183,9 @@ const runChat=(message,thread_id)=>conversationOrchestrator.run({actor:chatActor
 const requested=await runChat("Create a visitor pass for Synthetic Full Conversation with phone +234800000004 valid for 2 hours.");
 assert.ok(requested.thread_id,JSON.stringify(requested));
 assert.ok(requested.confirmations?.length,JSON.stringify({answer:requested.answer,display:requested.display_mode}));
+assert.match(requested.answer,/valid for 2 hour\(s\) from creation/);
+assert.match(requested.answer,/Facility approval is required before entry/);
+assert.doesNotMatch(requested.answer,/active immediately/);
 const before=tables.visitor_access.length;
 failTerminalWorkflowWrites=1;
 const confirmed=await runChat("Confirm",requested.thread_id);
