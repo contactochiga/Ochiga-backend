@@ -266,6 +266,34 @@ export class WorkflowService {
   // legally reach "approved" (i.e. not "awaiting_approval") throws from
   // assertWorkflowTransition on the first step, same as any other illegal
   // transition attempt.
+  // A confirmed visitor creation can outlive an interrupted workflow write.
+  // Re-read and advance only the exact attached receipt; never call the
+  // creation adapter again. Revision checks remain in every transition.
+  async reconcileConfirmedVisitorCreate(workflow: OyiWorkflow, action: OyiAction) {
+    const current = await this.repository.get(workflow.workflow_id);
+    const matches = (w: OyiWorkflow | null) => Boolean(w && w.workflow_id === workflow.workflow_id &&
+      w.capability_key === "visitors.create.confirmed" && w.operation === "visitor.create" &&
+      w.surface === "consumer" && w.actor_id && w.actor_id === action.actor_id && w.actor_id === workflow.actor_id &&
+      w.thread_id && w.thread_id === action.thread_id && w.thread_id === workflow.thread_id &&
+      w.action_id === action.action_id && action.workflow_id === w.workflow_id &&
+      action.capability_key === w.capability_key && action.requested_operation === w.operation &&
+      action.status === "confirmed" && w.target?.canonical_id === action.target.canonical_id &&
+      w.target?.home_id && w.target.home_id === action.target.home_id &&
+      w.target?.estate_id && w.target.estate_id === action.target.estate_id &&
+      action.result?.visitor_id === action.target.canonical_id);
+    if (!current || !matches(current) || !matches(workflow)) throw new Error("Visitor creation receipt does not match the workflow");
+    if (current.status === "completed") {
+      if (current.execution_record?.action_id !== action.action_id || current.execution_record?.action_status !== "confirmed") throw new Error("Visitor workflow terminal receipt does not match");
+      return current;
+    }
+    let next=current;
+    if (next.status === "awaiting_approval") next=await this.transition(next,"approved");
+    if (next.status === "approved") next=await this.transition(next,"executing");
+    if (next.status === "executing") next=await this.transition(next,"verifying");
+    if (next.status !== "verifying") throw new Error("Visitor workflow is not reconcilable");
+    return this.transition(next,"completed",{execution_record:{action_id:action.action_id,action_status:"confirmed",result:{visitor_id:action.target.canonical_id}}});
+  }
+
   async advanceToTerminal(workflow: OyiWorkflow, finalAction: OyiAction) {
     let current = workflow;
     current = await this.transition(current, "approved");

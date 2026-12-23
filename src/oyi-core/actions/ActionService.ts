@@ -136,6 +136,22 @@ export class ActionService {
     return this.repository.get(actionId);
   }
 
+  // First-turn visitor actions are created before the conversation ID is
+  // persisted. Bind only the exact still-unapproved attached action.
+  async bindPendingVisitorCreateThread(workflow: OyiWorkflow, threadId: string) {
+    const action=workflow.action_id?await this.repository.get(workflow.action_id):null;
+    if(!threadId||!action||workflow.capability_key!=="visitors.create.confirmed"||workflow.operation!=="visitor.create"||
+      workflow.surface!=="consumer"||workflow.status!=="awaiting_approval"||action.status!=="awaiting_confirmation"||
+      action.workflow_id!==workflow.workflow_id||action.actor_id!==workflow.actor_id||
+      action.capability_key!==workflow.capability_key||action.requested_operation!==workflow.operation||
+      action.target.canonical_id!==workflow.target?.canonical_id||action.target.estate_id!==workflow.target?.estate_id||
+      action.target.home_id!==workflow.target?.home_id||(action.thread_id!==workflow.thread_id&&action.thread_id!==threadId)) {
+      throw new Error("Pending visitor action does not match its conversation");
+    }
+    if(action.thread_id===threadId)return action;
+    return this.repository.save({...action,thread_id:threadId,revision:action.revision+1,updated_at:new Date().toISOString()},{expectedRevision:action.revision});
+  }
+
   async transition(action: OyiAction, status: OyiActionStatus, result: Record<string, unknown> | null = null, patch: Partial<OyiAction> = {}) {
     const transitioned = { ...transitionAction(action, status, result), ...patch };
     const saved = await this.repository.save(transitioned, { expectedRevision: action.revision });
