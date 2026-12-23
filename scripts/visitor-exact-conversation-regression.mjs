@@ -101,8 +101,10 @@ response=await run("Show visitor access record for this visitor.",undefined,olde
 cardFor(response,olderId);
 console.log("PASS selected UI visitor alias resolves exact card");
 response=await run("Show all visitor passes.",undefined,olderId);
-assert.match(response.answer,/1\. TEST - Flat 120 Visitor/);
-assert.match(response.answer,/2\. Earlier Guest/);
+const table=response.cards.find(c=>c.type==="table");
+assert.ok(table, "visitor list should contain a canonical table");
+assert.deepEqual(table.rows.map(r=>[r.number,r.visitor,r.status]),[[1,"TEST - Flat 120 Visitor","Checked out"],[2,"Earlier Guest","Awaiting approval"]]);
+assert.doesNotMatch(JSON.stringify(table),/CREDENTIAL_NEVER_EXPOSE|PHONE_NEVER_EXPOSE|Private Same Home Visitor|Foreign Home Visitor/);
 const listedThread=response.thread_id;
 response=await run("Show details of the second visitor pass.",listedThread);
 cardFor(response,olderId);

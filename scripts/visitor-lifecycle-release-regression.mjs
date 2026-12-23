@@ -28,6 +28,7 @@ const tables={
 };
 const notifications=[];
 let failNotification=false;
+let failTerminalWorkflowWrites=0;
 notification.notifyUser=async(user,payload)=>{
  notifications.push({user,payload});
  if(failNotification)throw Error("synthetic notification outage");
@@ -45,22 +46,30 @@ function mock(){
  return {from(table){
   if(table==="visitor_analytics")throw Error("Nonexistent production table must never be accessed");
   const rows=tables[table]??(tables[table]=[]);
-  let filters=[],cols="*",op=null,values,limit=null;
+  let filters=[],cols="*",op=null,values,limit=null,conflict="id";
   const q={select(s="*"){cols=s;return q},eq(k,v){filters.push(r=>r[k]===v);return q},in(k,v){filters.push(r=>v.includes(r[k]));return q},
    gt(k,v){filters.push(r=>r[k]!=null&&r[k]>v);return q},gte(k,v){filters.push(r=>r[k]!=null&&r[k]>=v);return q},lt(k,v){filters.push(r=>r[k]!=null&&r[k]<v);return q},
    is(k,v){filters.push(r=>(r[k]??null)===v);return q},order(){return q},limit(v){limit=v;return q},
    or(s){const values=s.split(",");filters.push(r=>values.some(v=>{const [k,matcher,...value]=v.split(".");return matcher==="eq"&&String(r[k])===value.join(".");}));return q},
-   insert(v){op="insert";values=v;return q},update(v){op="update";values=v;return q},upsert(v){op="upsert";values=v;return q},
+   insert(v){op="insert";values=v;return q},update(v){op="update";values=v;return q},upsert(v,options={}){op="upsert";values=v;conflict=options.onConflict||"id";return q},
    execute(){
      let result=rows.filter(r=>filters.every(f=>f(r)));
      if(op==="insert"){
        const entries=Array.isArray(values)?values:[values];
        result=entries.map(r=>({id:r.id||randomUUID(),created_at:new Date().toISOString(),...r}));rows.push(...result);
-     }else if(op==="update"){for(const row of result)Object.assign(row,values);}
+     }else if(op==="update"){
+       if(table==="oyi_conversation_workflows"&&values.status==="completed"&&failTerminalWorkflowWrites>0){
+         failTerminalWorkflowWrites--;throw Error("synthetic workflow final-write timeout");
+       }
+       for(const row of result)Object.assign(row,values);
+     }
      else if(op==="upsert"){
-       const found=rows.find(r=>r.visitor_access_id===values.visitor_access_id);
-       if(found){Object.assign(found,values);result=[found];}
-       else{result=[{id:randomUUID(),...values}];rows.push(...result);}
+       const keys=conflict.split(",");
+       result=(Array.isArray(values)?values:[values]).map(value=>{
+         const found=rows.find(r=>keys.every(key=>value[key]!=null&&r[key]===value[key]));
+         if(found){Object.assign(found,value);return found;}
+         const created={id:randomUUID(),created_at:new Date().toISOString(),...value};rows.push(created);return created;
+       });
      }
      if(limit!==null)result=result.slice(0,limit);
      return result.map(r=>cols==="*"?{...r}:Object.fromEntries(cols.split(",").filter(k=>k in r).map(k=>[k,r[k]])));
@@ -164,6 +173,51 @@ assert.equal((await patch(actors.guard,governedId,"entered")).statusCode,409);
 assert.equal((await patch(actors.guard,governedId,"approved")).statusCode,409);
 assert.equal((await patch(actors.guard,governedId,"denied")).statusCode,200);
 assert.equal(notifications.filter(n=>n.payload.payload.visitor_id===governedId&&n.payload.payload.kind==="visitor_access.denied").length,1);
+// Actual conversational create -> confirmation -> durable receipt -> live
+// card, including a simulated final workflow write outage. No provider replay.
+const {conversationOrchestrator}=require("../dist/oyi-core/orchestration/ConversationOrchestrator.js");
+const permissions=["visitors.create","visitors.read","estates.read","homes.read"];
+const chatActor={...actors.resident,permissions};
+const chatContext={actor_id:resident,home_id:home,estate_id:estate,surface:"consumer",role:"resident",permissions,module:"visitors",resolved_at:new Date().toISOString()};
+const runChat=(message,thread_id)=>conversationOrchestrator.run({actor:chatActor,oisContext:chatContext,input:{surface:"consumer",message,estate_id:estate,home_id:home,thread_id,context:{module:"visitors"}}});
+const requested=await runChat("Create a visitor pass for Synthetic Full Conversation with phone +234800000004 valid for 2 hours.");
+assert.ok(requested.thread_id,JSON.stringify(requested));
+assert.ok(requested.confirmations?.length,JSON.stringify({answer:requested.answer,display:requested.display_mode}));
+const before=tables.visitor_access.length;
+failTerminalWorkflowWrites=1;
+const confirmed=await runChat("Confirm",requested.thread_id);
+assert.equal(tables.visitor_access.length,before+1,"exactly one pass created through the conversation");
+const chatRecord=tables.visitor_access.find(row=>row.visitor_name==="Synthetic Full Conversation");
+assert.ok(chatRecord?.access_code);
+const chatCard=confirmed.cards?.find(card=>card.type==="visitor_pass");
+assert.equal(chatCard?.visitor_id,chatRecord.id,JSON.stringify({answer:confirmed.answer,cards:confirmed.cards}));
+assert.doesNotMatch(JSON.stringify(confirmed),new RegExp(chatRecord.access_code));
+assert.equal(tables.oyi_conversation_workflows.find(row=>row.target_id===chatRecord.id)?.status,"completed");
+assert.equal(failTerminalWorkflowWrites,0,"terminal-write failure was exercised");
+await runChat("Confirm",requested.thread_id);
+assert.equal(tables.visitor_access.length,before+1,"confirmation replay did not create another pass");
+assert.equal((await info(chatActor,chatRecord.id)).body.visitor.access_code,chatRecord.access_code);
+assert.equal((await verify(actors.guard,chatRecord.access_code)).statusCode,200);
+assert.equal((await patch(actors.guard,chatRecord.id,"approved")).body.visitor.status,"approved");
+assert.equal((await patch(actors.guard,chatRecord.id,"entered")).body.visitor.status,"entered");
+assert.equal((await patch(actors.guard,chatRecord.id,"exited")).body.visitor.status,"exited");
+assert.equal((await info(chatActor,chatRecord.id)).body.visitor.access_code,null);
+console.log("PASS actual conversation creation, confirmation, interrupted final workflow write recovery, no duplicate, current detail and gate lifecycle");
+const interrupted=await runChat("Create a visitor pass for Synthetic Recovery Guest with phone +234800000005 valid for 2 hours.");
+assert.ok(interrupted.confirmations?.length);
+const beforeRecovery=tables.visitor_access.length;
+failTerminalWorkflowWrites=2;
+const interruptedResult=await runChat("Confirm",interrupted.thread_id);
+const recoveredRecord=tables.visitor_access.find(row=>row.visitor_name==="Synthetic Recovery Guest");
+assert.ok(interruptedResult.cards?.some(card=>card.type==="visitor_pass"&&card.visitor_id===recoveredRecord.id),"confirmed receipt still yields a card during outage");
+assert.equal(tables.visitor_access.length,beforeRecovery+1);
+assert.equal(tables.oyi_conversation_workflows.find(row=>row.target_id===recoveredRecord.id)?.status,"verifying");
+const resumed=await runChat("Resume",interrupted.thread_id);
+assert.ok(resumed.cards?.some(card=>card.type==="visitor_pass"&&card.visitor_id===recoveredRecord.id),JSON.stringify({answer:resumed.answer,cards:resumed.cards}));
+assert.equal(tables.visitor_access.length,beforeRecovery+1);
+assert.equal(tables.oyi_conversation_workflows.find(row=>row.target_id===recoveredRecord.id)?.status,"completed");
+console.log("PASS persistent workflow write outage: confirmed card and exact resume without replay");
+
 // A stale/removed membership cannot use the pass detail or receive updates.
 tables.home_memberships[0].status="inactive";
 assert.equal((await info(actors.resident,governedId)).statusCode,403);

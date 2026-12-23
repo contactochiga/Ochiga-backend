@@ -374,6 +374,32 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
       workflow.thread_id !== context.input.thread_id || facilityDecision.decision !== context.input.message.trim().toLowerCase())) {
     return { status: "permission_restricted", answer: "Send the decision from this event rule’s review card in this Facility conversation.", presentation_policy: resultPresentation("text") };
   }
+  // A receipt from a previous confirmed create is read-only recovery, not
+  // permission to repeat creation. Even a late "cancel" cannot undo it.
+  if (capability.key === visitorCreateKey && context.input.surface === "consumer" &&
+      (isConfirmationText(context.input.message) || isContinueText(context.input.message) || isCancellationText(context.input.message)) &&
+      actionId && workflow.thread_id === context.input.thread_id) {
+    const previous=await actionService.get(actionId);
+    const actor=context.actor, estate=context.oisContext?.estate_id, home=context.oisContext?.home_id;
+    if(previous?.status==="confirmed" && previous.requested_operation==="visitor.create" &&
+       previous.actor_id===actor?.id && previous.workflow_id===workflow.workflow_id &&
+       previous.thread_id===workflow.thread_id && previous.capability_key===visitorCreateKey &&
+       previous.target.canonical_id===workflow.target?.canonical_id &&
+       previous.target.estate_id===estate && previous.target.home_id===home &&
+       previous.result?.visitor_id===previous.target.canonical_id && actor?.id && estate && home) {
+      if (!await hasVisitorHomeAuthority(actor,estate,home)) return {status:"permission_restricted",answer:"This visitor pass is no longer available in your active scope.",presentation_policy:resultPresentation("text")};
+      const pass=await supabaseAdmin.from("visitor_access").select("id,estate_id,home_id,created_by,resident_id,visitor_name,status,expires_at").eq("id",previous.target.canonical_id).eq("estate_id",estate).eq("home_id",home).maybeSingle();
+      const card=!pass.error&&ownsVisitorPass(pass.data,actor.id)?visitorCard(pass.data):null;
+      if(!card)return {status:"unavailable",answer:"A prior creation was confirmed, but I could not retrieve the current pass. Check Visitors before retrying.",presentation_policy:resultPresentation("text")};
+      let recovered:OyiWorkflow|null=null;
+      try { recovered=await workflowService.reconcileConfirmedVisitorCreate(workflow,previous); } catch { /* No repeat execution; card remains truthful. */ }
+      return {
+        status:"answered",answer:isCancellationText(context.input.message)?"The pass was already created. I did not revoke it. Open the pass for current details.":"The visitor pass was already created and verified. Open the pass for current details.",
+        blocks:[card],presentation_policy:{...resultPresentation("detail"),allowed_supporting_blocks:["text","visitor_pass"],snapshot_mode:"current_state_snapshot"},
+        metadata:{workflow_id:workflow.workflow_id,workflow_status:recovered?.status||workflow.status,action_id:previous.action_id,action_status:"confirmed",action:{action_id:previous.action_id,status:"confirmed",requested_operation:previous.requested_operation,target:{label:previous.target.label}}}
+      };
+    }
+  }
   if (isCancellationText(context.input.message)) {
     const action = actionId ? await actionService.get(actionId) : null;
     const cancelledAction = action && action.status === "awaiting_confirmation" ? await actionService.cancel(action, context.actor?.id || null) : null;
@@ -437,7 +463,15 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
   // canonical helper for this (also used by SpatialDeviceActionService.ts)
   // so the chain is defined in exactly one place.
   if (executed.status === "confirmed") tracer.stage("verification_completed");
-  const terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed);
+  let terminalWorkflow: OyiWorkflow;
+  try { terminalWorkflow = await workflowService.advanceToTerminal(workflow, executed); }
+  catch(error) {
+    if(capability.key!==visitorCreateKey||executed.status!=="confirmed"||executed.requested_operation!=="visitor.create")throw error;
+    // The creation action already has a durable confirmed receipt. A database
+    // timeout closing the conversational workflow must not make it run again.
+    try { terminalWorkflow=await workflowService.reconcileConfirmedVisitorCreate(workflow,executed); }
+    catch { terminalWorkflow=(await workflowService.get(workflow.workflow_id).catch(()=>null))||workflow; }
+  }
   const target = executed.target.label || "the selected device";
   const expressionDomain = community ? "community" : visitor ? "visitor" : scene ? "scene" : automation ? "automation" : message ? "message" : notification ? "notification" : maintenance ? "maintenance" : null;
   const answer = expressionDomain ? governedOutcomeExpression(expressionDomain, executed.requested_operation, target, executed.status, executed.safe_error?.message) : deviceOutcomeExpression(target, executed.status, executed.safe_error?.message, Boolean(executed.provider_accepted_at));
@@ -463,7 +497,7 @@ async function durableWorkflowContinuationResult(context: CanonicalConversationR
 
   return {
     status: executed.status === "confirmed" || executed.status === "unobservable" ? "answered" : "unavailable",
-    answer,
+    answer:passCard&&executed.requested_operation==="visitor.create"?`Visitor pass created and verified for ${target}. Open the pass for current details.`:answer,
     ...(detailCard ? {blocks:[detailCard]} : {}),
     presentation_policy: { primary: detailCard ? "detail" : "execution", allowed_supporting_blocks: maintenanceCard ? ["text","maintenance_request"] : passCard ? ["text","visitor_pass"] : ["text"], allowed_action_types: [], suppress_awareness: true, suppress_context_chips: true, suppress_duplicate_status: true, snapshot_mode: detailCard ? "current_state_snapshot" : "none", auto_navigation: false },
     metadata: { workflow_id: terminalWorkflow.workflow_id, workflow_status: terminalWorkflow.status, action_id: executed.action_id, action_status: executed.status, action: { action_id: executed.action_id, status: executed.status, requested_operation: executed.requested_operation, requested_state: typeof executed.requested_state === "boolean" ? executed.requested_state : null, target: { label: executed.target.label } } },
@@ -717,11 +751,18 @@ function businessActiveContextForTurn(context: CanonicalConversationRequestConte
 // shared device-workflow path, not Office's), so it needs its own fix:
 // once the TRUE thread id is known (immediately below), re-stamp the
 // workflow this turn touched if it was saved under the wrong one.
-async function reconcileWorkflowThreadId(workflowId: string | null | undefined, correctThreadId: string | null | undefined) {
+async function reconcileWorkflowThreadId(workflowId: string | null | undefined, correctThreadId: string | null | undefined, context:CanonicalConversationRequestContext) {
   if (!workflowId || !correctThreadId) return;
   try {
     const workflow = await workflowService.get(workflowId);
     if (workflow && workflow.thread_id !== correctThreadId) {
+      if(workflow.capability_key===visitorCreateKey){
+        // The real thread was just persisted by this authenticated first turn.
+        // Never rebind an existing conversation from a caller-supplied thread.
+        if(context.input.thread_id || workflow.actor_id!==context.actor?.id || workflow.surface!==context.input.surface ||
+           workflow.target?.estate_id!==context.oisContext?.estate_id || workflow.target?.home_id!==context.oisContext?.home_id) return;
+        if(workflow.action_id)await actionService.bindPendingVisitorCreateThread(workflow,correctThreadId);
+      }
       await workflowService.update(workflow, { thread_id: correctThreadId });
     }
   } catch (error) {
@@ -780,7 +821,7 @@ async function persistCapabilityResponse(context: CanonicalConversationRequestCo
   });
   response.thread_id = persistedThreadId || response.thread_id || context.input.thread_id || null;
   response.persistence_saved = Boolean(persistedThreadId);
-  await reconcileWorkflowThreadId(response.execution?.workflow_id as string | null | undefined, response.thread_id);
+  if(persistedThreadId)await reconcileWorkflowThreadId(response.execution?.workflow_id as string | null | undefined, persistedThreadId,context);
   logger.info(persistedThreadId ? "oyi_capability_persistence_completed" : "oyi_capability_persistence_failed", {
     request_id: turn.request_id,
     correlation_id: turn.correlation_id,
@@ -3916,7 +3957,7 @@ export class ConversationOrchestrator {
         } else if (activeWorkflow.status === "awaiting_clarification") {
           continuation = activeWorkflow.capability_key === automationLifecycleCapabilityKey ? await continueAutomationClarification(workflowContext, activeWorkflow) : await continueDeviceActionWorkflow(workflowContext, activeWorkflow);
         } else if (isContinueText(context.input.message)) {
-          continuation = await pendingWorkflowStatusResult(activeWorkflow);
+          continuation = activeWorkflow.capability_key===visitorCreateKey ? (await durableWorkflowContinuationResult(context, activeWorkflow, workflowCapability, tracer)) || await pendingWorkflowStatusResult(activeWorkflow) : await pendingWorkflowStatusResult(activeWorkflow);
         }
         if (continuation) {
           let response = capabilityDomainResultToConversationResponse({
