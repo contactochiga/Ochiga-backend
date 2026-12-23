@@ -1,3 +1,4 @@
+import { activeSecurityDesk, isSecurityDeskThread, securityDeskThreadAuthority, SECURITY_DESK_TITLE } from "../services/securityDeskCommunication";
 import { readMaintenanceInboxContext, type MaintenanceInboxContext } from "../services/maintenanceCommunicationInbox";
 import { integratedThreadVoiceEnabled } from "../services/internalCalls/threadVoiceAuthority";
 import { standardThreadVoiceInboxCapability } from "../services/internalCalls/threadVoiceAuthorityStore";
@@ -147,6 +148,13 @@ async function sharedFacilityThreadAllowed(estateId:string, thread:any, actorId:
 }
 async function assertThreadInActiveScope(req: Request, user: any, thread: any, allowMaintenanceRead = false): Promise<MaintenanceInboxContext | void> {
   const { estateId, homeId } = requestScope(req, user);
+  if (isSecurityDeskThread(thread)) {
+    if (!await securityDeskThreadAuthority(thread,String(user.id),estateId,homeId||null,req.oisContext?.surface))
+      throw Object.assign(new Error("Security conversation unavailable"),{statusCode:403});
+    return;
+  }
+  if (req.res?.locals?.securityMessagesOnly===true)
+    throw Object.assign(new Error("Security conversation unavailable"),{statusCode:403});
   if (thread?.kind === "maintenance") {
     const context = allowMaintenanceRead && estateId && await readMaintenanceInboxContext({
       thread, actorId:String(user.id), estateId, activeHomeId:homeId || null, surface:req.oisContext?.surface,
@@ -329,6 +337,12 @@ export async function listResidents(req: Request, res: Response) {
 }
 
 export async function createOrGetDirectThread(req: Request, res: Response) {
+  return openDirectThread(req,res);
+}
+export async function openSecurityDeskThread(req:Request,res:Response,deskId:string) {
+  return openDirectThread(req,res,deskId);
+}
+async function openDirectThread(req: Request, res: Response, verifiedDeskId?:string) {
   const user = req.user as any;
   if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
   const { estateId, homeId } = requestScope(req, user);
@@ -341,7 +355,7 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
   }
   await touchPresence(user, req);
 
-  const peerUserId = clean(req.body?.peer_user_id);
+  const peerUserId = verifiedDeskId || clean(req.body?.peer_user_id);
   if (!peerUserId) return res.status(400).json({ error: "peer_user_id is required" });
   if (peerUserId === user.id) return res.status(400).json({ error: "Cannot chat with yourself" });
 
@@ -351,12 +365,14 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
   if (String(peer.estate_id) !== estateId) {
     return res.status(403).json({ error: "Resident is not in your estate" });
   }
+  if (verifiedDeskId && (!homeId || req.oisContext?.surface!=="consumer" || !await activeSecurityDesk(estateId,verifiedDeskId)))return res.status(403).json({error:"Security desk unavailable"});
   if (homeId) {
     const scopedUsers = await userIdsForHome(homeId);
+    if(verifiedDeskId && scopedUsers.has(peerUserId))return res.status(403).json({error:"Security desk must be separate from household"});
     if (!scopedUsers.has(peerUserId)) {
       try {
         const contacts=req.oisContext?.surface==="consumer"?await facilityContactIds(estateId,[peerUserId]):new Set<string>();
-        if(!contacts.has(peerUserId))return res.status(403).json({error:"Recipient is not authorized for this home"});
+        if(!contacts.has(peerUserId)&&!(verifiedDeskId&&await activeSecurityDesk(estateId,verifiedDeskId)))return res.status(403).json({error:"Recipient is not authorized for this home"});
       }catch{return res.status(503).json({error:"Facility contact authorization unavailable"});}
     }
   }
@@ -377,6 +393,7 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
     return res.status(500).json({ error: existing.error.message });
   }
   if (existing.data?.id) {
+    if(Boolean(verifiedDeskId)!==isSecurityDeskThread(existing.data))return res.status(409).json({error:"An existing conversation has a different purpose"});
     try { await assertThreadInActiveScope(req,user,existing.data); }
     catch(error:any){return res.status(error?.statusCode||503).json({error:"Existing conversation is not authorized"});}
     return res.json({ ok: true, thread: existing.data });
@@ -389,6 +406,7 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
       home_id: homeId || null,
       scope: homeId ? "home" : "global",
       kind: "direct",
+      ...(verifiedDeskId?{title:SECURITY_DESK_TITLE}:{}),
       user_a_id: userA,
       user_b_id: userB,
       created_by: user.id,
@@ -410,6 +428,7 @@ export async function createOrGetDirectThread(req: Request, res: Response) {
   );
   if (membersUpsert.error) return res.status(500).json({ error: membersUpsert.error.message });
 
+  if(verifiedDeskId)try {await assertThreadInActiveScope(req,user,thread);}catch{return res.status(403).json({error:"Security desk authorization changed"});}
   return res.json({ ok: true, thread });
 }
 
@@ -451,6 +470,7 @@ export async function listInbox(req: Request, res: Response) {
     .order("last_message_at", { ascending: false, nullsFirst: false });
   if(!facilityInbox) threadQuery = homeId ? threadQuery.eq("home_id", homeId) : threadQuery.is("home_id", null);
   if(res.locals?.maintenanceMessagesOnly===true)threadQuery=threadQuery.eq("kind","maintenance");
+  if(res.locals?.securityMessagesOnly===true)threadQuery=threadQuery.eq("kind","direct").eq("title",SECURITY_DESK_TITLE);
   const { data: candidates, error: tErr } = await threadQuery;
 
   if (tErr) return res.status(500).json({ error: tErr.message });
@@ -475,7 +495,7 @@ export async function listInbox(req: Request, res: Response) {
     .limit(1000);
   if (msgErr) return res.status(500).json({ error: msgErr.message });
 
-  const homeByJobThread = new Map(threads.filter(t=>jobContextByThread.has(String(t.id))).map(t=>[String(t.id),String(t.home_id)]));
+  const homeByJobThread = new Map(threads.filter(t=>jobContextByThread.has(String(t.id))||isSecurityDeskThread(t)).map(t=>[String(t.id),String(t.home_id)]));
   const latestByThread: Record<string, any> = {};
   for (const m of latestMsgs || []) {
     const key = String((m as any).thread_id);
@@ -543,7 +563,7 @@ export async function listInbox(req: Request, res: Response) {
         .eq("estate_id", estateId)
         .eq("is_hidden", false)
         .neq("sender_id", user.id);
-      if (jobContextByThread.has(threadId)) q = q.eq("home_id",t.home_id);
+      if (jobContextByThread.has(threadId)||isSecurityDeskThread(t)) q = q.eq("home_id",t.home_id);
       if (lastReadAt) q = q.gt("created_at", lastReadAt);
       const { count, error: countError } = await q;
       if (countError) throw countError;
@@ -583,7 +603,7 @@ export async function listInbox(req: Request, res: Response) {
       return {
         id: threadId,
         kind: t.kind,
-        ...(jobContextByThread.has(threadId) ? {context:jobContextByThread.get(threadId)} : {}),
+        ...(jobContextByThread.has(threadId) ? {context:jobContextByThread.get(threadId)} : isSecurityDeskThread(t)?{category:"security",context:{kind:"security",label:"Security desk"}}:{}),
         estate_id: clean(t.estate_id),
         home_id: clean(t.home_id) || null,
         ...(canOfferPilotCall && pair && deadline && Date.now() < deadline && pilotTargets.has(threadId) ? {
@@ -654,7 +674,7 @@ export async function listThreadMessages(req: Request, res: Response) {
     .order("created_at", { ascending: false })
     .limit(limit);
 
-  if (thread.kind === "maintenance") q = q.eq("estate_id",thread.estate_id).eq("home_id",thread.home_id);
+  if (thread.kind === "maintenance"||isSecurityDeskThread(thread)) q = q.eq("estate_id",thread.estate_id).eq("home_id",thread.home_id);
   if (before) q = q.lt("created_at", before);
 
   const { data, error } = await q;
@@ -719,11 +739,11 @@ export async function persistAndDeliverDirectMessage(input: {user:any;thread:any
   const senderName = clean(user.username || "");
   const title = senderName ? `New message from ${senderName}` : "New message";
   const io = getIO();
-  if(thread.kind!=="maintenance")io?.to(`thread:${threadId}`).emit("dm:new", msg);
+  if(thread.kind!=="maintenance"&&!isSecurityDeskThread(thread))io?.to(`thread:${threadId}`).emit("dm:new", msg);
   io?.to(`user:${user.id}`).emit("dm:new", msg);
   for (const r of recipients || []) {
     const uid = String((r as any).user_id || "");
-    if (!uid || (thread.kind==="maintenance" && ![thread.user_a_id,thread.user_b_id].includes(uid))) continue;
+    if (!uid || ((thread.kind==="maintenance"||isSecurityDeskThread(thread)) && ![thread.user_a_id,thread.user_b_id].includes(uid))) continue;
     io?.to(`user:${uid}`).emit("dm:new", msg);
     await NotificationService.sendToUser(uid, {
       title,
@@ -735,6 +755,7 @@ export async function persistAndDeliverDirectMessage(input: {user:any;thread:any
         messageId: msg.id,
         message_id: msg.id,
         kind: "chat.dm",
+        ...(isSecurityDeskThread(thread)?{category:"security"}:{}),
         estate_id: thread.estate_id || null,
         home_id: thread.home_id || null,
       },
@@ -801,7 +822,11 @@ export async function sendMessage(req: Request, res: Response) {
       if(context?.contact_state!=="active")return res.status(409).json({error:"This job conversation is now read-only"});
       if(messageType!=="text"||!body||Object.keys(metadata).length)
         return res.status(400).json({error:"Job conversations currently support text only"});
-    }else await assertThreadInActiveScope(req, user, thread);
+    }else {
+      await assertThreadInActiveScope(req, user, thread);
+      if(isSecurityDeskThread(thread)&&(messageType!=="text"||!body||Object.keys(metadata).length))
+        return res.status(400).json({error:"Security conversations currently support text only"});
+    }
   } catch (error: any) {
     return res.status(error?.statusCode || 403).json({ error: error?.message || "Unauthorized" });
   }

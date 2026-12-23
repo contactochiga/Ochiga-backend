@@ -1,3 +1,4 @@
+import { activeSecurityDesk } from "../services/securityDeskCommunication";
 import { hasPermission } from "../core/foundation/permissions";
 import { hasActiveMaintenanceAuthority } from "../services/maintenanceAuthority";
 import { jobMessageEnabled, jobTextProductionReadEnabled } from "../services/maintenanceCommunicationActions";
@@ -30,6 +31,10 @@ function requireMessagesOrAssignedMaintenance(permission:"community.read"|"commu
   return async (req,res,next)=>{
     if(req.user&&hasPermission(req.user,permission))return normal(req,res,next);
     const estate=String(req.oisContext?.estate_id||"");
+    if(req.oisContext?.surface==="facility"&&req.user?.id&&hasPermission(req.user,"visitors.manage")){
+      try{if(await activeSecurityDesk(estate,String(req.user.id))){res.locals.securityMessagesOnly=true;return next();}}
+      catch{return res.status(503).json({error:"Security communication unavailable"});}
+    }
     const pilot=maintenanceCommunicationPilot();
     const home=String(req.oisContext?.home_id||"");
     const actor=String(req.user?.id||"");

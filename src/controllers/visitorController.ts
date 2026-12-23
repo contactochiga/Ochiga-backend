@@ -1,3 +1,5 @@
+import { securityDeskContacts } from "../services/securityDeskCommunication";
+import { openSecurityDeskThread } from "./messagesController";
 import type { VisitorTransitionSnapshot } from "../services/visitorAccessTransition";
 // src/controllers/visitorController.ts
 import { Request, Response } from "express";
@@ -214,7 +216,11 @@ export async function getVisitorInfo(req: Request, res: Response) {
     const owner=ownsVisitorPass(row,ctx.userId)&&row.home_id===ctx.homeId&&await hasVisitorHomeAuthority(ctx.user,ctx.estateId,ctx.homeId);
     const latest=await supabaseAdmin.from("visitor_access").select("*").eq("id",row.id).eq("estate_id",row.estate_id).eq("home_id",row.home_id).maybeSingle();
     if(latest.error||!latest.data||latest.data.status!==row.status||latest.data.expires_at!==row.expires_at||latest.data.created_by!==row.created_by||latest.data.resident_id!==row.resident_id)throw createPublicApiError(409,"visitor_state_conflict","Visitor pass changed; refresh for current details.");
-    return res.json({visitor:visitorResponseRow(latest.data,owner),timeline:evidence.timeline,timeline_complete:evidence.timeline_complete,link:null});
+    const desks=owner?await securityDeskContacts(ctx.estateId).catch(()=>[]):[];
+    const contacts=desks.flatMap(desk=>desk?[{id:desk.id,name:desk.full_name||desk.username||"Security desk",can_message:true,can_call:false}]:[]);
+    return res.json({visitor:visitorResponseRow(latest.data,owner),timeline:evidence.timeline,timeline_complete:evidence.timeline_complete,link:null,
+      security_contact:contacts.length===1?contacts[0]:null,security_contacts:contacts});
+
   } catch (err: any) {
     return sendPublicApiError(res, err, { statusCode: 500, code: "get_visitor_info_failed", message: "Get visitor info failed." }, { operation: "visitor.getInfo", actor_id: ctx.userId, visitor_id: String(req.params.id || "") });
   }
@@ -223,6 +229,19 @@ export async function getVisitorInfo(req: Request, res: Response) {
 /**
  * ESTATE ANALYTICS (simple)
  */
+export async function openVisitorSecurityThread(req:Request,res:Response){
+  const ctx=readUserContext(req);
+  try{
+    const {row}=await authorizeVisitorForUser(String(req.params.id||""),ctx);
+    if(req.oisContext?.surface!=="consumer"||row.home_id!==ctx.homeId||!ownsVisitorPass(row,ctx.userId)||!await hasVisitorHomeAuthority(ctx.user,ctx.estateId,ctx.homeId))
+      return res.status(403).json({error:"Visitor communication not authorized"});
+    const desks=await securityDeskContacts(ctx.estateId);
+    const desk=desks.find(contact=>contact?.id===req.body?.contact_id);
+    if(!desk)return res.status(409).json({error:"Selected security desk is not verified"});
+    return await openSecurityDeskThread(req,res,desk.id);
+  }catch(err){return sendPublicApiError(res,err,{statusCode:503,code:"security_contact_unavailable",message:"Security communication is unavailable."},{operation:"visitor.security_thread",actor_id:ctx.userId});}
+}
+
 export async function getAnalyticsForEstate(req: Request, res: Response) {
   const ctx = readUserContext(req);
   try {
