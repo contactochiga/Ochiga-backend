@@ -78,8 +78,11 @@ assertIncludes("src/routes/scenes.ts", "executeResidentActionBatch", "scene exec
 assertIncludes("src/services/residentActionBatchExecutionService.ts", "executeDeviceCommandForActor", "scene execution stays on canonical command runtime");
 
 assertIncludes("src/routes/visitors.ts", "resolveRequestContext", "visitor routes resolve active context");
-assertIncludes("src/controllers/visitorController.ts", "(req as any).oisContext?.home_id", "visitor controller reads selected active home");
-assertIncludes("src/controllers/visitorController.ts", "visitor_id", "visitor notifications carry canonical visitor id");
-assertIncludes("src/controllers/visitorController.ts", "home_id: data.home_id", "visitor update notifications carry home scope");
+assertIncludes("src/controllers/visitorController.ts", "const context = (req as any).oisContext", "visitor controller reads canonical active context");
+assertIncludes("src/controllers/visitorController.ts", "homeId:context ? context.home_id", "visitor controller reads selected active home without falling back when context is present");
+assertIncludes("src/controllers/visitorController.ts", '.eq("home_id",ctx.homeId)', "visitor record query is constrained by selected home");
+assertIncludes("src/controllers/visitorController.ts", "hasVisitorHomeAuthority", "visitor controller revalidates active home authority");
+assertIncludes("src/services/visitorLifecycle.ts", "visitor_id:row.id", "shared visitor notifications carry canonical visitor id");
+assertIncludes("src/services/visitorLifecycle.ts", "estate_id:row.estate_id,home_id:row.home_id,status:row.status", "shared visitor notifications carry exact pass estate and home scope");
 
 console.log("release-stabilization-isolation-smoke: ok");
