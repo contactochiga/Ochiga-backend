@@ -37,7 +37,7 @@ async function authority(s:Scope,permission:"visitors.create"|"visitors.manage"=
 }
 function result(status:DomainResult["status"],answer:string):DomainResult{return {status,answer,presentation_policy:resultPresentation("text")};}
 export function visitorCreateSummary(name:string,phone:string,hours:number){
- return name+" · phone ending "+phone.slice(-4)+" · active immediately after confirmation for "+hours+" hour(s). This creates a real visitor access credential; it does not send an invitation to the visitor or open a gate.";
+ return name+" · phone ending "+phone.slice(-4)+" · valid for "+hours+" hour(s) from creation. Facility approval is required before entry. This creates a real visitor access credential; it does not send an invitation to the visitor or open a gate.";
 }
 async function draft(c:CapabilityContext,pending:OyiWorkflow|null=null,fields?:VisitorDraftFields):Promise<DomainResult>{
  const s=scope(c);if(!s)return result("permission_restricted","Select your authorised home first.");
@@ -65,7 +65,7 @@ async function draft(c:CapabilityContext,pending:OyiWorkflow|null=null,fields?:V
  return {status:"awaiting_confirmation",answer:"Create this visitor pass? "+summary,actions:[{action_type:"approval",label:"Create visitor",workflow_id:workflow.workflow_id,action_id:action.action_id},{action_type:"cancel",label:"Cancel",workflow_id:workflow.workflow_id,action_id:action.action_id}],presentation_policy:{...resultPresentation("text"),primary:"approval",allowed_supporting_blocks:["text","approval"],allowed_action_types:["approval","cancel"]},metadata:{workflow_id:workflow.workflow_id,action_id:action.action_id,confirmations:[{type:"governed_action_confirmation",workflow_id:workflow.workflow_id,action_id:action.action_id,capability_key:visitorCreateKey,target_id:target.canonical_id,target_type:target.object_type,label:p.name,title:"Create visitor",summary,command:"visitor.create",confirm_label:"Create visitor",cancel_label:"Cancel",expires_at:workflow.expires_at}]}};
 }
 function visitorClarification(workflow:OyiWorkflow,missing:"name"|"phone"|"hours"):DomainResult{
- const prompt=missing==="name"?"What is the visitor's name?":missing==="phone"?"What is the visitor's phone number?":"How many hours should the pass remain valid after approval (1–12)?";
+ const prompt=missing==="name"?"What is the visitor's name?":missing==="phone"?"What is the visitor's phone number?":"How many hours should the pass remain valid from creation (1–12)?";
  return {status:"draft",answer:prompt+" No visitor credential has been created.",actions:[],presentation_policy:{...resultPresentation("text"),primary:"clarification",allowed_supporting_blocks:["text","clarification"]},metadata:{workflow_id:workflow.workflow_id,missing_input:missing,expires_at:workflow.expires_at}};
 }
 export async function continueVisitorClarification(c:CapabilityContext,workflow:OyiWorkflow):Promise<DomainResult|null>{
