@@ -44,7 +44,12 @@ check("visitor direct evidence loader queries the database directly and redacts 
   assert.match(visitorEvidenceSource, /export async function loadVisitorAccessFacts/);
   assert.match(visitorEvidenceSource, /supabaseAdmin\s*\n?\s*\.from\("visitor_access"\)/);
   assert.match(visitorEvidenceSource, /truth_state:\s*"unavailable"/);
-  assert.match(visitorEvidenceSource, /redactAccessCredentialForConversation\(row\.access_code\)/);
+  // Do not even select bearer credentials for conversational evidence. This is
+  // stricter than fetching and masking them after the database read.
+  const select = visitorEvidenceSource.match(/\.from\("visitor_access"\)[\s\S]*?\.select\("([^"]+)"\)/);
+  assert.ok(select, "canonical visitor read must declare its selected columns");
+  assert.deepEqual(select[1].split(","), ["id","estate_id","home_id","visitor_name","purpose","status","expires_at","created_at"]);
+  assert.match(visitorEvidenceSource, /access_code:\s*null/);
   assert.doesNotMatch(visitorEvidenceSource, /value:\s*\{[^}]*access_code:\s*row\.access_code[^}]*\}/);
 });
 
@@ -121,12 +126,12 @@ check("maintenance/visitor answer builders summarize without inventing counts", 
   assert.match(emptyAnswer, /do not see any maintenance requests/);
 
   const visitorFacts = [
-    { fact_id: "v1", domain: "visitors", fact_type: "visitor_access", value: { visitor_name: "Jane Doe", status: "pending", purpose: "Delivery", access_code: "[redacted access credential]" }, occurred_at: "2026-08-01T00:00:00.000Z", freshness: "2026-08-01T00:00:00.000Z", truth_state: "confirmed", confidence: 0.9, observed_at: "2026-08-01T00:00:00.000Z", scope: {}, object: { object_type: "visitor_access", canonical_id: "v1", label: "Jane Doe" }, statement: "", previous_value: null, source_type: "database", source_id: "v1", privacy_class: "security_sensitive", permissions: ["visitors.read"], evidence: [] },
+    { fact_id: "v1", domain: "visitors", fact_type: "visitor_access", value: { visitor_name: "Jane Doe", status: "pending", purpose: "Delivery", access_code: "SYNTHETIC_PASSPHRASE_12345678" }, occurred_at: "2026-08-01T00:00:00.000Z", freshness: "2026-08-01T00:00:00.000Z", truth_state: "confirmed", confidence: 0.9, observed_at: "2026-08-01T00:00:00.000Z", scope: {}, object: { object_type: "visitor_access", canonical_id: "v1", label: "Jane Doe" }, statement: "", previous_value: null, source_type: "database", source_id: "v1", privacy_class: "security_sensitive", permissions: ["visitors.read"], evidence: [] },
   ];
   const visitorAnswer = testSupport.canonicalVisitorAccessAnswerForTest({ facts: visitorFacts });
   assert.match(visitorAnswer, /1 visitor access record/);
   assert.match(visitorAnswer, /1 pending/);
-  assert.doesNotMatch(visitorAnswer, /\d{4,}/, "answer text must never contain a raw access code");
+  assert.doesNotMatch(visitorAnswer, /12345678|SYNTHETIC_PASSPHRASE/, "answer text must never contain a raw access code even from contaminated historical facts");
 });
 
 console.log("oyi-direct-evidence-maintenance-visitors-smoke passed");
