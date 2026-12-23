@@ -40,6 +40,9 @@ export type CapabilityPresentationPolicy = {
 
 export type CapabilityContext = CanonicalConversationRequestContext & {
   resolvedTurn: ResolvedTurn;
+  // Server-only marker for a verified owned visitor result-set reference.
+  // Never populated from request context or a selected page target.
+  verifiedVisitorReferenceId?: string;
   legacyFallback: () => Promise<ConversationRunResult>;
 };
 

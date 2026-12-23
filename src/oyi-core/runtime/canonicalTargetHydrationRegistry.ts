@@ -1,3 +1,5 @@
+import { isVisitorObjectType } from "../domains/visitors/visitorReadTarget";
+import { hasVisitorGateAuthority, hasVisitorHomeAuthority, ownsVisitorPass } from "../../services/visitorLifecycle";
 import { hasPermission } from "../../core/foundation/permissions";
 import type { AuthUser } from "../../middleware/auth";
 import type { OisContext } from "../../types/oisContext";
@@ -481,6 +483,25 @@ async function genericExactLoader(request: CanonicalHydrationRequest, startedAt:
   const type = text(request.target.objectType) as OperationalObjectType;
   const id = text(request.target.objectId);
   const scope = activeScope(request);
+  if(isVisitorObjectType(type)){
+    const actor=request.actor,ctx=request.oisContext;
+    const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if(!actor?.id||ctx?.actor_id!==actor.id||!ctx.estate_id||!uuid.test(id)||!uuid.test(actor.id)||!uuid.test(ctx.estate_id)||!["consumer","facility"].includes(ctx.surface))return baseResult({status:"permission_denied",reason:"visitor_scope_not_authorized"},startedAt);
+    const consumer=ctx.surface==="consumer";
+    try{
+      if(consumer?(!ctx.home_id||!uuid.test(ctx.home_id)||!await hasVisitorHomeAuthority(actor,ctx.estate_id,ctx.home_id)):!await hasVisitorGateAuthority(actor,ctx.estate_id))return baseResult({status:"permission_denied",reason:"visitor_scope_not_authorized"},startedAt);
+      let q=supabaseAdmin.from("visitor_access").select("id,visitor_name,estate_id,home_id,status,created_at,purpose,expires_at,created_by,resident_id").eq("id",id).eq("estate_id",ctx.estate_id);
+      if(ctx.home_id)q=q.eq("home_id",ctx.home_id);
+      if(consumer)q=q.or(`created_by.eq.${actor.id},resident_id.eq.${actor.id}`);
+      const {data,error}=await q.maybeSingle();
+      if(error)return baseResult({status:"query_failed",reason:"visitor_lookup_failed"},startedAt);
+      if(!data||data.estate_id!==ctx.estate_id||!data.home_id||(ctx.home_id&&data.home_id!==ctx.home_id)||(consumer&&!ownsVisitorPass(data,actor.id)))return baseResult({status:"not_found",reason:"visitor_not_found"},startedAt);
+      // Project explicit non-secret fields only (including no ownership IDs).
+      const row={id:data.id,visitor_name:data.visitor_name,estate_id:data.estate_id,home_id:data.home_id,status:data.status,created_at:data.created_at,purpose:data.purpose,expires_at:data.expires_at};
+      const object:OperationalObject={object_type:"visitor_access",canonical_id:id,label:text(row.visitor_name)||"Visitor",estate_id:row.estate_id,building_id:null,home_id:row.home_id,room_id:null,parent_id:row.home_id,source_module:"visitors",capabilities:["inspect"],current_state:text(row.status)||null,health:null,permissions:[],relationships:{},evidence_references:[`canonical_backend:visitor_access:${id}`],metadata:row,freshness:row.created_at||null};
+      return baseResult({status:"hydrated",object,facts:{record:row,source_table:"visitor_access"},evidence:[{type:"canonical_backend_record",table:"visitor_access",id}],freshness:object.freshness,truth_state:"observed",source:"canonical_backend"},startedAt);
+    }catch{return baseResult({status:"query_failed",reason:"visitor_authority_unavailable"},startedAt);}
+  }
   const config: Partial<Record<OperationalObjectType, { table: string; select: string; label: string; module: string }>> = {
     estate: { table: "estates", select: "id,name,updated_at", label: "Estate", module: "estate" },
     // homes/rooms have no updated_at column anywhere in the schema (only
@@ -500,13 +521,7 @@ async function genericExactLoader(request: CanonicalHydrationRequest, startedAt:
     // currency column (it lives in metadata.currency, see walletEvidence.ts
     // walletFromRow) — selecting it made every transaction hydration fail.
     transaction: { table: "wallet_transactions", select: "id,wallet_id,status,reference,created_at,amount,metadata", label: "Transaction", module: "wallet" },
-    visitor: { table: "visitors", select: "id,name,estate_id,home_id,status,updated_at", label: "Visitor", module: "visitors" },
-    access_pass: { table: "visitor_access", select: "id,visitor_name,estate_id,home_id,status,updated_at,purpose,expires_at", label: "Access pass", module: "visitors" },
-    // visitorEvidence.ts's direct-evidence loader (loadVisitorAccessFacts)
-    // emits object_type "visitor_access", not "access_pass" — this alias
-    // was missing, so every "tell me more about that visitor" follow-up
-    // failed hydration silently (fell through to "unsupported").
-    visitor_access: { table: "visitor_access", select: "id,visitor_name,estate_id,home_id,status,updated_at,purpose,expires_at", label: "Visitor access", module: "visitors" },
+    // Visitor aliases use the scoped, credential-free canonical loader above.
     service_account: { table: "home_service_accounts", select: "id,estate_id,home_id,service_key,provider,status,account_ref,meter_id,updated_at", label: "Service account", module: "services" },
     community_post: { table: "community_posts", select: "id,title,body,estate_id,status,category,audience_type,audience_ref,scheduled_at,created_at,updated_at", label: "Community post", module: "community" },
     message_thread: { table: "dm_threads", select: "id,estate_id,updated_at", label: "Message thread", module: "messages" },

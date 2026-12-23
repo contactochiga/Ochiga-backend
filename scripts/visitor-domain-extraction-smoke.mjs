@@ -80,8 +80,9 @@ check("visitor domain owns visitor/access voice, recommendations, actions and cr
 check("visitor/access targets use shared candidate and hydration architecture", () => {
   assert.match(targetCandidates, /object_type: "visitor"/);
   assert.match(targetCandidates, /visitor_id/);
-  assert.match(hydrationRegistry, /visitor: \{ table: "visitors"/);
-  assert.match(hydrationRegistry, /access_pass: \{ table: "visitor_access"/);
+  assert.match(hydrationRegistry, /isVisitorObjectType\(type\)/);
+  assert.match(hydrationRegistry, /supabaseAdmin\.from\("visitor_access"\)\.select\("id,visitor_name,estate_id,home_id,status,created_at,purpose,expires_at,created_by,resident_id"\)/);
+  assert.match(hydrationRegistry,/ownsVisitorPass/);
   assert.match(runtimeSource, /resolveConversationTarget/);
   assert.match(runtimeSource, /hydrateOperationalObjectCandidate/);
 });

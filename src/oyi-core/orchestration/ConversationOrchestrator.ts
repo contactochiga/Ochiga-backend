@@ -1,3 +1,4 @@
+import { isVisitorObjectType, isExplicitVisitorList, parseVisitorReadTarget } from "../domains/visitors/visitorReadTarget";
 import { hasVisitorHomeAuthority, ownsVisitorPass, visitorCard } from "../../services/visitorLifecycle";
 import {readExactMaintenanceCard} from "../domains/maintenance/maintenanceCardHydration";
 import { buildFacilityEventRulePauseCapability, FacilityEventRulePauseAdapter, facilityEventRulePauseKey, facilityEventRulePauseName } from "../capabilities/FacilityEventRulePauseCapability";
@@ -3008,6 +3009,35 @@ async function resolveAndHydrateSingleObject(context: CanonicalConversationReque
     return persistCapabilityResponse(context,response,response.truth,resolvedTurn,capability);
   }
 
+  if(resultSet.domain==="visitors"&&isVisitorObjectType(ref.object_type)&&context.input.surface==="consumer"){
+    const cap=capabilityRegistry.get("visitors.pending.read");
+    const authority=cap&&capabilityService.canUse(cap.key,{actor:context.actor,oisContext:context.oisContext,surface:context.input.surface});
+    const actor=context.actor,ctx=context.oisContext;
+    if(cap?.buildReadResponse&&authority?.allowed&&actor?.id&&ctx?.actor_id===actor.id&&ctx.estate_id&&ctx.home_id&&context.input.thread_id){
+      const owned=await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",actor.id).eq("surface","consumer").eq("estate_id",ctx.estate_id).eq("home_id",ctx.home_id).maybeSingle();
+      if(!owned.error&&owned.data&&await hasVisitorHomeAuthority(actor,ctx.estate_id,ctx.home_id)){
+        const turn:ResolvedTurn={...resolvedTurn,semantic_frame:{...resolvedTurn.semantic_frame,domain:"visitors",operation:"inspect",mutationIntent:false},domain:"visitors",operation:"inspect",capability_key:cap.key,target:{object_type:"visitor_access",canonical_id:ref.canonical_id,label:ref.label,estate_id:ctx.estate_id,home_id:ctx.home_id},target_source:"thread_memory"};
+        const cc:CapabilityContext={...context,resolvedTurn:turn,verifiedVisitorReferenceId:ref.canonical_id,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn:turn},"visitor_followup")};
+        const evidence=await cap.collectEvidence(cc);
+        const allowed=capabilityService.assertEvidenceAllowed(cap,evidence,{actor,oisContext:ctx,surface:"consumer",scope:authority.scope||turn.scope});
+        if(allowed.allowed){
+          const result=await cap.buildReadResponse(cc,evidence) as DomainResult;
+          let response=capabilityDomainResultToConversationResponse({context:cc,capability:cap,result,evidence});
+          const verified=result.blocks?.some(block=>block.type==="visitor_pass")===true;
+          response.execution={...(response.execution||{}),orchestrator_v2:{request_id:tracer.requestId,correlation_id:tracer.correlationId,runtime_id:tracer.runtimeId,followup:{detected:true,resolver:"canonical",reference_type:intent.type,source_domain:"visitors",result_set_id:resultSet.result_set_id,resolution_status:verified?"resolved":"unavailable",...(verified?{resolved_object_ref:ref.canonical_id,resolved_object_type:"visitor_access"}:{})}}};
+          response=await persistCapabilityResponse(context,response,response.truth,turn,cap);
+          tracer.finish({thread_id:response.thread_id||null,response_state:response.persistence_saved===false?"unsaved":"returned"});
+          return response;
+        }
+      }
+    }
+    // Never echo a stale cached visitor label in a denial.
+    const capability=syntheticFollowUpCapability("visitors");
+    const result:DomainResult={status:"unavailable",answer:"I cannot confirm that visitor pass in your active scope.",presentation_policy:NO_ACTIONS_TEXT_PRESENTATION};
+    const response=capabilityDomainResultToConversationResponse({context:{...context,resolvedTurn,legacyFallback:()=>canonicalUnavailableFallback({...context,resolvedTurn},"visitor_followup_denied")},capability,result,evidence:[]});
+    return persistCapabilityResponse(context,response,response.truth,resolvedTurn,capability);
+  }
+
   // Phase 4, PR 3 -- office_* result sets have no hydrateCanonicalTarget
   // path (Backend has no DB connection to Office's tables); answer
   // directly from the ref's own already-persisted label/status/
@@ -3267,6 +3297,30 @@ async function handleDomainSwitchFollowUp(context: CanonicalConversationRequestC
 }
 
 async function attemptFollowUpResolution(context: CanonicalConversationRequestContext, resolvedTurn: ResolvedTurn, tracer: ConversationTracer): Promise<ConversationRunResult | null> {
+  if(!resolvedTurn.semantic_frame.mutationIntent&&isExplicitVisitorList(context.input.message)&&resolvedTurn.semantic_frame.domain==="visitors")return null;
+  const visitorRead=parseVisitorReadTarget(context.input.message);
+  if(visitorRead&&!resolvedTurn.semantic_frame.mutationIntent&&context.input.surface==="consumer"){
+    // Named/latest reads are fresh; previous selected page or thread records
+    // cannot replace their explicit request. The scoped capability handles them.
+    if(visitorRead.kind==="named"||visitorRead.kind==="latest")return null;
+    if(resolvedTurn.target&&isVisitorObjectType(resolvedTurn.target.object_type)&&visitorRead.kind!=="ordinal")return null;
+    if(context.actor?.id&&context.oisContext?.actor_id===context.actor.id&&context.oisContext.estate_id&&context.oisContext.home_id&&context.input.thread_id){
+      const owned=await supabaseAdmin.from("oyi_conversation_threads").select("id").eq("id",context.input.thread_id).eq("user_id",context.actor.id).eq("surface","consumer").eq("home_id",context.oisContext.home_id).eq("estate_id",context.oisContext.estate_id).maybeSingle();
+      if(!owned.error&&owned.data){
+        const active=await loadThreadResultSetContext(context.input.thread_id);
+        if(active?.domain==="visitors"){
+          if(!consumerReferenceAuthorized(context,active))return deniedConsumerReference(context,resolvedTurn);
+          if(!consumerResultSetFresh(active))return expiredConsumerReference(context,resolvedTurn);
+          const ref=visitorRead.kind==="ordinal"?active.object_refs[visitorRead.ordinal-1]:active.selected_object_ref;
+          if(ref&&isVisitorObjectType(ref.object_type))return resolveAndHydrateSingleObject(context,resolvedTurn,active,{type:"pronoun"},ref,tracer);
+          if(visitorRead.kind==="ordinal")return buildOutOfRangeOrdinalResponse(context,resolvedTurn,active,String(visitorRead.ordinal),tracer);
+        }
+      }
+    }
+    // No verified visitor-specific saved reference; never fall through to
+    // generic ordinals/pronouns from devices, maintenance, or wallet.
+    return null;
+  }
   // Explicit new community queries must not inherit an ordinal from another
   // domain (e.g. "latest community posts" after a maintenance question).
   if(resolvedTurn.semantic_frame.mutationIntent&&resolvedTurn.semantic_frame.domain==="community")return null;
