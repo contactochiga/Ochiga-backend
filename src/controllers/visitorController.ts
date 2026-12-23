@@ -1,4 +1,4 @@
-import { securityDeskContacts } from "../services/securityDeskCommunication";
+import { visitorSecurityContacts } from "../services/securityDeskCommunication";
 import { openSecurityDeskThread } from "./messagesController";
 import type { VisitorTransitionSnapshot } from "../services/visitorAccessTransition";
 // src/controllers/visitorController.ts
@@ -216,8 +216,8 @@ export async function getVisitorInfo(req: Request, res: Response) {
     const owner=ownsVisitorPass(row,ctx.userId)&&row.home_id===ctx.homeId&&await hasVisitorHomeAuthority(ctx.user,ctx.estateId,ctx.homeId);
     const latest=await supabaseAdmin.from("visitor_access").select("*").eq("id",row.id).eq("estate_id",row.estate_id).eq("home_id",row.home_id).maybeSingle();
     if(latest.error||!latest.data||latest.data.status!==row.status||latest.data.expires_at!==row.expires_at||latest.data.created_by!==row.created_by||latest.data.resident_id!==row.resident_id)throw createPublicApiError(409,"visitor_state_conflict","Visitor pass changed; refresh for current details.");
-    const desks=owner?await securityDeskContacts(ctx.estateId).catch(()=>[]):[];
-    const contacts=desks.flatMap(desk=>desk?[{id:desk.id,name:desk.full_name||desk.username||"Security desk",can_message:true,can_call:false}]:[]);
+    const desks=owner?await visitorSecurityContacts(ctx.estateId).catch(()=>[]):[];
+    const contacts=desks.map(({account,mode})=>({id:account!.id,name:account!.full_name||account!.username||"Security desk",mode,can_message:true,can_call:false}));
     return res.json({visitor:visitorResponseRow(latest.data,owner),timeline:evidence.timeline,timeline_complete:evidence.timeline_complete,link:null,
       security_contact:contacts.length===1?contacts[0]:null,security_contacts:contacts});
 
@@ -235,10 +235,10 @@ export async function openVisitorSecurityThread(req:Request,res:Response){
     const {row}=await authorizeVisitorForUser(String(req.params.id||""),ctx);
     if(req.oisContext?.surface!=="consumer"||row.home_id!==ctx.homeId||!ownsVisitorPass(row,ctx.userId)||!await hasVisitorHomeAuthority(ctx.user,ctx.estateId,ctx.homeId))
       return res.status(403).json({error:"Visitor communication not authorized"});
-    const desks=await securityDeskContacts(ctx.estateId);
-    const desk=desks.find(contact=>contact?.id===req.body?.contact_id);
+    const desks=await visitorSecurityContacts(ctx.estateId);
+    const desk=desks.find(contact=>contact.account?.id===req.body?.contact_id);
     if(!desk)return res.status(409).json({error:"Selected security desk is not verified"});
-    return await openSecurityDeskThread(req,res,desk.id);
+    return await openSecurityDeskThread(req,res,desk.account!.id,desk.mode==="facility_owner"?row.id:undefined);
   }catch(err){return sendPublicApiError(res,err,{statusCode:503,code:"security_contact_unavailable",message:"Security communication is unavailable."},{operation:"visitor.security_thread",actor_id:ctx.userId});}
 }
 

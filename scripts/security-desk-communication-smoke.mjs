@@ -24,7 +24,7 @@ const tables={
 let next=100;
 db.supabaseAdmin={from(table){
  const rows=tables[table]??(tables[table]=[]);let filters=[],op="read",data,head=false,limit=Infinity,col;
- const q={select(c="*",options){col=c;head=Boolean(options?.head);return q},eq(k,v){filters.push(r=>r[k]===v);return q},neq(k,v){filters.push(r=>r[k]!==v);return q},in(k,v){filters.push(r=>v.includes(r[k]));return q},is(k,v){filters.push(r=>(r[k]??null)===v);return q},gt(k,v){filters.push(r=>r[k]>v);return q},or(){return q},order(){return q},limit(n){limit=n;return q},
+ const q={select(c="*",options){col=c;head=Boolean(options?.head);return q},eq(k,v){filters.push(r=>k==="metadata->>oyi_security_route"?r.metadata?.oyi_security_route===v:r[k]===v);return q},neq(k,v){filters.push(r=>r[k]!==v);return q},in(k,v){filters.push(r=>v.includes(r[k]));return q},is(k,v){filters.push(r=>(r[k]??null)===v);return q},gt(k,v){filters.push(r=>r[k]>v);return q},or(){return q},order(){return q},limit(n){limit=n;return q},
  insert(x){op="insert";data=x;return q},upsert(x){op="insert";data=x;return q},update(x){op="update";data=x;return q},
  result(){let selected=rows.filter(r=>filters.every(f=>f(r)));
  if(op==="insert"){selected=(Array.isArray(data)?data:[data]).map(x=>({id:id(next++),created_at:new Date().toISOString(),is_archived:false,is_hidden:false,...x}));rows.push(...selected)}
@@ -78,3 +78,43 @@ assert.equal(await uniqueSecurityDesk(estate),null);
 assert.equal((await invoke(openVisitorSecurityThread,r,scope("consumer"),{id:pass},{})).statusCode,409);
 assert.equal((await invoke(openVisitorSecurityThread,r,scope("consumer"),{id:pass},{contact_id:security})).body.thread.id,threadId);
 console.log("PASS: visitor owner opens a single exact desk thread; two-way messages, security category, unread count, scope and revocation, multiple desks require explicit verified selection.");
+
+// Estate owner is the unstaffed Security endpoint; preserve the existing shared
+// resident/owner direct thread and categorize the actual visitor message.
+const owner=id(11),sharedThread=id(12);
+const ownerAccount={id:owner,role:"owner",estate_id:estate,home_id:null,account_status:"active",full_name:"Fixture Estate"};
+accounts.push(ownerAccount);
+tables.estate_memberships.push({estate_id:estate,user_id:owner,status:"active",role:"owner"});
+for(const m of tables.estate_memberships)if(m.estate_id===estate&&m.role==="security")m.status="inactive";
+tables.dm_threads.push({id:sharedThread,estate_id:estate,home_id:home,kind:"direct",user_a_id:resident,user_b_id:owner,is_archived:false});
+tables.dm_thread_members.push(...[resident,owner].map(user_id=>({id:id(next++),thread_id:sharedThread,estate_id:estate,home_id:home,user_id,is_active:true})));
+const ownerProjection=await invoke(getVisitorInfo,r,scope("consumer"),{id:pass});
+assert.equal(ownerProjection.body.security_contact.id,owner);
+assert.equal(ownerProjection.body.security_contact.mode,"facility_owner");
+assert.equal(ownerProjection.body.security_contact.can_call,false);
+const originalCount=tables.dm_threads.length;
+const ownerOpened=await invoke(openVisitorSecurityThread,r,scope("consumer"),{id:pass},{contact_id:owner});
+assert.equal(ownerOpened.statusCode,200,JSON.stringify(ownerOpened.body));
+assert.equal(ownerOpened.body.thread.id,sharedThread);
+assert.equal(ownerOpened.body.security_context.visitor_id,pass);
+assert.equal(tables.dm_threads.length,originalCount);
+assert.equal((await invoke(sendMessage,r,scope("consumer"),{threadId:sharedThread},{body:"Cannot forge",metadata:{oyi_security_route:"visitor_security_v1"}})).statusCode,400);
+assert.equal((await invoke(sendMessage,r,scope("consumer"),{threadId:sharedThread},{body:"Wrong pass",visitor_security_id:id(90)})).statusCode,403);
+const ownerSent=await invoke(sendMessage,r,scope("consumer"),{threadId:sharedThread},{body:"Synthetic owner visitor question",visitor_security_id:pass});
+assert.equal(ownerSent.statusCode,200,JSON.stringify(ownerSent.body));
+assert.equal(ownerSent.body.message.metadata.oyi_security_route,"visitor_security_v1");
+assert.equal(ownerSent.body.message.metadata.oyi_security_visitor_id,pass);
+assert.equal(Object.keys(ownerSent.body.message.metadata).length,2);
+assert.equal(delivered.at(-1).user,owner);
+assert.equal(delivered.at(-1).payload.payload.category,"security");
+const ownerInbox=await invoke(listInbox,ownerAccount,scope("facility"));
+assert.equal(ownerInbox.statusCode,200,JSON.stringify(ownerInbox.body));
+assert.equal(ownerInbox.body.threads.find(t=>t.id===sharedThread).category,"security");
+assert.equal(ownerInbox.body.threads.find(t=>t.id===sharedThread).shared_facility_thread,true);
+assert.equal(tables.dm_threads.find(t=>t.id===sharedThread).title,undefined);
+assert.equal((await invoke(sendMessage,ownerAccount,scope("facility"),{threadId:sharedThread},{body:"Synthetic owner reply"})).statusCode,200);
+assert.equal(delivered.at(-1).user,resident);
+ownerAccount.account_status="suspended";
+assert.equal((await invoke(sendMessage,r,scope("consumer"),{threadId:sharedThread},{body:"No access",visitor_security_id:pass})).statusCode,403);
+assert.equal((await invoke(getVisitorInfo,r,scope("consumer"),{id:pass})).body.security_contact,null);
+console.log("PASS: unstaffed Security routes to exact active estate owner; shared direct thread reused, verified visitor origin and category, reply, spoofing and suspension denial.");
