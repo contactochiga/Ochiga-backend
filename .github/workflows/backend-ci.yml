@@ -176,6 +176,7 @@ jobs:
 
       - name: Electricity purchase lifecycle and reconciliation regressions
         run: |
+          node scripts/electricity-vending-boundary-smoke.mjs
           node scripts/electricity-purchase-lifecycle-smoke.mjs
           node scripts/electricity-purchase-reconciliation-regression.mjs
 
