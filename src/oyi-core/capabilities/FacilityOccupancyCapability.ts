@@ -7,9 +7,9 @@ import { estateScope, evidenceFromFact, factsFromEvidence, readModule, readRequi
 const limit = 200;
 const membershipLimit = 1000;
 type Summary = { homes: number; occupied: number; pending: number; vacant: number };
-function summary(homeIds: string[], rows: { home_id: string; status: string }[]): Summary {
+function summary(homeIds: string[], rows: { home_id: string; status: string }[], invitations: {home_id:string; status:string; expires_at:string}[]): Summary {
   const active = new Set(rows.filter(r => r.status?.toLowerCase() === "active").map(r => r.home_id));
-  const invited = new Set(rows.filter(r => r.status?.toLowerCase() === "invited").map(r => r.home_id));
+  const invited = new Set(invitations.filter(r=>r.status==="pending" && new Date(r.expires_at).getTime()>Date.now()).map(r=>r.home_id));
   const occupied = homeIds.filter(id => active.has(id)).length;
   const pending = homeIds.filter(id => !active.has(id) && invited.has(id)).length;
   return { homes: homeIds.length, occupied, pending, vacant: homeIds.length - occupied - pending };
@@ -32,14 +32,18 @@ async function collect(context: CapabilityContext) {
     if (homes.error || !Array.isArray(homes.data) || homes.data.length > limit ||
       homes.data.some(row => !row.id || row.estate_id !== estate)) throw new Error("Occupancy inventory unavailable");
     const ids = homes.data.map(row => row.id);
-    if (!ids.length) occupancy = summary([], []);
+    if (!ids.length) occupancy = summary([], [], []);
     else {
-      // Only canonical membership state, never identity, invites, codes, or physical presence.
+      // Canonical membership plus unexpired invitation status only; no identity or codes.
       const members = await supabaseAdmin.from("home_memberships").select("home_id,status")
         .in("home_id", ids).limit(membershipLimit);
       if (members.error || !Array.isArray(members.data) || members.data.length >= membershipLimit ||
           members.data.some(row => !ids.includes(row.home_id))) throw new Error("Occupancy membership evidence unavailable");
-      occupancy = summary(ids, members.data);
+      const invites = await supabaseAdmin.from("invites").select("home_id,status,expires_at")
+        .eq("estate_id",estate).in("home_id",ids).eq("status","pending").limit(membershipLimit);
+      if (invites.error || !Array.isArray(invites.data) || invites.data.length >= membershipLimit ||
+          invites.data.some(row=>!ids.includes(row.home_id))) throw new Error("Occupancy invitation evidence unavailable");
+      occupancy = summary(ids, members.data, invites.data);
     }
   } catch { /* Preserve unknown rather than composing a spurious vacancy count. */ }
 
@@ -67,7 +71,7 @@ export function buildFacilityOccupancyCapability() {
       return {
         status: value ? "answered" : fact ? "unavailable" : "permission_restricted",
         answer: value
-          ? `Buildings registry: ${value.homes} homes, ${value.occupied} marked occupied, ${value.pending} pending activation, and ${value.vacant} marked vacant. This is based on membership status, not physical presence.`
+          ? `Buildings registry: ${value.homes} homes, ${value.occupied} marked occupied, ${value.pending} pending activation, and ${value.vacant} marked vacant. This is based on membership and current invitation status, not physical presence.`
           : fact ? "I couldn't verify complete Buildings occupancy totals. I won't report missing records as vacant." : "Select an authorized facility to check the Buildings registry.",
         presentation_policy: resultPresentation("text"),
       };

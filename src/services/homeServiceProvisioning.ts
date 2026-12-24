@@ -1,8 +1,8 @@
 import { supabaseAdmin } from "../supabase/supabaseClient";
 import { emitServiceRegistryEvent } from "./serviceRegistryEvents";
 import { emitInfrastructureServiceSignal } from "./infrastructureServiceSignals";
-import { getInfrastructureServiceProvider } from "./infrastructureServiceProviders";
 import { getOrCreateScopedWallet, resolveWalletScopeForHome } from "./walletScopeService";
+import { getInfrastructureServiceProvider } from "./infrastructureServiceProviders";
 
 export type CanonicalServiceKey =
   | "utility_token"
@@ -146,52 +146,22 @@ function normalizeServiceBindings(
   return normalized;
 }
 
-async function upsertWalletForResident(userId: string, estateId: string, homeId: string) {
-  const scope = await resolveWalletScopeForHome({ userId, estateId, homeId });
-  return getOrCreateScopedWallet(scope);
-}
-
-async function syncResidentAssignment(estateId: string, homeId: string, residentId: string | null | undefined) {
+// A legacy primary-resident pointer is a display hint, never authority.
+// Service provisioning may associate a verified, already-active member with
+// home-scoped services but must never create or change access or login context.
+export async function verifiedServiceResident(estateId: string, homeId: string, residentId?: string | null) {
   const userId = text(residentId);
-  if (!userId) return;
-
-  const { error: estateMembershipError } = await supabaseAdmin
-    .from("estate_memberships")
-    .upsert(
-      {
-        estate_id: estateId,
-        user_id: userId,
-        role: "resident",
-        status: "active",
-      },
-      { onConflict: "estate_id,user_id" },
-    );
-  if (estateMembershipError) throw new Error(estateMembershipError.message);
-
-  const { error: homeMembershipError } = await supabaseAdmin
-    .from("home_memberships")
-    .upsert(
-      {
-        home_id: homeId,
-        user_id: userId,
-        role: "owner",
-        status: "active",
-      },
-      { onConflict: "home_id,user_id" },
-    );
-  if (homeMembershipError) throw new Error(homeMembershipError.message);
-
-  const { error: userPatchError } = await supabaseAdmin
-    .from("users")
-    .update({
-      estate_id: estateId,
-      home_id: homeId,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", userId);
-  if (userPatchError && !tableMissing(userPatchError)) throw new Error(userPatchError.message);
-
-  await upsertWalletForResident(userId, estateId, homeId);
+  if (!userId) return null;
+  const { data: member, error } = await supabaseAdmin
+    .from("home_memberships").select("user_id,status").eq("home_id", homeId)
+    .eq("user_id", userId).eq("status", "active").maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!member) return null;
+  const { data: estateMember, error: estateError } = await supabaseAdmin
+    .from("estate_memberships").select("user_id,status").eq("estate_id", estateId)
+    .eq("user_id", userId).eq("status", "active").maybeSingle();
+  if (estateError) throw new Error(estateError.message);
+  return estateMember ? userId : null;
 }
 
 async function upsertServiceAssignment(
@@ -295,7 +265,7 @@ export async function provisionHomeServices(input: ProvisioningInput) {
   const homeId = text(input.homeId);
   if (!estateId || !homeId) return { provisionedKeys: [] as CanonicalServiceKey[] };
 
-  const residentId = text(input.residentId);
+  const residentId = await verifiedServiceResident(estateId, homeId, input.residentId);
   const actorId = text(input.actorId);
   const homeRecord = input.homeRecord || await readHomeProvisioningRecord(estateId, homeId);
   const bindings = normalizeServiceBindings(input.serviceBindings, homeRecord);
@@ -304,9 +274,10 @@ export async function provisionHomeServices(input: ProvisioningInput) {
     if (!bindings[serviceKey]) bindings[serviceKey] = existing;
   }
   const provisionedKeys: CanonicalServiceKey[] = [];
-
   if (residentId) {
-    await syncResidentAssignment(estateId, homeId, residentId);
+    const scope = await resolveWalletScopeForHome({ userId: residentId, estateId, homeId });
+    if (!scope.membershipId) throw new Error("Home membership changed during utility configuration");
+    await getOrCreateScopedWallet(scope);
   }
 
   for (const serviceKey of PROVISIONABLE_SERVICE_KEYS) {

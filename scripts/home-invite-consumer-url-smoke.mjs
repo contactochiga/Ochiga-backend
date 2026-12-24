@@ -60,7 +60,7 @@ function readDist(relativePath) {
     ["controllers/facility.controller.js", "facility.controller.js"],
   ]) {
     const src = readDist(file);
-    assert.ok(/buildConsumerHomeInviteUrl/.test(src), `${label} must use the canonical builder, not its own copy of the wrong fallback chain`);
+    assert.ok(/buildConsumerHomeInviteUrl|inviteHomeUser/.test(src), `${label} must use or delegate to the canonical builder`);
     assert.ok(!/VISITOR_LINK_BASE/.test(src), `${label} must not read VISITOR_LINK_BASE directly anymore`);
     assert.ok(!/["']https:\/\/oyi\.com["']/.test(src), `${label} must not hardcode the dead domain-parking fallback`);
   }
@@ -81,7 +81,7 @@ function readDist(relativePath) {
   for (const file of ["routes/residents.js", "routes/estates.js", "controllers/facility.controller.js"]) {
     const src = readDist(file);
     assert.ok(
-      /const inviteUrl = \(0, publicUrls_1\.buildConsumerHomeInviteUrl\)\([^)]*\);[\s\S]{0,120}?qrcode_1\.default\.toDataURL\(inviteUrl\)/.test(src),
+      /inviteHomeUser|const inviteUrl = \(0, publicUrls_1\.buildConsumerHomeInviteUrl\)\([^)]*\);[\s\S]{0,120}?qrcode_1\.default\.toDataURL\(inviteUrl\)/.test(src),
       `${file}: the QR must be generated from the exact same inviteUrl the email/response uses, not a second construction`
     );
   }

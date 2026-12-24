@@ -1,4 +1,5 @@
 // src/services/invitesService.ts
+import crypto from "crypto";
 import { supabaseAdmin } from "../supabase/supabaseClient";
 
 export type InviteStatus = "pending" | "accepted" | "declined" | "expired";
@@ -45,11 +46,12 @@ export async function createInvite(input: CreateInviteInput) {
     created_by: input.created_by,
     estate_id: input.estate_id,
     home_id: input.home_id,
-    role: (input.role || "home_member") as any, // role is USER-DEFINED in your schema
+    role: (input.role || "resident") as any, // household invitation role
+    token_hash: crypto.createHash("sha256").update(crypto.randomBytes(32)).digest("hex"),
     invite_type: "home", // text column exists
     invited_email,
     status: "pending",
-    expires_at: input.expires_at || null,
+    expires_at: input.expires_at || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
   };
 
   const { data, error } = await supabaseAdmin
@@ -162,10 +164,11 @@ export async function acceptInvite(args: {
     return { error: "Invite is not pending" };
   }
 
-  if (invite.invited_email && cleanEmail(invite.invited_email) !== userEmail) {
+  if (!invite.invited_email || !userEmail || cleanEmail(invite.invited_email) !== userEmail) {
     return { error: "This invite was not sent to your email" };
   }
 
+  if (!invite.expires_at) return { error: "Invitation needs to be reissued with an expiry" };
   if (invite.expires_at) {
     const exp = new Date(invite.expires_at).getTime();
     if (Number.isFinite(exp) && Date.now() > exp) {
@@ -186,59 +189,26 @@ export async function acceptInvite(args: {
     return { error: "Invite is missing estate_id or home_id" };
   }
 
-  // 3) create membership in home_memberships
-  // NOTE: home_memberships has: home_id, user_id, role, status, permissions, timestamps
-  const membershipPayload = {
-    home_id: homeId,
-    user_id: args.userId,
-    role: (invite.role as any) || "home_member",
-    status: "active",
-    updated_at: new Date().toISOString(),
-  };
-
-  const { error: memErr } = await supabaseAdmin
-    .from("home_memberships")
-    .upsert(membershipPayload, { onConflict: "home_id,user_id" });
-
-  if (memErr) return { error: memErr.message };
-
-  // 4) ensure estate membership (best effort)
-  // estate_memberships has: estate_id, user_id, role, status, permissions, timestamps
-  const estateMembershipPayload = {
-    estate_id: estateId,
-    user_id: args.userId,
-    role: "resident" as any, // safe default; adjust later if you want mapping
-    status: "active",
-    updated_at: new Date().toISOString(),
-  };
-
-  await supabaseAdmin
-    .from("estate_memberships")
-    .upsert(estateMembershipPayload, { onConflict: "estate_id,user_id" });
-
-  // 5) update user context (this powers /me/context + the hamburger header)
-  const { error: userUpdErr } = await supabaseAdmin
-    .from("users")
-    .update({
-      estate_id: estateId,
-      home_id: homeId,
-      isresident: true,
-    })
-    .eq("id", args.userId);
-
-  if (userUpdErr) return { error: userUpdErr.message };
-
-  // 6) mark invite accepted using claimed_* columns (your schema)
-  const { error: updErr } = await supabaseAdmin
-    .from("invites")
-    .update({
-      status: "accepted",
-      claimed_by: args.userId,
-      claimed_at: new Date().toISOString(),
-    })
-    .eq("id", inviteId);
-
-  if (updErr) return { error: updErr.message };
+  // ID-based inbox acceptance goes through exactly the same locked,
+  // email-bound, scoped RPC as link-based onboarding. No independent
+  // writes to roles, permissions, account credentials or active context.
+  let tokenHash = invite.token_hash;
+  if (!tokenHash) {
+    // Older inbox-only invites have no link token. Bind a server-only nonce
+    // to the already-authenticated recipient and pending row.
+    const nonceHash = crypto.createHash("sha256").update(crypto.randomBytes(32)).digest("hex");
+    const { data: bound, error: bindError } = await supabaseAdmin.from("invites")
+      .update({ token_hash: nonceHash }).eq("id", inviteId)
+      .eq("invited_email", invite.invited_email).eq("status", "pending")
+      .is("token_hash", null).select("token_hash").single();
+    if (bindError || !bound) return { error: "Invitation changed. Refresh and try again." };
+    tokenHash = bound.token_hash;
+  }
+  const { error: activationError } = await supabaseAdmin.rpc("activate_resident_invite", {
+    p_token_hash: tokenHash, p_username: null, p_password_hash: null,
+    p_existing_user_id: args.userId,
+  });
+  if (activationError) return { error: activationError.message };
 
   return { ok: true };
 }

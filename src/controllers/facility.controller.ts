@@ -1,14 +1,12 @@
 // src/controllers/facility.controller.ts
 import { Request, Response } from "express";
-import crypto from "crypto";
-import QRCode from "qrcode";
 import { supabaseAdmin } from "../supabase/supabaseClient";
-import { NotificationService } from "../services/NotificationService";
 import { hasPermission, canonicalRole, emitAuditEvent } from "../core/foundation";
 import { emitServiceRegistryEvent } from "../services/serviceRegistryEvents";
-import { provisionHomeServices } from "../services/homeServiceProvisioning";
+import { provisionHomeServices, verifiedServiceResident } from "../services/homeServiceProvisioning";
 import { rankOfMembershipRole } from "../services/estateMembershipRoles";
-import { buildConsumerHomeInviteUrl } from "../config/publicUrls";
+import { inviteHomeUser } from "./homeUsers.controller";
+import { acceptResidentInviteAsExistingUser } from "../services/residentInviteActivationService";
 import { resolveFacilitySpatialReadiness } from "../services/facilitySpatialReadiness";
 import { resolveSpatialFacilityContext } from "../services/spatialFacilityContextService";
 import { initiateSpatialDeviceAction, SPATIAL_DEVICE_OPERATIONS, type SpatialDeviceOperation } from "../oyi-core/actions/SpatialDeviceActionService";
@@ -25,10 +23,6 @@ function isPlatformStaff(role: string) {
 // ---------------------------
 // Helpers
 // ---------------------------
-
-function cleanEmail(email: string) {
-  return String(email || "").trim().toLowerCase();
-}
 
 // Helper: check estate access for a manager/admin (estate membership-based)
 async function assertCanManageEstate(userId: string, estateId: string) {
@@ -168,23 +162,6 @@ async function updateWithSchemaFallback<T>(
         }`
       : "Update failed after removing missing columns."
   );
-}
-
-// ✅ MUST match your membership_role enum (screenshots show USER-DEFINED)
-function normalizeMembershipRole(input?: string) {
-  const r = String(input || "").trim().toLowerCase();
-  const allowed = new Set([
-    "owner",
-    "admin",
-    "manager",
-    "security",
-    "resident",
-    "member",
-    "guest",
-    "staff",
-    "viewer",
-  ]);
-  return allowed.has(r) ? r : undefined;
 }
 
 // ---------------------------
@@ -592,6 +569,9 @@ export async function createHome(req: any, res: Response) {
       return res.status(403).json({ error: "Not allowed to manage this estate" });
     }
 
+    if (resident_id != null && resident_id !== "") {
+      return res.status(409).json({ error: "Register the home first, then invite the resident through Manage Access." });
+    }
     const building = await resolveEstateBuilding(String(estate_id), building_id);
     const home = await insertWithSchemaFallback<any>("homes", {
       estate_id,
@@ -601,7 +581,7 @@ export async function createHome(req: any, res: Response) {
       block: block || building?.block || building?.name || null,
       description: description || null,
       type: type || "home",
-      resident_id: resident_id || null,
+      resident_id: null,
       electricity_meter: electricity_meter || null,
       water_meter: water_meter || null,
       internet_id: internet_id || null,
@@ -611,11 +591,12 @@ export async function createHome(req: any, res: Response) {
     });
 
     let provisionedKeys: string[] = [];
+    let serviceSetupWarning: string | undefined;
     try {
       const provisioned = await provisionHomeServices({
         estateId: String(estate_id),
         homeId: String(home.id),
-        residentId: resident_id ? String(resident_id) : null,
+        residentId: null,
         actorId: String(req.user.id),
         homeRecord: {
           electricity_meter: electricity_meter || null,
@@ -626,44 +607,15 @@ export async function createHome(req: any, res: Response) {
       });
       provisionedKeys = provisioned.provisionedKeys;
     } catch (provisionError: any) {
-      return res.status(500).json({ error: provisionError?.message || "Failed to provision home services" });
-    }
-
-    if (resident_id) {
-      try {
-        const { data: estate } = await supabaseAdmin
-          .from("estates")
-          .select("id,name")
-          .eq("id", estate_id)
-          .maybeSingle();
-
-        const homeLabel =
-          home.block && home.unit ? `${home.block} / ${home.unit}` : home.name || "your home";
-
-        await NotificationService.sendToUser(String(resident_id), {
-          title: "Home linked to your account",
-          message: estate?.name
-            ? `You now have access to ${estate.name} (${homeLabel}).`
-            : `You now have access to ${homeLabel}.`,
-          type: "home",
-          payload: {
-            estate_id,
-            home_id: home.id,
-            home_label: homeLabel,
-            kind: "home.linked_on_create",
-          },
-          entityId: String(home.id),
-        });
-      } catch (notifyErr) {
-        console.warn("createHome resident notification failed:", notifyErr);
-      }
+      console.warn("Home saved; service setup incomplete", { homeId: home.id, error: provisionError?.message });
+      serviceSetupWarning = "Home saved, but service setup is incomplete. Review Utilities before using them.";
     }
 
     await emitServiceRegistryEvent({
       event: "home.service_registry.updated",
       estate_id,
       home_id: String(home.id),
-      user_id: resident_id ? String(resident_id) : null,
+      user_id: null,
       actor_id: String(req.user.id),
       payload: { reason: "home_created", provisioned_keys: provisionedKeys },
     });
@@ -672,7 +624,7 @@ export async function createHome(req: any, res: Response) {
         event: "home.utility_account.updated",
         estate_id,
         home_id: String(home.id),
-        user_id: resident_id ? String(resident_id) : null,
+        user_id: null,
         actor_id: String(req.user.id),
         payload: {
           electricity_meter: Boolean(electricity_meter),
@@ -683,7 +635,7 @@ export async function createHome(req: any, res: Response) {
       });
     }
 
-    return res.json({ message: "Home created", home });
+    return res.status(201).json({ message: "Home created", home, service_setup_warning: serviceSetupWarning });
   } catch (e: any) {
     console.error("createHome error:", e);
     return res.status(400).json({ error: e.message || "Failed to create home" });
@@ -728,6 +680,13 @@ export async function updateHome(req: any, res: Response) {
       return res.status(403).json({ error: "Not allowed to manage this estate" });
     }
 
+    // Backward compatibility: an older client may echo the current pointer.
+    // A different value (including clearing it) is not a unit metadata edit.
+    if (resident_id !== undefined && (resident_id || null) !== (existing.resident_id || null)) {
+      return res.status(409).json({ error: "Resident access is managed separately through Manage Access." });
+    }
+    const utilityChanged = electricity_meter !== undefined || water_meter !== undefined || internet_id !== undefined || service_bindings !== undefined;
+    const serviceResidentId = utilityChanged ? await verifiedServiceResident(String(existing.estate_id), String(homeId), existing.resident_id) : null;
     const building = building_id === undefined ? undefined : await resolveEstateBuilding(String(existing.estate_id), building_id);
     const patch = compact({
       building_id: building_id === undefined ? undefined : building?.id || null,
@@ -740,7 +699,6 @@ export async function updateHome(req: any, res: Response) {
       water_meter: water_meter === undefined ? undefined : String(water_meter || "").trim() || null,
       internet_id: internet_id === undefined ? undefined : String(internet_id || "").trim() || null,
       gate_code: gate_code === undefined ? undefined : String(gate_code || "").trim() || null,
-      resident_id: resident_id === undefined ? undefined : resident_id || null,
       lat: lat === undefined ? undefined : lat ?? null,
       lng: lng === undefined ? undefined : lng ?? null,
       updated_at: new Date().toISOString(),
@@ -749,16 +707,13 @@ export async function updateHome(req: any, res: Response) {
     const home = await updateWithSchemaFallback<any>("homes", { id: homeId }, patch);
 
     let provisionedKeys: string[] = [];
+    let serviceSetupWarning: string | undefined;
     try {
+      if (utilityChanged) {
       const provisioned = await provisionHomeServices({
         estateId: String(existing.estate_id),
         homeId: String(homeId),
-        residentId:
-          resident_id === undefined
-            ? String(home?.resident_id || "") || null
-            : resident_id
-            ? String(resident_id)
-            : null,
+        residentId: serviceResidentId,
         actorId: String(req.user.id),
         homeRecord: {
           electricity_meter: home?.electricity_meter ?? existing?.electricity_meter ?? null,
@@ -768,17 +723,16 @@ export async function updateHome(req: any, res: Response) {
         serviceBindings: service_bindings || null,
       });
       provisionedKeys = provisioned.provisionedKeys;
+      }
     } catch (provisionError: any) {
-      return res.status(500).json({ error: provisionError?.message || "Failed to provision home services" });
+      console.warn("Home saved; service setup incomplete", { homeId: home.id, error: provisionError?.message });
+      serviceSetupWarning = "Home saved, but service setup is incomplete. Review Utilities before using them.";
     }
-
-    const utilityChanged =
-      electricity_meter !== undefined || water_meter !== undefined || internet_id !== undefined || service_bindings !== undefined;
     await emitServiceRegistryEvent({
       event: "home.service_registry.updated",
       estate_id: String(existing.estate_id),
       home_id: String(homeId),
-      user_id: resident_id === undefined ? String(home?.resident_id || "") || null : resident_id ? String(resident_id) : null,
+      user_id: serviceResidentId,
       actor_id: String(req.user.id),
       payload: { reason: utilityChanged ? "utility_account_updated" : "home_updated", provisioned_keys: provisionedKeys },
     });
@@ -787,7 +741,7 @@ export async function updateHome(req: any, res: Response) {
         event: "home.utility_account.updated",
         estate_id: String(existing.estate_id),
         home_id: String(homeId),
-        user_id: resident_id === undefined ? String(home?.resident_id || "") || null : resident_id ? String(resident_id) : null,
+        user_id: serviceResidentId,
         actor_id: String(req.user.id),
         payload: {
           electricity_meter: electricity_meter !== undefined,
@@ -798,7 +752,7 @@ export async function updateHome(req: any, res: Response) {
       });
     }
 
-    return res.json({ message: "Home updated", home });
+    return res.json({ message: "Home updated", home, service_setup_warning: serviceSetupWarning });
   } catch (e: any) {
     console.error("updateHome error:", e);
     return res.status(400).json({ error: e.message || "Failed to update home" });
@@ -904,6 +858,10 @@ async function loadEstateStructure(estateId: string, includeInviteRows = false) 
     }, {});
     return {
       ...home,
+      primary_resident_id: sources.memberships === "available"
+        ? (activeMembers.find(member => member.user_id === home.resident_id) ||
+           activeMembers.find(member => member.role === "owner") || activeMembers[0])?.user_id || null
+        : null,
       room_count: homeRooms.length,
       device_count: homeDevices.length,
       member_count: homeMembers.length,
@@ -912,7 +870,7 @@ async function loadEstateStructure(estateId: string, includeInviteRows = false) 
       suspended_member_count: suspendedMembers.length,
       pending_invite_count: homeInvites.filter((item) => inviteLifecycleStatus(item) === "pending").length,
       expired_invite_count: homeInvites.filter((item) => inviteLifecycleStatus(item) === "expired").length,
-      occupancy_status: activeMembers.length ? "occupied" : invitedMembers.length ? "pending_activation" : "vacant",
+      occupancy_status: sources.memberships !== "available" ? "unknown" : activeMembers.length ? "occupied" : sources.invites !== "available" ? "unknown" : homeInvites.some(item=>inviteLifecycleStatus(item)==="pending" && item.expires_at && new Date(item.expires_at).getTime() > Date.now()) ? "pending_activation" : "vacant",
       service_bindings: serviceBindings,
     };
   });
@@ -1126,179 +1084,23 @@ export async function listHomeRooms(req: any, res: Response) {
  * Creates a link/QR invite into `invites`
  */
 export async function inviteUser(req: any, res: Response) {
-  try {
-    const { email, estate_id, home_id, role } = req.body;
-
-    const invitedEmail = cleanEmail(email);
-    if (!invitedEmail) return res.status(400).json({ error: "email is required" });
-    if (!invitedEmail.includes("@")) return res.status(400).json({ error: "Invalid email" });
-
-    if (!estate_id && !home_id) {
-      return res.status(400).json({ error: "estate_id or home_id is required" });
-    }
-
-    if (estate_id) {
-      const canManage = await assertCanManageEstate(req.user.id, estate_id);
-      if (!canManage && !isPlatformStaff(req.user.role)) {
-        return res.status(403).json({ error: "Not allowed to invite to this estate" });
-      }
-    }
-
-    // Find or create user row
-    const { data: existingUser, error: findErr } = await supabaseAdmin
-      .from("users")
-      .select("*")
-      .eq("email", invitedEmail)
-      .maybeSingle();
-
-    if (findErr) return res.status(500).json({ error: findErr.message });
-
-    let user = existingUser;
-
-    if (!user) {
-      const created = await insertWithSchemaFallback<any>("users", {
-        email: invitedEmail,
-        role: "resident",
-        password_hash: null,
-      });
-      user = created;
-    }
-
-    const safeRole = normalizeMembershipRole(role);
-
-    // Estate membership invited
-    if (estate_id) {
-      const { error: emErr } = await supabaseAdmin.from("estate_memberships").upsert(
-        {
-          estate_id,
-          user_id: user.id,
-          role: safeRole || "resident",
-          status: "invited",
-          permissions: {},
-        },
-        { onConflict: "estate_id,user_id" }
-      );
-      if (emErr) return res.status(500).json({ error: emErr.message });
-    }
-
-    // Home membership invited (✅ NO estate_id column here)
-    if (home_id) {
-      const { error: hmErr } = await supabaseAdmin.from("home_memberships").upsert(
-        {
-          home_id,
-          user_id: user.id,
-          role: safeRole || "member",
-          status: "invited",
-          permissions: {},
-        },
-        { onConflict: "home_id,user_id" }
-      );
-      if (hmErr) return res.status(500).json({ error: hmErr.message });
-    }
-
-    // Create invite token
-    const rawToken = crypto.randomBytes(32).toString("hex");
-    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-
-    const inviteInsert = await supabaseAdmin.from("invites").insert({
-      created_by: req.user.id,
-      estate_id: estate_id || null,
-      home_id: home_id || null,
-      role: safeRole || (home_id ? "member" : "resident"),
-      invite_type: "link",
-      token_hash: tokenHash,
-      invited_email: invitedEmail,
-      status: "pending",
-    });
-
-    if (inviteInsert.error) return res.status(500).json({ error: inviteInsert.error.message });
-
-    const inviteUrl = buildConsumerHomeInviteUrl(rawToken);
-    const qrDataUrl = await QRCode.toDataURL(inviteUrl);
-
-    return res.json({
-      message: "Invite created",
-      inviteUrl,
-      qrDataUrl,
-      invited_user_id: user.id,
-    });
-  } catch (e: any) {
-    console.error("inviteUser error:", e);
-    return res.status(500).json({ error: e.message || "Server error" });
+  const { email, estate_id, home_id, role } = req.body || {};
+  if (!estate_id || !home_id) {
+    return res.status(400).json({ error: "Use Manage Access for home invitations, or Settings for estate staff invitations." });
   }
+  req.params.homeId = String(home_id);
+  req.body = { email, estate_id, role, full_name: req.body.full_name, permissions: req.body.permissions };
+  return inviteHomeUser(req, res);
 }
 
-/**
- * POST /facility/invites/accept
- * Accepts token and activates memberships
- */
+/** Legacy token acceptance uses the same authenticated resident activation. */
 export async function acceptInvite(req: any, res: Response) {
+  if (!req.user?.id) return res.status(401).json({ error: "Not authenticated" });
+  if (!req.body?.token) return res.status(400).json({ error: "token is required" });
   try {
-    const { token } = req.body;
-    if (!token) return res.status(400).json({ error: "token is required" });
-
-    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-
-    const { data: invite, error: invErr } = await supabaseAdmin
-      .from("invites")
-      .select("*")
-      .eq("token_hash", tokenHash)
-      .maybeSingle();
-
-    if (invErr) return res.status(500).json({ error: invErr.message });
-    if (!invite) return res.status(404).json({ error: "Invite not found" });
-    if (invite.status !== "pending") return res.status(400).json({ error: "Invite not active" });
-
-    // invite.role is enum already, but we still coerce safely
-    const invitedRole = normalizeMembershipRole(String(invite.role || "")) || "resident";
-
-    // ✅ UPSERT memberships as ACTIVE (update-only can silently do nothing)
-    if (invite.estate_id) {
-      const { error: emErr } = await supabaseAdmin.from("estate_memberships").upsert(
-        {
-          estate_id: invite.estate_id,
-          user_id: req.user.id,
-          role: invitedRole,
-          status: "active",
-          permissions: {},
-        },
-        { onConflict: "estate_id,user_id" }
-      );
-      if (emErr) return res.status(500).json({ error: emErr.message });
-    }
-
-    if (invite.home_id) {
-      // ✅ for home-level, default "member" if role came as "resident"
-      const homeRole = invitedRole === "resident" ? "member" : invitedRole;
-
-      const { error: hmErr } = await supabaseAdmin.from("home_memberships").upsert(
-        {
-          home_id: invite.home_id,
-          user_id: req.user.id,
-          role: homeRole,
-          status: "active",
-          permissions: {},
-        },
-        { onConflict: "home_id,user_id" }
-      );
-      if (hmErr) return res.status(500).json({ error: hmErr.message });
-    }
-
-    const { error: updErr } = await supabaseAdmin
-      .from("invites")
-      .update({
-        status: "accepted",
-        claimed_by: req.user.id,
-        claimed_at: new Date().toISOString(),
-      })
-      .eq("id", invite.id);
-
-    if (updErr) return res.status(500).json({ error: updErr.message });
-
-    return res.json({ message: "Invite accepted", invite });
-  } catch (e: any) {
-    console.error("acceptInvite error:", e);
-    return res.status(500).json({ error: e.message || "Server error" });
+    return res.json(await acceptResidentInviteAsExistingUser({ token: req.body.token, userId: req.user.id }));
+  } catch (error: any) {
+    return res.status(400).json({ error: error.message || "Unable to accept invite" });
   }
 }
 

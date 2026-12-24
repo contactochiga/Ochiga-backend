@@ -235,39 +235,23 @@ async function assertHomeAccess(userId: string, homeId: string): Promise<AccessR
   };
 }
 
-async function realignUserContext(userId: string) {
-  const { data: activeMemberships, error } = await supabaseAdmin
-    .from("home_memberships")
-    .select("home_id, homes(estate_id)")
-    .eq("user_id", userId)
-    .eq("status", "active")
-    .order("created_at", { ascending: true })
-    .limit(1);
+// Repair only a default pointing at the home whose access was removed.
+// Other homes, estate roles, and active staff context are independent.
+async function realignUserContext(userId: string, affectedHomeId: string) {
+  const { data: profile, error: profileError } = await supabaseAdmin.from("users")
+    .select("home_id,estate_id").eq("id", userId).maybeSingle();
+  if (profileError) throw new Error(profileError.message);
+  if (!profile || profile.home_id !== affectedHomeId) return;
+  const { data: activeMemberships, error } = await supabaseAdmin.from("home_memberships")
+    .select("home_id, homes(estate_id)").eq("user_id", userId)
+    .eq("status", "active").order("created_at", { ascending: true });
   if (error) throw new Error(error.message);
+  if ((activeMemberships || []).some(row => row.home_id === affectedHomeId)) return;
   const first = activeMemberships?.[0] as any;
-  const homeId = first?.home_id || null;
   const home = Array.isArray(first?.homes) ? first.homes[0] : first?.homes;
-  const estateId = home?.estate_id || null;
-  if (estateId) {
-    const { error: estateMembershipError } = await supabaseAdmin
-      .from("estate_memberships")
-      .update({ status: "active", updated_at: new Date().toISOString() })
-      .eq("estate_id", estateId)
-      .eq("user_id", userId)
-      .in("role", ["resident", "member", "guest", "viewer"]);
-    if (estateMembershipError) throw new Error(estateMembershipError.message);
-  } else {
-    const { error: estateMembershipError } = await supabaseAdmin
-      .from("estate_memberships")
-      .update({ status: "disabled", updated_at: new Date().toISOString() })
-      .eq("user_id", userId)
-      .in("role", ["resident", "member", "guest", "viewer"]);
-    if (estateMembershipError) throw new Error(estateMembershipError.message);
-  }
-  const { error: userError } = await supabaseAdmin
-    .from("users")
-    .update({ home_id: homeId, estate_id: estateId, updated_at: new Date().toISOString() })
-    .eq("id", userId);
+  const { error: userError } = await supabaseAdmin.from("users")
+    .update({ home_id: first?.home_id || null, estate_id: home?.estate_id || profile.estate_id || null, updated_at: new Date().toISOString() })
+    .eq("id", userId).eq("home_id", affectedHomeId);
   if (userError) throw new Error(userError.message);
 }
 
@@ -385,6 +369,14 @@ export async function inviteHomeUser(req: ReqAny, res: Response) {
 
     if (homeErr || !home) return res.status(404).json({ error: "Home not found" });
 
+    if (!home.estate_id || (req.body?.estate_id && req.body.estate_id !== home.estate_id)) {
+      return res.status(400).json({ error: "Home does not belong to the specified estate" });
+    }
+    const safeRole = normalizeMembershipRole(role || "member");
+    if (!safeRole || !["owner", "admin", "resident", "member", "guest", "viewer"].includes(safeRole)) {
+      return res.status(400).json({ error: "Choose a valid household role" });
+    }
+
     // Load estate name (optional)
     let estateName: string | null = null;
     if (home.estate_id) {
@@ -419,67 +411,41 @@ export async function inviteHomeUser(req: ReqAny, res: Response) {
         })
       );
       invitedUserId = created?.id;
-    } else if (!existingUser?.full_name && String(full_name || "").trim()) {
-      await supabaseAdmin
-        .from("users")
-        .update({ full_name: String(full_name).trim(), updated_at: new Date().toISOString() })
-        .eq("id", invitedUserId);
     }
 
-    const safeRole = normalizeMembershipRole(role);
+    // Preserve existing identities and estate roles. A Home invitation is
+    // additive; a suspended/disabled estate member needs a separate review.
+    const { data: existingEstateMembership, error: existingEstateMembershipError } = await supabaseAdmin
+      .from("estate_memberships").select("id,role,status")
+      .eq("estate_id", home.estate_id).eq("user_id", invitedUserId).maybeSingle();
+    if (existingEstateMembershipError) return res.status(500).json({ error: existingEstateMembershipError.message });
+    if (existingEstateMembership && !["active", "invited"].includes(existingEstateMembership.status)) {
+      return res.status(409).json({ error: "Estate access is restricted. Review the existing membership before inviting." });
+    }
+
     const { data: existingHomeMembership, error: existingHomeMembershipError } = await supabaseAdmin
-      .from("home_memberships")
-      .select("id, status")
-      .eq("home_id", homeId)
-      .eq("user_id", invitedUserId)
-      .maybeSingle();
+      .from("home_memberships").select("id,status")
+      .eq("home_id", homeId).eq("user_id", invitedUserId).maybeSingle();
     if (existingHomeMembershipError) return res.status(500).json({ error: existingHomeMembershipError.message });
-    if (existingHomeMembership?.status === "active") {
-      return res.status(409).json({ error: "This resident already has active access to the home" });
+    if (existingHomeMembership && existingHomeMembership.status !== "invited") {
+      return res.status(409).json({ error: "This resident already has a membership. Review their access before inviting." });
     }
 
-    // ✅ Upsert membership as invited (NO estate_id)
-    const { data: membership, error: memErr } = await supabaseAdmin
-      .from("home_memberships")
-      .upsert(
-        compact({
-          home_id: homeId,
-          user_id: invitedUserId,
-          role: safeRole || "member",
-          status: "invited",
-          permissions: permissions || {},
-        }),
-        { onConflict: "home_id,user_id" }
-      )
-      .select()
-      .single();
-
-    if (memErr) return res.status(500).json({ error: memErr.message });
-
-    if (home.estate_id) {
-      const { data: existingEstateMembership, error: existingEstateMembershipError } = await supabaseAdmin
-        .from("estate_memberships")
-        .select("status")
-        .eq("estate_id", home.estate_id)
-        .eq("user_id", invitedUserId)
-        .maybeSingle();
-      if (existingEstateMembershipError) return res.status(500).json({ error: existingEstateMembershipError.message });
-
-      const { error: estateMembershipError } = await supabaseAdmin
-        .from("estate_memberships")
-        .upsert(
-          {
-            estate_id: home.estate_id,
-            user_id: invitedUserId,
-            role: "resident",
-            status: existingEstateMembership?.status === "active" ? "active" : "invited",
-            permissions: {},
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "estate_id,user_id" }
-        );
-      if (estateMembershipError) return res.status(500).json({ error: estateMembershipError.message });
+    // Never upsert over an existing estate role, permission overrides or status.
+    if (!existingEstateMembership) {
+      const { error } = await supabaseAdmin.from("estate_memberships").insert({
+        estate_id: home.estate_id, user_id: invitedUserId, role: "resident", status: "invited", permissions: {},
+      });
+      if (error) return res.status(409).json({ error: "Estate membership changed. Refresh and try again." });
     }
+
+    const membershipPayload = { role: safeRole, status: "invited", permissions: permissions || {} };
+    const membershipWrite = existingHomeMembership
+      ? supabaseAdmin.from("home_memberships").update(membershipPayload)
+          .eq("id", existingHomeMembership.id).eq("status", "invited")
+      : supabaseAdmin.from("home_memberships").insert({ home_id: homeId, user_id: invitedUserId, ...membershipPayload });
+    const { data: membership, error: memErr } = await membershipWrite.select().single();
+    if (memErr) return res.status(409).json({ error: "Home membership changed. Refresh and review access." });
 
     const existingPendingInvite = await supabaseAdmin
       .from("invites")
@@ -520,6 +486,7 @@ export async function inviteHomeUser(req: ReqAny, res: Response) {
           updated_at: new Date().toISOString(),
         })
         .eq("id", inviteRow.id)
+        .eq("status", "pending")
         .select("id, expires_at, delivery_status")
         .single();
 
@@ -637,6 +604,7 @@ export async function revokeHomeInvite(req: ReqAny, res: Response) {
         updated_at: new Date().toISOString(),
       })
       .eq("id", inviteId)
+      .eq("status", "pending")
       .select("id, status, revoked_at")
       .single();
     if (error) return res.status(500).json({ error: error.message });
@@ -669,7 +637,7 @@ export async function resendHomeInvite(req: ReqAny, res: Response) {
       .maybeSingle();
     if (inviteError) return res.status(500).json({ error: inviteError.message });
     if (!invite) return res.status(404).json({ error: "Invite not found" });
-    if (invite.status === "accepted") return res.status(400).json({ error: "Accepted invites cannot be resent" });
+    if (!["pending", "expired"].includes(invite.status)) return res.status(409).json({ error: "Only pending or expired invitations can be resent" });
 
     const { rawToken, tokenHash, expiresAt } = makeInviteToken();
     const { data, error } = await supabaseAdmin
@@ -687,6 +655,7 @@ export async function resendHomeInvite(req: ReqAny, res: Response) {
         updated_at: new Date().toISOString(),
       })
       .eq("id", inviteId)
+      .eq("status", invite.status)
       .select("id, status, expires_at, delivery_status, last_sent_at")
       .single();
     if (error) return res.status(500).json({ error: error.message });
@@ -754,22 +723,22 @@ export async function updateHomeUser(req: ReqAny, res: Response) {
     if(permissions !== undefined && req.baseUrl?.endsWith("/home/members")) {
       if(!permissions || typeof permissions!=="object" || Array.isArray(permissions) || Object.entries(permissions).some(([key,value])=>!HOUSEHOLD_PERMISSION_KEYS.includes(key as any)||typeof value!=="boolean")) return res.status(400).json({error:"Unsupported household permission override"});
     }
-    const safeRole = role ? normalizeMembershipRole(role) : undefined;
-
+    if (mem.status === "invited") return res.status(409).json({ error: "Pending invitations must be accepted or revoked through the invitation workflow." });
     if (full_name !== undefined || username !== undefined || email !== undefined) {
-      const userPatch = compact({
-        full_name: full_name === undefined ? undefined : String(full_name || "").trim() || null,
-        username: username === undefined ? undefined : String(username || "").trim() || null,
-        email: email === undefined ? undefined : cleanEmail(String(email || "")),
-        updated_at: new Date().toISOString(),
-      });
-
-      const { error: userErr } = await supabaseAdmin
-        .from("users")
-        .update(userPatch)
-        .eq("id", mem.user_id);
-
-      if (userErr) return res.status(400).json({ error: userErr.message });
+      return res.status(400).json({ error: "Account identity is managed by the user, separately from home access." });
+    }
+    const safeRole = role ? normalizeMembershipRole(role) : undefined;
+    if (role && (!safeRole || !["admin", "resident", "member", "guest", "viewer"].includes(safeRole))) {
+      return res.status(400).json({ error: "Choose a supported non-owner household role" });
+    }
+    if (status && !["active", "disabled", "suspended"].includes(status)) {
+      return res.status(400).json({ error: "Choose an active or restricted access status" });
+    }
+    if (status === "active") {
+      const { data: estateMember, error } = await supabaseAdmin.from("estate_memberships")
+        .select("status").eq("estate_id", access.home.estate_id).eq("user_id", mem.user_id).maybeSingle();
+      if (error) return res.status(500).json({ error: error.message });
+      if (estateMember?.status !== "active") return res.status(409).json({ error: "Estate access requires review before home access can be restored." });
     }
 
     const { data, error } = await supabaseAdmin
@@ -782,6 +751,8 @@ export async function updateHomeUser(req: ReqAny, res: Response) {
         })
       )
       .eq("id", membershipId)
+      .eq("status", mem.status)
+      .eq("role", mem.role)
       .select(
         `
         id,
@@ -803,7 +774,7 @@ export async function updateHomeUser(req: ReqAny, res: Response) {
 
     if (error) return res.status(400).json({ error: error.message });
     if (status && ["active", "disabled", "suspended"].includes(String(status).toLowerCase())) {
-      await realignUserContext(String(mem.user_id));
+      await realignUserContext(String(mem.user_id), String(mem.home_id));
     }
 
     try {
@@ -890,9 +861,18 @@ export async function removeHomeUser(req: ReqAny, res: Response) {
     if (req.baseUrl?.endsWith("/home/members") && req.user?.home_id !== mem.home_id) return res.status(403).json({ error: "Active home mismatch" });
     if (mem.user_id === userId || mem.role === "owner") return res.status(403).json({ error: "Protected household membership" });
 
-    const { error } = await supabaseAdmin.from("home_memberships").delete().eq("id", membershipId);
-    if (error) return res.status(500).json({ error: error.message });
-    await realignUserContext(String(mem.user_id));
+    if (mem.status === "invited") return res.status(409).json({ error: "Revoke pending invitations instead of removing a member." });
+    const { data: memberProfile, error: memberProfileError } = await supabaseAdmin
+      .from("users").select("email").eq("id", mem.user_id).maybeSingle();
+    if (memberProfileError || !memberProfile?.email) return res.status(409).json({ error: "Member identity could not be verified." });
+    const { error: inviteError } = await supabaseAdmin.from("invites")
+      .update({ status: "revoked", revoked_by: userId, revoked_at: new Date().toISOString(), delivery_status: "revoked" })
+      .eq("home_id", mem.home_id).eq("invited_email", cleanEmail(memberProfile.email)).eq("status", "pending");
+    if (inviteError) return res.status(500).json({ error: inviteError.message });
+    const { data: removed, error } = await supabaseAdmin.from("home_memberships").delete()
+      .eq("id", membershipId).eq("status", mem.status).eq("role", mem.role).select("id").maybeSingle();
+    if (error || !removed) return res.status(409).json({ error: "Membership changed. Refresh and review access." });
+    await realignUserContext(String(mem.user_id), String(mem.home_id));
 
     return res.json({ message: "User removed from home" });
   } catch (err: any) {
