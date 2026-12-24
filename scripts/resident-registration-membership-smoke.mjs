@@ -18,7 +18,7 @@ try{
  create table home_memberships(id uuid primary key default gen_random_uuid(),home_id uuid,user_id uuid,role membership_role,status text,permissions jsonb default '{}',updated_at timestamptz,unique(home_id,user_id));
  create table invites(id uuid primary key default gen_random_uuid(),estate_id uuid,home_id uuid,role membership_role,status text,token_hash text not null unique,invited_email text,expires_at timestamptz,revoked_at timestamptz,claimed_by uuid,claimed_at timestamptz,updated_at timestamptz);
  `);
- await db.exec(fs.readFileSync(new URL("../supabase/migrations/20261224083000_guard_resident_invite_membership_activation.sql",import.meta.url),"utf8"));
+ await db.exec(fs.readFileSync(new URL("../supabase/migrations/20261224083914_guard_resident_invite_membership_activation.sql",import.meta.url),"utf8"));
  await db.query("insert into estates values($1,'Estate A'),($2,'Estate B')",[estate,otherEstate]);
  await db.query("insert into homes values($1,$4,'A1','A','1'),($2,$4,'A2','A','2'),($3,$5,'B1','B','1')",[home,home2,foreignHome,estate,otherEstate]);
  await db.query("insert into users values($1,'owner@fixture.invalid','owner','original',true,'active',$5,$6,now()),($2,'other@fixture.invalid','other','original',true,'active',$5,$6,now()),($3,'restricted@fixture.invalid','restricted','original',true,'suspended',null,null,now()),($4,'new@fixture.invalid',null,null,false,'active',null,null,now())",[user,other,restricted,newUser,estate,home]);
