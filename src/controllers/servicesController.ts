@@ -1,3 +1,4 @@
+import { isolatedElectricitySimulationAllowed } from "../services/electricitySimulationSafety";
 import { Request, Response } from "express";
 import { randomBytes, randomUUID } from "crypto";
 import { supabaseAdmin } from "../supabase/supabaseClient";
@@ -708,7 +709,7 @@ export function buildElectricityQuote(input: {
     policy.tariffPerKwh > 0 &&
     amount >= policy.minimumAmount &&
     amount <= policy.maximumAmount &&
-    policy.vendingMode === "test";
+    policy.vendingMode === "test" && isolatedElectricitySimulationAllowed();
   const unavailableReason = !input.config?.active
     ? "electricity_not_active"
     : !policy.residentPurchasesEnabled
@@ -723,6 +724,8 @@ export function buildElectricityQuote(input: {
     ? "amount_above_maximum"
     : policy.vendingMode !== "test"
     ? "provider_not_configured"
+    : !isolatedElectricitySimulationAllowed()
+    ? "electricity_simulation_disabled"
     : null;
   return {
     quote_id: `elec_${Date.now()}_${randomBytes(3).toString("hex")}`,
@@ -2611,6 +2614,13 @@ export async function confirmElectricityPurchase(req: Request, res: Response) {
       accountRef: context.accountRef,
       wallet: context.wallet,
     });
+    if (quote.fulfilment.test_mode && !isolatedElectricitySimulationAllowed()) {
+      return res.status(409).json({
+        ok: false, code: "electricity_simulation_disabled",
+        error: "Simulated electricity purchases are available only on an isolated test system. Your wallet has not been charged.",
+        wallet_charged: false, quote,
+      });
+    }
     if (!quote.wallet.sufficient) {
       return res.status(400).json({
         ok: false,
@@ -2900,6 +2910,13 @@ export async function createServiceTransaction(req: Request, res: Response) {
     }
 
     transactionType = String(req.body?.transaction_type || transactionTypeForService(serviceKey)).trim() as ServiceTransactionType;
+    if (serviceKey === "utility_token" || String(transactionType).toLowerCase() === "electricity_purchase") {
+      return res.status(400).json({
+        ok: false, code: "electricity_purchase_requires_vending",
+        error: "Electricity purchases require the electricity quote and confirmation flow.",
+        wallet_charged: false,
+      });
+    }
     const accountRef = String(req.body?.account_ref || "").trim();
     const notes = String(req.body?.notes || "").trim() || null;
     const idempotencyKey = String(req.body?.idempotency_key || req.headers["x-idempotency-key"] || "").trim() || null;

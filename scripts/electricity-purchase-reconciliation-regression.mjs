@@ -11,7 +11,9 @@ const code = ts.transpileModule(src.slice(start, end), {
 }).outputText;
 const rows = new Map();
 let debitCalls = 0, providerOpen = true, writeFails = false, debitFails = false, signalFails = false;
+let simulationAllowed = true;
 const deps = {
+  isolatedElectricitySimulationAllowed: () => simulationAllowed,
   resolveElectricityPurchaseContext: async () => ({ estateId: "estate", homeId: "flat", wallet: {id:"wallet"}, walletScope:{}, config:{} }),
   findServiceTransactionByIdempotency: async ({idempotencyKey}) => rows.get(idempotencyKey),
   buildElectricityQuote: () => ({ amount:2500, total_deduction:2500, units:10, merchant:null, meter:{}, wallet:{sufficient:true}, purchase_available:providerOpen, unavailable_reason:"provider_not_configured", fulfilment:{test_mode:true} }),
@@ -78,3 +80,24 @@ const settledReplay=await purchase("settled-signal-failure");
 assert.deepEqual([settled.statusCode,settled.body.ok,settled.body.wallet_charged,settledReplay.statusCode,debitCalls],[200,true,true,200,3]);
 assert.equal(settled.body.receipt.token_code,settledReplay.body.receipt.token_code);
 console.log("PASS electricity reconciliation: pending provider, known/unknown debit, zero retry debits, durable receipt after secondary failure");
+
+simulationAllowed=false;
+const disabled=await purchase("simulation-disabled");
+assert.deepEqual([disabled.statusCode,disabled.body.code,disabled.body.wallet_charged,debitCalls],[409,"electricity_simulation_disabled",false,3]);
+assert.equal(rows.has("simulation-disabled"),false);
+
+// This route rejects legitimate callers being directed to the retired entry
+// point, before loading any accounts or invoking a payment provider.
+const legacyStart = src.indexOf("export async function createServiceTransaction(");
+const legacyEnd = src.indexOf("\nexport ", legacyStart + 1);
+assert.ok(legacyStart >= 0 && legacyEnd > legacyStart);
+const legacyCode = ts.transpileModule(src.slice(legacyStart, legacyEnd), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const legacy = new Function("exports", "VALID_SERVICE_KEYS", "transactionTypeForService", legacyCode + "\nreturn exports;")(
+  {}, new Set(["utility_token", "water_service"]), () => "electricity_purchase",
+);
+const legacyRes = {statusCode:200,status(c){this.statusCode=c;return this;},json(body){this.body=body;return this;}};
+await legacy.createServiceTransaction({user:{id:"fixture"},body:{service_key:"utility_token",amount:2500}},legacyRes);
+assert.deepEqual([legacyRes.statusCode,legacyRes.body.code,legacyRes.body.wallet_charged],[400,"electricity_purchase_requires_vending",false]);
+console.log("PASS simulated charge guard and dedicated electricity path");

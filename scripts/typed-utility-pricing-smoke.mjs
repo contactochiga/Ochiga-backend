@@ -135,6 +135,9 @@ function configWithPlans(plans, configOverrides = {}) {
 // 8/9. Eligible electricity enables Buy Electricity; missing prerequisites
 // produce an explicit, distinguishable reason -- never a silent false.
 {
+  process.env.NODE_ENV = "test";
+  process.env.OYI_ALLOW_ISOLATED_ELECTRICITY_SIMULATION = "true";
+  process.env.SUPABASE_URL = "http://127.0.0.1:55321";
   const eligible = buildElectricityQuote({
     amount: 5000,
     config: configWithPlans([usageBasedPlan()]),
@@ -146,6 +149,13 @@ function configWithPlans(plans, configOverrides = {}) {
   need(eligible.unavailable_reason === null, "an available purchase must not carry a leftover unavailable_reason");
   need(eligible.tariff.rate === 225 && eligible.tariff.unit_name === "kWh", "the quote's tariff must reflect the typed plan");
 
+  const isolatedUrl = process.env.SUPABASE_URL;
+  process.env.SUPABASE_URL = "https://remote.invalid";
+  const blocked = buildElectricityQuote({
+    amount: eligible.amount, config: configWithPlans([usageBasedPlan()]), meterId: "METER-1", accountRef: "ACCOUNT-1", wallet: null,
+  });
+  need(blocked.purchase_available === false && blocked.unavailable_reason === "electricity_simulation_disabled", "test mode cannot advertise purchases against a remote database");
+  process.env.SUPABASE_URL = isolatedUrl;
   const noMeter = buildElectricityQuote({
     amount: 5000,
     config: configWithPlans([usageBasedPlan()]),
