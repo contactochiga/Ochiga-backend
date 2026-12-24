@@ -32,7 +32,8 @@ supabaseAdmin.from=(table)=>{
     maybeSingle(){return Promise.resolve({data:{status:mode==="denied"?"inactive":"active"}})},
     limit(){
       if(table==="homes")return Promise.resolve({data:mode==="empty"?[]:mode==="foreign"?[{id:"x",estate_id:"other"}]:houses});
-      if(mode==="failure")return Promise.resolve({error:{message:"unavailable"}});
+      if(mode==="failure"||mode==="invitefailure"&&table==="invites")return Promise.resolve({error:{message:"unavailable"}});
+      if(table==="invites")return Promise.resolve({data:mode==="expired"?[{home_id:"b",status:"pending",expires_at:new Date(Date.now()-1000).toISOString()}]:[{home_id:"b",status:"pending",expires_at:new Date(Date.now()+60000).toISOString()}]});
       return Promise.resolve({data:[{home_id:"a",status:"active"},{home_id:"a",status:"invited"},{home_id:"b",status:"invited"}]});
     }
   };
@@ -46,8 +47,10 @@ try{
     ["estate_memberships","status",{estate_id:"estate",user_id:"actor"}],
     ["homes","id,estate_id",{estate_id:"estate"}],
     ["home_memberships","home_id,status",{home_id:["a","b","c"]}],
+    ["invites","home_id,status,expires_at",{estate_id:"estate",home_id:["a","b","c"],status:"pending"}],
   ]);
-  for(const value of ["failure","foreign"]){mode=value;const r=await result();assert.equal(r.status,"unavailable");assert.doesNotMatch(r.answer,/0 homes/);}
+  for(const value of ["failure","foreign","invitefailure"]){mode=value;const r=await result();assert.equal(r.status,"unavailable");assert.doesNotMatch(r.answer,/0 homes/);}
+  mode="expired";assert.match((await result()).answer,/1 marked occupied, 0 pending activation, and 2 marked vacant/);
   mode="empty";assert.match((await result()).answer,/0 homes/);
   mode="denied";requests=[];assert.equal((await result()).status,"permission_restricted");assert.equal(requests.length,1);
   requests=[];assert.equal((await result({...ctx,oisContext:{...scope,estate_id:"other"}})).status,"permission_restricted");assert.equal(requests.length,0);

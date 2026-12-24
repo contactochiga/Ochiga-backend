@@ -124,7 +124,7 @@ router.get("/homes/:homeId/rooms", requireAuth, requirePermission("homes.read"),
  * Legacy invite compatibility routes.
  * New resident onboarding must use POST /facility/homes/:homeId/invite.
  */
-router.post("/invites", requireAuth, requirePermission("visitors.manage"), inviteUser);
+router.post("/invites", requireAuth, requirePermission("staff.manage"), inviteUser);
 router.post("/invites/accept", requireAuth, auditOnSuccess("user.invite.accepted", "invite", "invite"), acceptInvite);
 
 /**

@@ -186,6 +186,8 @@ jobs:
           node scripts/facility-pending-automation-approvals-smoke.mjs
           node scripts/facility-event-rule-pause-smoke.mjs
           node scripts/facility-occupancy-conversation-smoke.mjs
+          node scripts/registration-api-safeguards-smoke.mjs
+          node scripts/resident-registration-membership-smoke.mjs
           node scripts/facility-operational-report-conversation-smoke.mjs
           node scripts/report-analytics-domain-extraction-smoke.mjs
           node scripts/facility-asset-inventory-regression.mjs
